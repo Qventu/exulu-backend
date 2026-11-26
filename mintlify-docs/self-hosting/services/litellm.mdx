@@ -39,7 +39,7 @@ ExuluApp (port 9001)
 1. Backend sets `EXULU_USE_LITELLM=true` → `startLiteLLMSupervisor()` is called.
 2. The Python venv binary at `ee/python/.venv/bin/litellm` is spawned with `--config <path> --port 4000 --host 127.0.0.1`.
 3. The supervisor polls `http://127.0.0.1:4000/health/liveliness` every 200 ms.
-4. If LiteLLM is not ready within **90 seconds**, the supervisor kills the child and respawns.
+4. If LiteLLM is not ready within **150 seconds**, the supervisor kills the child and respawns.
 5. After **5 consecutive crashes**, the supervisor gives up and sets state `given_up`. LiteLLM-dependent features fail at runtime with a clear error. Fix the config and restart the backend.
 
 **Crash backoff.** On each crash the supervisor waits before respawning: 1 s → 2 s → 4 s → 8 s → 16 s, capped at 30 s.
