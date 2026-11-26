@@ -103,7 +103,7 @@
     "@aws-sdk/s3-request-presigner": "^3.338.0",
     "@chat-adapter/state-pg": "4.45.0",
     "@chat-adapter/whatsapp": "4.45.0",
-    "@llamaindex/liteparse": "^1.5.3",
+    "@llamaindex/liteparse": "^2.21.3",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@opentelemetry/api": "^1.9.0",
     "@opentelemetry/auto-instrumentations-node": "^0.81.2",

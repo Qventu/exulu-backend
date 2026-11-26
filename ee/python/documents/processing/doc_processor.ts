@@ -809,6 +809,24 @@ async function processDocument(
   };
 }
 
+/**
+ * Writes one PNG per page into `dir` and returns page number -> file path.
+ * Kept apart from the liteparse result, whose type has no place for a path.
+ */
+async function saveScreenshots(
+  screenshots: { pageNum: number; imageBuffer: Buffer | Uint8Array }[],
+  dir: string,
+): Promise<Map<number, string>> {
+  await fs.promises.mkdir(dir, { recursive: true });
+  const saved = new Map<number, string>();
+  for (const screenshot of screenshots) {
+    const file = path.join(dir, `${screenshot.pageNum}.png`);
+    await fs.promises.writeFile(file, screenshot.imageBuffer);
+    saved.set(screenshot.pageNum, file);
+  }
+  return saved;
+}
+
 async function processPdf(
   buffer: Buffer,
   paths: ProcessingPaths,
@@ -920,23 +938,14 @@ async function processPdf(
           pages.map(p => ({ ...p, index: p.index + offset }))
         );
 
-      const parser = new LiteParse();
+      const parser = new LiteParse({ quiet: true });
       const screenshots = await parser.screenshot(paths.source, undefined);
-
-      // Save the screenshots in the temp image directory
-      await fs.promises.mkdir(paths.images, { recursive: true });
-      for (const screenshot of screenshots) {
-        await fs.promises.writeFile(path.join(
-          paths.images, `${screenshot.pageNum}.png`),
-          screenshot.imageBuffer
-        );
-        screenshot.imagePath = path.join(paths.images, `${screenshot.pageNum}.png`);
-      }
+      const imagePaths = await saveScreenshots(screenshots, paths.images);
 
       json = mergedPages.map(page => ({
         page: page.index + 1,
         content: page.markdown,
-        image: screenshots.find(s => s.pageNum === page.index + 1)?.imagePath,
+        image: imagePaths.get(page.index + 1),
         headings: [],
       }));
 
@@ -944,23 +953,15 @@ async function processPdf(
 
     } else if (config?.processor.name === "liteparse") {
 
-      const parser = new LiteParse();
+      const parser = new LiteParse({ quiet: true });
       const result = await parser.parse(paths.source);
       const screenshots = await parser.screenshot(paths.source, undefined);
-
-      console.log(`[EXULU] Liteparse screenshots: ${JSON.stringify(screenshots)}`);
-
-      // Save the screenshots in the temp image directory
-      await fs.promises.mkdir(paths.images, { recursive: true });
-      for (const screenshot of screenshots) {
-        await fs.promises.writeFile(path.join(paths.images, `${screenshot.pageNum}.png`), screenshot.imageBuffer);
-        screenshot.imagePath = path.join(paths.images, `${screenshot.pageNum}.png`);
-      }
+      const imagePaths = await saveScreenshots(screenshots, paths.images);
 
       json = result.pages.map(page => ({
         page: page.pageNum,
         content: page.text,
-        image: screenshots.find(s => s.pageNum === page.pageNum)?.imagePath,
+        image: imagePaths.get(page.pageNum),
       }));
 
       fs.writeFileSync(paths.json, JSON.stringify(json, null, 2));
