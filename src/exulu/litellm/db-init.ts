@@ -26,6 +26,12 @@ import { applyPrePushMigrations } from "./pre-push-migrations";
  * config. The warnings are formatted to be hard to miss in logs, and any
  * LiteLLM feature that needs the database will surface a clear runtime error.
  *
+ * The exception is the push itself. Once every check has passed and prisma is
+ * asked to sync the schema, a refusal throws (LiteLLMSchemaPushError). A proxy
+ * running on a schema older than its code is not a degraded boot anyone would
+ * notice: chat keeps working while tag budgets and spend tracking fail with
+ * "column does not exist", so costs go unrecorded and uncapped.
+ *
  * Idempotent: re-running on an already-set-up LiteLLM database is "already in
  * sync" no-op. Safe to call on every boot.
  */
@@ -40,6 +46,14 @@ const warn = (lines: string[]): void => {
 };
 
 const log = (line: string): void => console.log(`[EXULU-LITELLM] ${line}`);
+
+/** `prisma db push` was attempted against LiteLLM's database and did not succeed. */
+export class LiteLLMSchemaPushError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LiteLLMSchemaPushError";
+  }
+}
 
 export const initLiteLLMDatabase = async (
   packageRoot: string,
@@ -316,9 +330,11 @@ export const initLiteLLMDatabase = async (
   if (result.error) {
     warn([
       `Failed to launch prisma: ${result.error.message}`,
-      `Skipping LiteLLM database setup.`,
+      `LiteLLM's database schema was NOT updated.`,
     ]);
-    return;
+    throw new LiteLLMSchemaPushError(
+      `Could not launch prisma to update LiteLLM's database schema: ${result.error.message}`,
+    );
   }
   if (result.status !== 0) {
     warn([
@@ -327,8 +343,16 @@ export const initLiteLLMDatabase = async (
       ...(result.stdout || "(empty)").split("\n").map((l) => `   ${l}`),
       `stderr:`,
       ...(result.stderr || "(empty)").split("\n").map((l) => `   ${l}`),
+      ``,
+      `LiteLLM's database schema was NOT updated. Starting the proxy on it`,
+      `would break tag budgets and spend tracking while chat keeps working.`,
+      `If prisma asks for --accept-data-loss, a LiteLLM upgrade changed a`,
+      `constraint it will not alter on its own: see pre-push-migrations.ts.`,
     ]);
-    return;
+    throw new LiteLLMSchemaPushError(
+      `prisma db push against LiteLLM's database exited with status ${result.status}: ` +
+        (result.stderr || result.stdout || "no output").trim().split("\n").slice(-3).join(" "),
+    );
   }
 
   log("✓ LiteLLM database ready.");

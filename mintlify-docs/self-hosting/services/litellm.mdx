@@ -131,6 +131,8 @@ model_list:
 
 LiteLLM tracks spend, keys, and budgets in Postgres. On startup, IMP runs `prisma db push` against `LITELLM_DATABASE_URL` to keep the LiteLLM schema up to date.
 
+If that push runs and fails, database initialisation stops with an error instead of continuing. A LiteLLM proxy on an outdated schema keeps answering chat requests while tag budgets and spend tracking fail, so the failure is made visible at deploy time. The error output names the change prisma refused.
+
 <Warning>
 `LITELLM_DATABASE_URL` must point to a **dedicated** Postgres database — not the same database as `POSTGRES_DB_NAME`. If both point at the same database, `prisma db push` would drop every table that is not in LiteLLM's schema, destroying all IMP application data.
 
