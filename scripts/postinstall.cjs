@@ -65,7 +65,7 @@ async function setupPythonEnvironment() {
 
     const { stdout, stderr } = await execAsync(`bash "${setupScriptPath}"`, {
       cwd: resolve(__dirname, '..'),
-      timeout: 600000, // 10 minutes
+      timeout: 1800000, // 30 minutes
       maxBuffer: 10 * 1024 * 1024,
     });
 
