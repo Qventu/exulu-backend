@@ -6,6 +6,7 @@ import {
   checkLiteLLMDatabaseSafety,
   readLiteLLMDatabaseUrl,
 } from "./db-setup-check";
+import { applyPrePushMigrations } from "./pre-push-migrations";
 
 /**
  * Auto-setup for LiteLLM's database schema, run as part of ExuluDatabase.init.
@@ -14,7 +15,10 @@ import {
  *   - No database_url in config.litellm.yaml      → no-op (LiteLLM DB mode off).
  *   - database_url == Exulu's own Postgres        → loud WARNING, skip push.
  *   - Target DB contains non-LiteLLM_* tables     → loud WARNING, skip push.
- *   - Otherwise                                   → run `prisma db push` (no
+ *   - Otherwise                                   → apply LiteLLM's own
+ *                                                   migrations for changes the
+ *                                                   push refuses, then run
+ *                                                   `prisma db push` (no
  *                                                   --accept-data-loss).
  *
  * Why we warn-and-skip instead of throwing on the dangerous cases: a failed
@@ -254,6 +258,43 @@ export const initLiteLLMDatabase = async (
       `Re-run \`npm run python:setup\`. Skipping LiteLLM database setup.`,
     ]);
     return;
+  }
+
+  // Some schema changes between LiteLLM versions are ones `prisma db push`
+  // will not make without --accept-data-loss. Apply LiteLLM's own migration
+  // for those first; see pre-push-migrations.ts.
+  const prePushClient = new Client({ connectionString: litellmUrl });
+  try {
+    await prePushClient.connect();
+    const prePush = await applyPrePushMigrations({
+      client: prePushClient,
+      migrationsDir: resolve(
+        venvLibDir,
+        pythonVersionDir,
+        "site-packages/litellm_proxy_extras/migrations",
+      ),
+      log,
+    });
+    if (prePush.failed.length > 0) {
+      warn([
+        `Could not prepare LiteLLM's database for the schema push:`,
+        ...prePush.failed.map((f) => `   ${f.name}: ${f.error}`),
+        ``,
+        `Continuing with prisma db push, which will likely refuse and name`,
+        `the change it cannot make.`,
+      ]);
+    }
+  } catch (err) {
+    warn([
+      `Could not connect to LiteLLM's database to prepare the schema push:`,
+      `   ${err instanceof Error ? err.message : String(err)}`,
+    ]);
+  } finally {
+    try {
+      await prePushClient.end();
+    } catch {
+      // ignore
+    }
   }
 
   log("Running `prisma db push` against LiteLLM's schema…");
