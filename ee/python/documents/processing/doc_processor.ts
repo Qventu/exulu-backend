@@ -9,7 +9,7 @@ import { withRetry } from '@SRC/utils/with-retry';
 import * as mammoth from 'mammoth';
 import TurndownService from 'turndown';
 import WordExtractor from 'word-extractor';
-import { parseOfficeAsync } from "officeparser";
+import { officeToText } from "@SRC/utils/office-text";
 import { checkLicense } from '@EE/entitlements';
 import { executePythonScript } from '@SRC/utils/python-executor';
 import { LiteParse } from '@llamaindex/liteparse';
@@ -822,10 +822,7 @@ async function processPdf(
     let json: ProcessedDocument = [];
     // Call the PDF processor script
     if (config?.processor.name === "officeparser") {
-      const text = await parseOfficeAsync(buffer, {
-        outputErrorToConsole: false,
-        newlineDelimiter: "\n",
-      });
+      const text = await officeToText(buffer);
       json = [{
         page: 1,
         content: text,

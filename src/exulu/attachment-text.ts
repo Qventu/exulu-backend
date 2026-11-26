@@ -1,4 +1,4 @@
-import { parseOfficeAsync } from "officeparser";
+import { officeToText } from "@SRC/utils/office-text";
 import type { ExuluConfig } from "./app";
 import { pdfPageCount } from "@SRC/templates/tools/document-render-helpers";
 import type { ProgressFn } from "./document-cache/progress";
@@ -128,8 +128,7 @@ function degradedPagesOf(result: ProcessedDocument | undefined): number[] {
   return (result ?? []).filter((p) => p.vlm_failed).map((p) => p.page);
 }
 
-const defaultOfficeParse = async (bytes: Buffer): Promise<string> =>
-  String(await parseOfficeAsync(bytes, { outputErrorToConsole: false, newlineDelimiter: "\n" }));
+const defaultOfficeParse = (bytes: Buffer): Promise<string> => officeToText(bytes);
 
 export async function extractDocument(input: ExtractDocumentInput): Promise<ExtractedDocument> {
   const config = input.exuluConfig?.attachments?.documentProcessor;

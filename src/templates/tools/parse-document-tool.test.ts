@@ -39,8 +39,8 @@ jest.mock("@SRC/exulu/attachment-text", () => ({
   ...jest.requireActual("@SRC/exulu/attachment-text"),
   extractDocument: jest.fn(),
 }));
-jest.mock("officeparser", () => ({
-  parseOfficeAsync: jest.fn(),
+jest.mock("@SRC/utils/office-text", () => ({
+  officeToText: jest.fn(),
 }));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const uppy = require("@SRC/uppy") as { getS3ObjectBytes: jest.Mock; putS3ObjectTextExact: jest.Mock };
@@ -52,7 +52,7 @@ const { pdfToText, convertLegacyOfficeToModern } = require("./document-render-he
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { extractDocument } = require("@SRC/exulu/attachment-text") as { extractDocument: jest.Mock };
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { parseOfficeAsync } = require("officeparser") as { parseOfficeAsync: jest.Mock };
+const { officeToText: parseOfficeAsync } = require("@SRC/utils/office-text") as { officeToText: jest.Mock };
 
 const exuluConfig = {
   fileUploads: { s3Bucket: "bucket", s3prefix: "exulu" },
@@ -158,7 +158,7 @@ it("converts legacy .xls/.doc/.ppt/.rtf via LibreOffice before handing bytes to 
   const result = await runTool({ filename: "FU_Preise.xls" });
 
   expect(convertLegacyOfficeToModern).toHaveBeenCalledWith(expect.any(Buffer), ".xls");
-  expect(parseOfficeAsync).toHaveBeenCalledWith(convertedBytes, expect.anything());
+  expect(parseOfficeAsync).toHaveBeenCalledWith(convertedBytes);
   expect(result.content).toBe("price list body");
 });
 
@@ -389,7 +389,7 @@ describe("stored text", () => {
     const [key, text, metadata] = uppy.putS3ObjectTextExact.mock.calls[0];
     expect(key).toMatch(/^exulu\/derived\/content\/[0-9a-f]{64}\/[0-9a-f]{16}\.md$/);
     expect(text).toBe("word document body");
-    expect(metadata).toEqual({ "exulu-extractor": "officeparser@1" });
+    expect(metadata).toEqual({ "exulu-extractor": "officeparser@2" });
   });
 });
 

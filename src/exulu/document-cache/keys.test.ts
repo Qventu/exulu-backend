@@ -39,7 +39,7 @@ describe("keys", () => {
 describe("extractorFingerprint", () => {
   const fp = (filename: string, exuluConfig: any) => extractorFingerprint({ filename, exuluConfig });
   it("labels the no-processor cases", () => {
-    expect(fp("a.docx", {}).label).toBe("officeparser@1");
+    expect(fp("a.docx", {}).label).toBe("officeparser@2");
     expect(fp("a.PDF", undefined).label).toBe("pdftotext@1");
     expect(fp("a.pdf", {}).id).toBe(createHash("sha256").update("pdftotext@1").digest("hex").slice(0, 16));
   });
