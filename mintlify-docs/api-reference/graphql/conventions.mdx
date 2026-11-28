@@ -141,7 +141,7 @@ query {
 ```
 
 ```json
-{ "data": { "transactions_itemsStatistics": [ { "group": "travel", "value": "1234.5600" } ] } }
+{ "data": { "transactions_itemsStatistics": [ { "group": "travel", "value": "1234.56" } ] } }
 ```
 
 ```graphql
@@ -311,8 +311,9 @@ input FilterOperatorstatusEnum {
 | Column type | Operator input | Operators |
 | --- | --- | --- |
 | String | `FilterOperatorString` | `eq`, `ne`, `in`, `contains`, `and`, `or` |
-| Date | `FilterOperatorDate` | `lte`, `gte`, `and`, `or` |
-| Float | `FilterOperatorFloat` | `eq`, `ne`, `lte`, `gte`, `in`, `and`, `or` |
+| Date | `FilterOperatorDate` | `lte`, `gte`, `lt`, `gt`, `and`, `or` |
+| Float | `FilterOperatorFloat` | `eq`, `ne`, `lte`, `gte`, `lt`, `gt`, `in`, `and`, `or` |
+| Decimal | `FilterOperatorDecimal` | `eq`, `ne`, `lte`, `gte`, `lt`, `gt`, `in`, `and`, `or` (values are `Decimal` strings such as `"1234.56"`) |
 | Boolean | `FilterOperatorBoolean` | `eq`, `ne`, `in`, `and`, `or` |
 | JSON | `FilterOperatorJSON` | `eq`, `ne`, `in`, `contains` (PostgreSQL containment) |
 | Enum | `FilterOperator{name}Enum` | `eq`, `ne`, `in`, `and`, `or` |

@@ -103,13 +103,16 @@ Some details that matter when you write the script:
 
 ### Filters in `items` inputs
 
-The fixed `where` uses the syntax of `find_<context>_items`: `{ field: { operator: value } }`. The operators are `eq`, `ne`, `in`, `contains`, `gte` and `lte`. Unknown fields and unknown operators are refused. Some operators are refused for some field types:
+The fixed `where` uses the syntax of `find_<context>_items`: `{ field: { operator: value } }`. The operators are `eq`, `ne`, `in`, `contains`, `gte`, `lte`, `gt` and `lt`. Unknown fields and unknown operators are refused. Some operators are refused for some field types:
 
 | Operator | Refused on |
 | --- | --- |
-| `contains` | number, boolean, date and uuid fields |
+| `contains` | number, decimal, boolean, date and uuid fields |
 | `gte` and `lte` | json and uuid fields, so also on `id` |
+| `gt` and `lt` | every field that is not a number, decimal or date field |
 | `eq`, `ne` and `in` | Never refused |
+
+A value on a `decimal` field is a plain number such as `"1234.56"` (at most 4 decimals, no thousands separators); any other value is refused, naming the field.
 
 The fixed `where` is combined with the filter the agent passes. A field you filter in the fixed `where` cannot be filtered again by the agent.
 
@@ -128,7 +131,7 @@ Never write output into `EXULU_INPUTS_DIR`. It is deleted after the run and neve
 
 An action may read only the knowledge bases the agent could read with its own tools in the same turn. These are:
 
-- the knowledge bases whose read tools the agent has (the knowledge base editor setup),
+- the knowledge bases whose read tools the agent has (the knowledge base editor setup): `get_<context>_item`, `find_<context>_items` and `statistics_<context>_items`; a knowledge base counts unless all three are switched off,
 - the knowledge bases its context search covers, which is all except those switched off there, or
 - otherwise, in a project, the knowledge bases of the project's items.
 

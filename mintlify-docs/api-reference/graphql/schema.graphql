@@ -6,7 +6,7 @@ scalar JSON
 """Date custom scalar type"""
 scalar Date
 
-"""Exact decimal number carried as a string, for example "1234.5600" (at most 4 decimals)."""
+"""Exact decimal number carried as a string, for example "1234.56" (at most 16 integer digits and 4 decimals)."""
 scalar Decimal
 
 type RBACData {
@@ -426,6 +426,8 @@ input FilterOperatorString {
 input FilterOperatorDate {
   lte: Date
   gte: Date
+  lt: Date
+  gt: Date
   and: [FilterOperatorDate]
   or: [FilterOperatorDate]
 }
@@ -435,9 +437,23 @@ input FilterOperatorFloat {
   ne: Float
   lte: Float
   gte: Float
+  lt: Float
+  gt: Float
   in: [Float]
   and: [FilterOperatorFloat]
   or: [FilterOperatorFloat]
+}
+
+input FilterOperatorDecimal {
+  eq: Decimal
+  ne: Decimal
+  lte: Decimal
+  gte: Decimal
+  lt: Decimal
+  gt: Decimal
+  in: [Decimal]
+  and: [FilterOperatorDecimal]
+  or: [FilterOperatorDecimal]
 }
 
 input FilterOperatorBoolean {
