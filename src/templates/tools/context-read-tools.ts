@@ -7,6 +7,7 @@ import { UnknownFilterPathError } from "@SRC/graphql/utilities/convert-graphql-f
 import { postgresClient } from "@SRC/postgres/client";
 import { treatAsGuest } from "@SRC/exulu/public-surface";
 import { checkRecordAccess } from "@SRC/utils/check-record-access";
+import { parseDecimal } from "@SRC/utils/decimal";
 import { sanitizeName } from "@SRC/utils/sanitize-name";
 import { z, type ZodSchema } from "zod";
 import { contextToolSegment, isHiddenField, itemNotFoundMessage } from "./context-write-tools";
@@ -39,12 +40,15 @@ export const FIND_MAX_LIMIT = 50;
 
 /**
  * The filter operators `applyFilters` actually compiles into SQL
- * (convert-graphql-filter-operator-to-pg-query.ts). `gt` and `lt` are NOT in
- * it — the platform grammar has never implemented them — so they must not be
- * offered: an operator nothing compiles would silently drop the whole
- * condition and return rows the model believes were filtered.
+ * (convert-graphql-filter-operator-to-pg-query.ts). An operator nothing
+ * compiles would silently drop the whole condition and return rows the model
+ * believes were filtered, so only compiled ones are offered. `gt`/`lt` are
+ * offered on the ordered types only (see STRICT_RANGE_TYPES).
  */
-const SUPPORTED_OPERATORS = ["eq", "ne", "in", "contains", "gte", "lte"] as const;
+const SUPPORTED_OPERATORS = ["eq", "ne", "in", "contains", "gte", "lte", "gt", "lt"] as const;
+
+/** Types that get the strict range operators `gt`/`lt` besides `gte`/`lte`. */
+const STRICT_RANGE_TYPES = new Set(["number", "decimal", "date"]);
 
 /**
  * `contains` compiles to ILIKE on a non-json column — which Postgres refuses
@@ -54,7 +58,7 @@ const SUPPORTED_OPERATORS = ["eq", "ne", "in", "contains", "gte", "lte"] as cons
  * name (fix round 1, F4; `uuid` added in round 2 — a uuid column is a real
  * uuid type, not text).
  */
-const CONTAINS_UNSUPPORTED_TYPES = new Set(["number", "boolean", "date", "uuid"]);
+const CONTAINS_UNSUPPORTED_TYPES = new Set(["number", "decimal", "boolean", "date", "uuid"]);
 
 /**
  * `gte`/`lte` compile to a plain scalar comparison on the column. On a `json`
@@ -68,6 +72,7 @@ const operatorsForField = (field: ReadableField): string[] =>
   SUPPORTED_OPERATORS.filter((operator) => {
     if (operator === "contains") return !CONTAINS_UNSUPPORTED_TYPES.has(field.type);
     if (operator === "gte" || operator === "lte") return !RANGE_UNSUPPORTED_TYPES.has(field.type);
+    if (operator === "gt" || operator === "lt") return STRICT_RANGE_TYPES.has(field.type);
     return true;
   });
 
@@ -234,6 +239,13 @@ const whereByColumn = (
  * and invites a second call, while the row genuinely says "nothing stored"
  * (fix round 1, F6). The default selection stays compact.
  */
+// Postgres returns numeric(20,4) zero-padded ("1234.5600"); the model sees the
+// canonical form. A value that does not parse is passed through untouched.
+const canonicalDecimal = (value: unknown): unknown => {
+  const parsed = parseDecimal(value);
+  return parsed.ok ? parsed.value : value;
+};
+
 const projectRow = (
   record: Item,
   fields: ReadableField[],
@@ -246,7 +258,7 @@ const projectRow = (
       if (explicit) out[field.name] = null;
       continue;
     }
-    out[field.name] = value;
+    out[field.name] = field.type === "decimal" ? canonicalDecimal(value) : value;
   }
   return out;
 };
@@ -328,6 +340,9 @@ const filterValueSchema = (type: string): ZodSchema => {
       return JSON_FILTER_VALUE;
     case "number":
       return z.number();
+    case "decimal":
+      // Exact decimals travel as strings; a number is accepted for convenience.
+      return z.union([z.string(), z.number()]);
     case "boolean":
       return z.boolean();
     default:
@@ -353,6 +368,10 @@ const operatorsSchema = (field: ReadableField): ZodSchema => {
   if (allowed.includes("gte")) {
     shape["gte"] = value.optional();
     shape["lte"] = value.optional();
+  }
+  if (allowed.includes("gt")) {
+    shape["gt"] = value.optional();
+    shape["lt"] = value.optional();
   }
   // Loose on purpose: a strict object would STRIP an operator the model
   // invented (`gt`) before validateWhere could name it, turning the typo into

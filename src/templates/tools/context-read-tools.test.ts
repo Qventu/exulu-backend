@@ -713,3 +713,50 @@ describe("data-returning read functions", () => {
     expect(context.getItems).not.toHaveBeenCalled();
   });
 });
+
+describe("decimal fields", () => {
+  const decimalContext = () =>
+    makeContext({
+      fields: [...BASE_FIELDS, { name: "amount", type: "decimal" }],
+      getItem: jest.fn(async () => ({ ...ROW, amount: "1234.5600" })),
+    });
+  const whereSchema = (tool: any) => (tool.inputSchema as z.ZodObject<any>).shape.where;
+
+  it("accepts gt/lt and the other range operators with string or number values", () => {
+    const where = whereSchema(findTool(decimalContext()));
+    expect(where.safeParse({ amount: { gt: "100" } }).success).toBe(true);
+    expect(where.safeParse({ amount: { lt: 100.5, gte: "1", lte: "2", eq: "3", in: ["4"] } }).success).toBe(true);
+  });
+
+  it("refuses contains with the valid operator list and never queries", async () => {
+    const context = decimalContext();
+    const result = await run(findTool(context), { where: { amount: { contains: "1" } } });
+    expect(result.result).toContain("eq, ne, in, gte, lte, gt, lt");
+    expect(context.getItems).not.toHaveBeenCalled();
+  });
+
+  it("passes gt through to the query", async () => {
+    const context = decimalContext();
+    await run(findTool(context), { where: { amount: { gt: "100" } } });
+    expect((context.getItems as jest.Mock).mock.calls[0][0].filters).toEqual([{ amount: { gt: "100" } }]);
+  });
+
+  it("returns a decimal as its canonical string", async () => {
+    const result = await run(getTool(decimalContext()), { id: "item-1", fields: ["amount"] });
+    expect(result.result).toContain('"1234.56"');
+    expect(result.result).not.toContain("1234.5600");
+  });
+
+  it("offers gt/lt on number and date but not on text or json", () => {
+    const find = findTool(decimalContext());
+    const keys = (field: string) => {
+      const fieldSchema = (whereSchema(find).unwrap() as z.ZodObject<any>).shape[field] as any;
+      return Object.keys((fieldSchema.unwrap() as z.ZodObject<any>).shape);
+    };
+    expect(keys("price")).toEqual(expect.arrayContaining(["gt", "lt"]));
+    expect(keys("released_at")).toEqual(expect.arrayContaining(["gt", "lt"]));
+    expect(keys("amount")).not.toContain("contains");
+    expect(keys("name")).not.toContain("gt");
+    expect(keys("specs")).not.toContain("gt");
+  });
+});

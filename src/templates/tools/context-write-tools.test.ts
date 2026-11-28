@@ -643,3 +643,20 @@ describe("the public agent surface gets guest treatment", () => {
     expect(result.result).toContain("authenticat");
   });
 });
+
+describe("decimal fields", () => {
+  const decimalContext = () =>
+    makeContext({ fields: [...BASE_FIELDS, { name: "amount", type: "decimal" }] });
+
+  it("accepts a decimal as a string or a number, rejects a boolean, and documents the format", () => {
+    const [createTool] = createContextWriteTools(decimalContext(), { create: true, update: false }, false);
+    const schema = createTool.inputSchema as z.ZodObject<any>;
+    const base = { name: "Widget", price: 1 };
+    expect(schema.safeParse({ ...base, amount: "12.50" }).success).toBe(true);
+    expect(schema.safeParse({ ...base, amount: 12.5 }).success).toBe(true);
+    expect(schema.safeParse({ ...base, amount: true }).success).toBe(false);
+    expect(schema.shape.amount.unwrap().description).toBe(
+      'The amount of the item, as a decimal number with at most 4 decimals, e.g. "1234.56".',
+    );
+  });
+});

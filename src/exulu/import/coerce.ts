@@ -1,3 +1,4 @@
+import { parseDecimal } from "@SRC/utils/decimal";
 import type { ImportField } from "./mapping";
 
 export type CellError = { code: string; params?: Record<string, string> };
@@ -33,7 +34,8 @@ export function coerceValue(field: ImportField, raw: string): ImportCell {
     return { raw, value: TEXTUAL.has(field.type) ? "" : null };
   }
   switch (field.type) {
-    case "number": {
+    case "number":
+    case "decimal": {
       const hasComma = trimmed.includes(",");
       const hasDot = trimmed.includes(".");
       if (hasComma && hasDot) return err(raw, "number");
@@ -45,6 +47,10 @@ export function coerceValue(field: ImportField, raw: string): ImportCell {
         // thousands separator, so it is rejected rather than guessed.
         if (parts.length !== 2 || (parts[1]?.length ?? 0) === 3) return err(raw, "numberAmbiguous");
         candidate = parts.join(".");
+      }
+      if (field.type === "decimal") {
+        const parsed = parseDecimal(candidate);
+        return parsed.ok ? { raw, value: parsed.value } : err(raw, "number");
       }
       const n = Number(candidate);
       if (!Number.isFinite(n)) return err(raw, "number");

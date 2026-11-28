@@ -181,6 +181,11 @@ const buildWriteSchema = (
       case "number":
         schema = z.number().describe(`The ${field.name} of the item.`);
         break;
+      case "decimal":
+        schema = z
+          .union([z.string(), z.number()])
+          .describe(`The ${field.name} of the item, as a decimal number with at most 4 decimals, e.g. "1234.56".`);
+        break;
       case "boolean":
         schema = z.boolean().describe(`The ${field.name} of the item.`);
         break;
