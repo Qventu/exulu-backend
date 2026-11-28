@@ -495,7 +495,7 @@ export const createContextWriteTools = (
 
 // Display-only entry for the agent editor's tool picker (Query.tools). Never
 // executable in a chat: getEnabledTools skips this id, and the runtime expands
-// the stored entry into per-context create, update, get and find tools
+// the stored entry into per-context create, update, get, find and statistics tools
 // instead.
 export const createKbEditorPickerTool = (): ExuluTool =>
   new ExuluTool({
@@ -505,7 +505,7 @@ export const createKbEditorPickerTool = (): ExuluTool =>
     description:
       "Let this agent create or update items in selected knowledge bases during chat, including attaching " +
       "files from the session's files to file fields. Configure per knowledge base whether the agent may create and/or update items. " +
-      "Per selected knowledge base the entry expands into create, update, get and find tools — writing implies reading, and the " +
+      "Per selected knowledge base the entry expands into create, update, get, find and statistics tools — writing implies reading, and the " +
       "read tools never ask for approval.",
     type: "function",
     inputSchema: z.object({}),
@@ -525,7 +525,7 @@ export const createKbEditorPickerTool = (): ExuluTool =>
     ],
     execute: async () => ({
       result:
-        "This entry is configuration-only; Exulu expands it into per-context create, update, get and find tools at runtime.",
+        "This entry is configuration-only; Exulu expands it into per-context create, update, get, find and statistics tools at runtime.",
     }),
   });
 

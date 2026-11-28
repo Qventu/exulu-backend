@@ -164,7 +164,7 @@ For each context an agent can read, three tools are generated: `get_<ctx>_item`,
 { "mode": "sum", "field": "amount", "group_by": "category", "where": { "booked": { "gte": "2026-11-01", "lt": "2026-12-01" } } }
 ```
 
-The result is `Statistics for N group(s): [{"group":"travel","value":"1234.5600"}]`. `value` is a string in every mode. The tool returns up to 1000 groups by default (maximum 10,000) and says so when the result was cut off. It applies the same access control as the find tool. To split by a second field, call it once per value with a filter; for a period, filter a date field with `gte` and `lt`.
+The result is `Statistics for N group(s): [{"group":"travel","value":"1234.5600"}]`. `value` is a string in every mode. The tool returns up to 1000 groups by default (maximum 10,000) and says so when the result was cut off. It applies the same access control as the find tool and refuses a `hidden` field in `group_by` or `field`. To split by a second field, call it once per value with a filter; for a period, filter a date field with `gte` and `lt`.
 
 ## Embedder
 

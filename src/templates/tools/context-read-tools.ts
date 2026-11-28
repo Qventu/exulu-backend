@@ -607,17 +607,6 @@ const runFind = async (
 export const STATISTICS_TOOL_DEFAULT_LIMIT = 1000;
 
 /**
- * True when `name` (or its physical column) belongs to a `hidden` field. Hidden
- * fields are absent from `readable`, so without this check a name that is not
- * mapped would reach the builder's column allow-list, which does know the
- * physical column and would let a write-only secret be grouped or summed.
- */
-const isHiddenName = (context: ExuluContext, name: string): boolean =>
-  (context.fields ?? []).some(
-    (field) => isHiddenField(field) && (field.name === name || sanitizeName(field.name) === name),
-  );
-
-/**
  * Finds items as data. Fetches `limit + 1` rows to report `truncated`, and
  * returns at most `limit`. `maxLimit` raises the cap above FIND_MAX_LIMIT for
  * a caller that can take more than a model can read.
@@ -773,12 +762,6 @@ export const createContextReadTools = (
       }
       const columnOf = (name: string | undefined, pool: ReadableField[]) =>
         name === undefined ? undefined : (pool.find((f) => f.name === name)?.column ?? name);
-      if (params.group_by !== undefined && isHiddenName(context, params.group_by)) {
-        return { result: `Cannot group by "${params.group_by}". Available: ${nameList(filterable)}.` };
-      }
-      if (params.field !== undefined && isHiddenName(context, params.field)) {
-        return { result: `Cannot aggregate by "${params.field}". Summable fields: ${nameList(summable)}.` };
-      }
       try {
         const rows = await context.statistics(
           {

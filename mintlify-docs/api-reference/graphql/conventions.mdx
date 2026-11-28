@@ -97,7 +97,7 @@ type PageInfo {
 Every mode applies the same `filters` and the same access control. Sums and averages are rounded to 4 decimals. To cover a period, filter a date field with `gte` and `lt`. There is no date bucketing, and no minimum or maximum. To split by a second field, run one filtered query per value.
 
 <Note>
-`groupBy` must name a defined, non-hidden field (or one of the always-allowed synthetic fields `id`, `createdAt`, `updatedAt`). Passing a hidden field name or an unknown column name causes the resolver to throw: `Cannot group by "{field}".` — no rows are returned. `field` is checked the same way, and an invalid `mode`/`field` combination is rejected with an error message.
+`groupBy` must name a defined field (or one of the always-allowed synthetic fields `id`, `createdAt`, `updatedAt`). An unknown column name causes the resolver to throw: `Cannot group by "{field}".` — no rows are returned. An invalid `mode`/`field` combination is rejected with an error message.
 </Note>
 
 <Warning>

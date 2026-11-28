@@ -372,7 +372,7 @@ statistics(
 ): Promise<{ group: string; value: string | null }[]>
 ```
 
-`value` is a string in every mode: an integer string for `count`, a decimal string rounded to 4 decimals for `sum` and `average`, and `null` for an average over no rows. Without `groupBy` the result is one row with `group: "total"`. Filters and access control are the same in every mode. An invalid `mode`, `field` or `limit` throws `StatisticsArgsError`; a `groupBy` that is not an allowed field throws an `Error` (`Cannot group by "..."`).
+`value` is a string in every mode: an integer string for `count`, a decimal string rounded to 4 decimals for `sum` and `average`, and `null` for an average over no rows. Without `groupBy` the result is one row with `group: "total"`. Filters and access control are the same in every mode. An invalid `mode`, `field` or `limit` throws `StatisticsArgsError`; a `groupBy` that is not an allowed field throws an `Error` (`Cannot group by "..."`). A field marked `hidden` in `groupBy` or `field` is refused with a `StatisticsArgsError`, so a write-only value cannot be derived from the result.
 
 ```typescript
 const rows = await context.statistics(

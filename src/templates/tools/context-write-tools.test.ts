@@ -537,8 +537,8 @@ describe("createKbEditorPickerTool", () => {
     expect(picker.config.map((c) => c.type)).toEqual(["json", "boolean"]);
   });
 
-  it("tells the editor that the entry expands into create, update, get and find tools", () => {
-    expect(createKbEditorPickerTool().description).toContain("create, update, get and find");
+  it("tells the editor that the entry expands into create, update, get, find and statistics tools", () => {
+    expect(createKbEditorPickerTool().description).toContain("create, update, get, find and statistics");
   });
 });
 

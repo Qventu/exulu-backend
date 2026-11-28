@@ -53,8 +53,9 @@ Migration: `count` was renamed to `value` and is now a string; wrap it in
 `Number()` where you need arithmetic.
 
 - Several entries in `filters` are ANDed. Inside one field: `and: [...]`, `or: [...]`.
-- Operators by field type — String: `eq ne in contains`; Float: `eq ne lte gte in`;
-  Date: `lte gte`; Boolean: `eq ne in`; JSON: `eq ne in contains`; enum fields:
+- Operators by field type — String: `eq ne in contains`; Float: `eq ne lt lte gt gte in`;
+  Decimal (values are strings): `eq ne in lte gte lt gt`;
+  Date: `lt lte gt gte`; Boolean: `eq ne in`; JSON: `eq ne in contains`; enum fields:
   `eq ne in`. There is no `like`/`ilike`; `contains` is the substring match.
 - `sort.field` must be a real column (`createdAt`/`updatedAt` and the
   context's own fields; not `created_at`).

@@ -32,6 +32,7 @@ import { applyFiltersGrouped } from "@SRC/graphql/resolvers/apply-filters";
 import {
   buildStatisticsQuery,
   mapStatisticsRows,
+  StatisticsArgsError,
   type StatisticsArgs,
   type StatisticsRow,
 } from "@SRC/graphql/resolvers/statistics";
@@ -1120,6 +1121,20 @@ export class ExuluContext {
     user?: User,
     role?: string,
   ): Promise<StatisticsRow[]> => {
+    // convertContextToTableDefinition drops `hidden`, so the builder's column
+    // allow-list would accept a write-only field. Refuse it here, where the
+    // context's own field definitions are known.
+    const isHidden = (name: string | undefined): boolean =>
+      name !== undefined &&
+      (this.fields ?? []).some(
+        (field) => field.hidden === true && (field.name === name || sanitizeName(field.name) === name),
+      );
+    if (isHidden(args.groupBy)) {
+      throw new StatisticsArgsError(`Cannot group by "${args.groupBy}".`);
+    }
+    if (isHidden(args.field)) {
+      throw new StatisticsArgsError(`Cannot aggregate by "${args.field}".`);
+    }
     const { db } = await postgresClient();
     const tableDefinition = convertContextToTableDefinition(this);
     // No user: no access control, as in getItems (the builder always applies it,

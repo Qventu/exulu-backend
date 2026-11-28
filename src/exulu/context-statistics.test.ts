@@ -37,6 +37,7 @@ jest.mock("@SRC/graphql/utilities/convert-context-to-table-definition", () => ({
 }));
 const buildSpy = jest.fn((..._a: any[]) => Promise.resolve([{ value: "7", entity: "a" }]));
 jest.mock("@SRC/graphql/resolvers/statistics", () => ({
+  StatisticsArgsError: class StatisticsArgsError extends Error {},
   buildStatisticsQuery: (...a: any[]) => buildSpy(...a),
   mapStatisticsRows: (rows: any[]) => rows.map((r) => ({ group: r.entity, value: r.value })),
 }));
@@ -72,6 +73,7 @@ jest.mock("@SRC/exulu/litellm/parse-embedding-models", () => ({
 jest.mock("pgvector/knex", () => ({ toSql: jest.fn((v: any) => v) }));
 
 import { ExuluContext } from "./context";
+import { StatisticsArgsError } from "@SRC/graphql/resolvers/statistics";
 
 const ctx = new ExuluContext({
   id: "newton_memory_context",
@@ -102,6 +104,24 @@ describe("ExuluContext.statistics", () => {
     expect(buildSpy.mock.calls[0][4]).toEqual({ ...user, role: { id: "r9" } });
     await ctx.statistics({}, user);
     expect(buildSpy.mock.calls[1][4]).toBe(user);
+  });
+
+  test("refuses a hidden field in groupBy or field and never builds the query", async () => {
+    const hiddenCtx = new ExuluContext({
+      id: "hidden_ctx",
+      name: "h",
+      description: "",
+      embedder: { model: "gemini-embedding-001" },
+      fields: [{ name: "Api Secret", type: "number", hidden: true }],
+      active: true,
+      sources: [],
+      configuration: { calculateVectors: "manual", languages: ["english"] },
+    } as any);
+    await expect(hiddenCtx.statistics({ groupBy: "Api Secret" })).rejects.toBeInstanceOf(StatisticsArgsError);
+    await expect(hiddenCtx.statistics({ mode: "sum", field: "api_secret" })).rejects.toThrow(
+      'Cannot aggregate by "api_secret".',
+    );
+    expect(buildSpy).not.toHaveBeenCalled();
   });
 
   test("without a user nothing is restricted (as getItems)", async () => {

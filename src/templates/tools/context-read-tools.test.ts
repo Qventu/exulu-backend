@@ -847,14 +847,18 @@ describe("statistics tool", () => {
     await expect(run(t, { user: reader })).rejects.toThrow("connection lost");
   });
 
-  it("refuses an unknown filter field and a hidden group_by or field before querying", async () => {
+  it("refuses an unknown filter field before querying", async () => {
     const statistics = jest.fn(async () => []);
     const t = statsTool(statsContext(statistics));
     expect((await run(t, { where: { nope: { eq: 1 } }, user: reader })).result).toMatch(/Unknown filter field/);
-    expect((await run(t, { group_by: "api_secret", user: reader })).result).toMatch(/Cannot group by "api_secret"/);
-    expect((await run(t, { mode: "sum", field: "api_secret", user: reader })).result).toMatch(
-      /Cannot aggregate by "api_secret"/,
-    );
     expect(statistics).not.toHaveBeenCalled();
+  });
+
+  it("returns the context's hidden-field refusal as text", async () => {
+    const statistics = jest.fn(async () => {
+      throw new StatisticsArgsError('Cannot group by "api_secret".');
+    });
+    const t = statsTool(statsContext(statistics));
+    expect((await run(t, { group_by: "api_secret", user: reader })).result).toBe('Cannot group by "api_secret".');
   });
 });
