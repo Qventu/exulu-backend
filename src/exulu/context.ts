@@ -29,6 +29,12 @@ import type { VectorMethod } from "@EXULU_TYPES/models/vector-methods";
 import { vectorSearch, type VectorSearchChunkResult } from "@SRC/graphql/resolvers/vector-search";
 import { convertContextToTableDefinition } from "@SRC/graphql/utilities/convert-context-to-table-definition";
 import { applyFiltersGrouped } from "@SRC/graphql/resolvers/apply-filters";
+import {
+  buildStatisticsQuery,
+  mapStatisticsRows,
+  type StatisticsArgs,
+  type StatisticsRow,
+} from "@SRC/graphql/resolvers/statistics";
 import { applyAccessControl } from "@SRC/graphql/utilities/access-control";
 import { mapType } from "@SRC/utils/map-types";
 import { normalizeDecimalFields } from "./normalize-decimal-fields";
@@ -1102,6 +1108,36 @@ export class ExuluContext {
     }
     const items = await query;
     return items;
+  };
+
+  /**
+   * Count, sum or average over this context's items, optionally grouped by one
+   * field. Same filters and access control as the GraphQL `<ctx>_itemsStatistics`
+   * query; `user`/`role` are applied exactly as in getItems.
+   */
+  public statistics = async (
+    args: StatisticsArgs,
+    user?: User,
+    role?: string,
+  ): Promise<StatisticsRow[]> => {
+    const { db } = await postgresClient();
+    const tableDefinition = convertContextToTableDefinition(this);
+    // No user: no access control, as in getItems (the builder always applies it,
+    // so an unrestricted caller is expressed as a super admin). Otherwise fold a
+    // bare role id into user.role.id so the "roles" rights_mode branch works.
+    const acUser: User = user
+      ? role && (!user.role || user.role.id !== role)
+        ? ({ ...user, role: { ...(user.role ?? ({} as any)), id: role } } as User)
+        : user
+      : ({ super_admin: true } as User);
+    const query = buildStatisticsQuery(
+      db,
+      tableDefinition,
+      tableDefinition.name.plural,
+      args,
+      acUser,
+    );
+    return mapStatisticsRows(await query, args);
   };
 
   public embeddings = {

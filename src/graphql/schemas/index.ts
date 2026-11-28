@@ -653,9 +653,15 @@ enum JobStateEnum {
   ${JOB_STATUS_ENUM.cancelled}
 }
 
+enum StatisticsMode {
+  count
+  sum
+  average
+}
+
 type StatisticsResult {
   group: String!
-  count: Int!
+  value: String
 }
 `;
 }
@@ -778,7 +784,7 @@ export function createSDL(
       ${tableNameSingular}ByIds(ids: [ID!]!): [${tableNameSingular}]!
       ${tableNamePlural}Pagination(limit: Int, page: Int, filters: [Filter${tableNameSingularUpperCaseFirst}], sort: SortBy): ${tableNameSingularUpperCaseFirst}PaginationResult
       ${tableNameSingular}One(filters: [Filter${tableNameSingularUpperCaseFirst}], sort: SortBy): ${tableNameSingular}
-      ${tableNamePlural}Statistics(filters: [Filter${tableNameSingularUpperCaseFirst}], groupBy: String, limit: Int): [StatisticsResult]!
+      ${tableNamePlural}Statistics(filters: [Filter${tableNameSingularUpperCaseFirst}], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
     `;
     if (table.type === "items") {
       typeDefs += `
