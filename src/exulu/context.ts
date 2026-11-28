@@ -31,6 +31,7 @@ import { convertContextToTableDefinition } from "@SRC/graphql/utilities/convert-
 import { applyFiltersGrouped } from "@SRC/graphql/resolvers/apply-filters";
 import { applyAccessControl } from "@SRC/graphql/utilities/access-control";
 import { mapType } from "@SRC/utils/map-types";
+import { parseDecimal } from "@SRC/utils/decimal";
 import { bullmqDecorator } from "@EE/queues/decorator";
 import type { ExuluEntitiesConfig, EntityFilter, EntityInsights } from "./entities/types";
 import {
@@ -658,6 +659,20 @@ export class ExuluContext {
     };
   };
 
+  /** Canonicalises every decimal field present in `item` in place; throws on a value that would need rounding. */
+  private normalizeDecimalFields = (item: Record<string, any>) => {
+    for (const field of this.fields) {
+      if (field.type !== "decimal") continue;
+      const value = item[field.name];
+      if (value === null || value === undefined) continue;
+      const parsed = parseDecimal(value);
+      if (!parsed.ok) {
+        throw new Error(`Field "${field.name}": ${parsed.reason}`);
+      }
+      item[field.name] = parsed.value;
+    }
+  };
+
   public createItem = async (
     item: Item,
     config: ExuluConfig,
@@ -708,6 +723,8 @@ export class ExuluContext {
     if (!createValidation.ok) {
       throw new Error(createValidation.message);
     }
+
+    this.normalizeDecimalFields(item);
 
     // Check for each field if it is a json field, and if
     // so, check if it is an object or array and convert
@@ -870,6 +887,8 @@ export class ExuluContext {
     // `values`, except the embeddings call, which deliberately keeps using
     // `record` (the pre-update row) per the existing comment there.
     const values = prepared.values as Item;
+
+    this.normalizeDecimalFields(values);
 
     // Check for each field if it is a json field, and if
     // so, check if it is an object or array and convert

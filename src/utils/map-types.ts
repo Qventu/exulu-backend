@@ -1,3 +1,4 @@
+import { DECIMAL_PRECISION, DECIMAL_SCALE } from "@SRC/utils/decimal";
 import type { ExuluFieldTypes } from "@EXULU_TYPES/enums/field-types";
 
 export const mapType = (
@@ -57,6 +58,15 @@ export const mapType = (
       t.float(name).defaultTo(defaultValue);
     } else {
       t.float(name);
+    }
+    if (unique) t.unique(name);
+    return;
+  }
+  if (type === "decimal") {
+    if (defaultValue) {
+      t.decimal(name, DECIMAL_PRECISION, DECIMAL_SCALE).defaultTo(defaultValue);
+    } else {
+      t.decimal(name, DECIMAL_PRECISION, DECIMAL_SCALE);
     }
     if (unique) t.unique(name);
     return;

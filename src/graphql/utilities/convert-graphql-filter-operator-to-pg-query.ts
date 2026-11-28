@@ -180,5 +180,11 @@ export const convertGraphqlOperatorToPostgresQuery = (
   if (operators.gte !== undefined) {
     query = query.where(fieldName, ">=", operators.gte);
   }
+  if (operators.lt !== undefined) {
+    query = query.where(fieldName, "<", operators.lt);
+  }
+  if (operators.gt !== undefined) {
+    query = query.where(fieldName, ">", operators.gt);
+  }
   return query;
 };
