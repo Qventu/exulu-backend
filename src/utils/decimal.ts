@@ -6,14 +6,11 @@ const MAX_INTEGER_DIGITS = DECIMAL_PRECISION - DECIMAL_SCALE;
 /** Canonical form: optional "-", digits, optionally "." and 1-4 digits. No exponent, separators or "+". */
 export const DECIMAL_PATTERN = new RegExp(`^-?(0|[1-9]\\d{0,${MAX_INTEGER_DIGITS - 1}})(\\.\\d{1,${DECIMAL_SCALE}})?$`);
 
-export type ParseDecimalResult =
-  | { ok: true; value: string }
-  | { ok: false; reason: "not_a_number" | "too_many_decimals" | "too_large" };
+export type DecimalFailureReason = "not_a_number" | "too_many_decimals" | "too_large";
 
-const fail = (reason: "not_a_number" | "too_many_decimals" | "too_large"): ParseDecimalResult => ({
-  ok: false,
-  reason,
-});
+export type ParseDecimalResult = { ok: true; value: string } | { ok: false; reason: DecimalFailureReason };
+
+const fail = (reason: DecimalFailureReason): ParseDecimalResult => ({ ok: false, reason });
 
 /**
  * Parses a string or number into the canonical decimal string. Never rounds: a value with more
@@ -23,11 +20,11 @@ export const parseDecimal = (input: unknown): ParseDecimalResult => {
   let text: string;
   if (typeof input === "number") {
     if (!Number.isFinite(input)) return fail("not_a_number");
-    // toFixed returns exponent notation from 1e21 upwards
-    if (Math.abs(input) >= 1e21) return fail("too_large");
-    text = input.toFixed(10);
-    // toFixed rounds; reject values that need more than 10 decimals rather than lose them
-    if (Number(text) !== input) return fail("too_many_decimals");
+    // String() is the shortest round-trip form; it uses exponent notation for |n| >= 1e21 and
+    // for non-zero |n| < 1e-6, which we reject rather than expand.
+    text = String(input);
+    const exponent = /e([+-])/i.exec(text);
+    if (exponent) return fail(exponent[1] === "+" ? "too_large" : "too_many_decimals");
   } else if (typeof input === "string") {
     text = input.trim();
   } else {
