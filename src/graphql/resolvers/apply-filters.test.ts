@@ -94,3 +94,11 @@ describe("decimal filters", () => {
     expect(sql).toContain(`"amount" < '200.5'`);
   });
 });
+
+describe("decimal lte zero", () => {
+  it.each([["0"], [0]])("compiles lte %p to a plain comparison without the null quirk", (value) => {
+    const sql = applyFiltersGrouped(knex("products_items"), [{ amount: { lte: value } }], table).toString();
+    expect(sql).toMatch(/"amount" <= '?0'?/);
+    expect(sql.toLowerCase()).not.toContain("is null");
+  });
+});

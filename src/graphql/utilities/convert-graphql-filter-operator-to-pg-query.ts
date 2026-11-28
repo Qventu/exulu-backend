@@ -159,7 +159,7 @@ export const convertGraphqlOperatorToPostgresQuery = (
   if (operators.lte !== undefined) {
     console.log("[EXULU] operators.lte", operators.lte);
     console.log("[EXULU] fieldName", fieldName);
-    if (operators.lte === 0 || operators.lte === "0") {
+    if (field?.type !== "decimal" && (operators.lte === 0 || operators.lte === "0")) {
       // Also include empty / null values as well as 0 values.
       //
       // GROUPED, and that is load-bearing: this is the only operator in this

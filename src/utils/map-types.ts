@@ -63,7 +63,7 @@ export const mapType = (
     return;
   }
   if (type === "decimal") {
-    if (defaultValue) {
+    if (defaultValue !== undefined && defaultValue !== null) {
       t.decimal(name, DECIMAL_PRECISION, DECIMAL_SCALE).defaultTo(defaultValue);
     } else {
       t.decimal(name, DECIMAL_PRECISION, DECIMAL_SCALE);
