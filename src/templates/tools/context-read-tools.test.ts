@@ -576,6 +576,14 @@ describe("operator surface details (Minors 4, 5, 6, 8)", () => {
     }
   });
 
+  it("does not claim the lte: 0 quirk for decimal fields, and says how to write a decimal", () => {
+    const find = findTool(makeContext({ fields: [...BASE_FIELDS, { name: "amount", type: "decimal" }] }));
+    const description = operatorDescription(find, "amount");
+    expect(description).not.toContain("also matches items where the field is empty");
+    expect(description).toContain(`"1234.56"`);
+    expect(description).toContain("at most 4 decimals");
+  });
+
   it("offers no gte/lte on json and uuid fields, but keeps them on text, number and date", () => {
     const find = findTool(makeContext());
     const operators = (field: string): string[] => {
@@ -746,6 +754,15 @@ describe("decimal fields", () => {
     expect((context.getItems as jest.Mock).mock.calls[0][0].filters).toEqual([{ amount: { gt: "100" } }]);
   });
 
+  it("refuses an invalid decimal filter value by name, and never queries", async () => {
+    const context = decimalContext();
+    const result = await run(findTool(context), { where: { amount: { eq: "1.000,50" } } });
+    expect(result.result).toBe(
+      'The filter on "amount" has an invalid decimal value "1.000,50" (not_a_number). Write a decimal as a plain number such as "1234.56": an optional "-", digits, and a "." with at most 4 decimals; no thousands separators, no exponent.',
+    );
+    expect(context.getItems).not.toHaveBeenCalled();
+  });
+
   it("returns a decimal as its canonical string", async () => {
     const result = await run(getTool(decimalContext()), { id: "item-1", fields: ["amount"] });
     expect(result.result).toContain('"1234.56"');
@@ -794,7 +811,7 @@ describe("statistics tool", () => {
     expect(t.description).toContain("Summable fields: none.");
   });
 
-  it("runs context.statistics with the caller, default limit 1000 and mapped input", async () => {
+  it("runs context.statistics with the caller, default limit 1000 (one probe row) and mapped input", async () => {
     const statistics = jest.fn(async () => [{ group: "total", value: "12.5000" }]);
     const out = await run(statsTool(statsContext(statistics)), {
       mode: "sum",
@@ -808,7 +825,7 @@ describe("statistics tool", () => {
         mode: "sum",
         field: "amount",
         groupBy: "memo",
-        limit: 1000,
+        limit: 1001,
         filters: [{ booked: { gte: "2026-01-01", lt: "2026-02-01" } }],
       }),
       reader,
@@ -823,15 +840,89 @@ describe("statistics tool", () => {
     expect(statistics).toHaveBeenCalledWith(expect.anything(), user, "role-1");
   });
 
-  it("notes a cut-off when the row count equals the limit", async () => {
+  it("notes a cut-off only when more groups existed than the limit, and returns at most the limit", async () => {
+    const statistics = jest.fn(async () => [
+      { group: "a", value: "1" },
+      { group: "b", value: "2" },
+      { group: "c", value: "3" },
+    ]);
+    const out = await run(statsTool(statsContext(statistics)), { group_by: "memo", limit: 2, user: reader });
+    expect(statistics).toHaveBeenCalledWith(expect.objectContaining({ limit: 3 }), reader, undefined);
+    expect(out.result).toBe(
+      'Statistics for 2 group(s): [{"group":"a","value":"1"},{"group":"b","value":"2"}]' +
+        " Results were cut off at 2 groups; narrow the filter or group more coarsely.",
+    );
+  });
+
+  it("does not note a cut-off when exactly limit groups exist", async () => {
     const statistics = jest.fn(async () => [
       { group: "a", value: "1" },
       { group: "b", value: "2" },
     ]);
     const out = await run(statsTool(statsContext(statistics)), { group_by: "memo", limit: 2, user: reader });
-    expect(out.result).toMatch(
-      / Results were cut off at 2 groups; narrow the filter or group more coarsely\.$/,
-    );
+    expect(out.result).toBe('Statistics for 2 group(s): [{"group":"a","value":"1"},{"group":"b","value":"2"}]');
+  });
+
+  it("does not note a cut-off on an ungrouped call with limit 1", async () => {
+    const statistics = jest.fn(async () => [{ group: "total", value: "4" }]);
+    const out = await run(statsTool(statsContext(statistics)), { limit: 1, user: reader });
+    expect(out.result).toBe('Statistics for 1 group(s): [{"group":"total","value":"4"}]');
+  });
+
+  it.each([0, -5])("treats limit %p as the default", async (limit) => {
+    const statistics = jest.fn(async () => [{ group: "total", value: "4" }]);
+    const out = await run(statsTool(statsContext(statistics)), { limit, user: reader });
+    expect(statistics).toHaveBeenCalledWith(expect.objectContaining({ limit: 1001 }), reader, undefined);
+    expect(out.result).toBe('Statistics for 1 group(s): [{"group":"total","value":"4"}]');
+  });
+
+  it("never requests more than the builder's maximum", async () => {
+    const statistics = jest.fn(async () => []);
+    await run(statsTool(statsContext(statistics)), { group_by: "memo", limit: 999999, user: reader });
+    expect(statistics).toHaveBeenCalledWith(expect.objectContaining({ limit: 10000 }), reader, undefined);
+  });
+
+  it("says the result may be cut off when the maximum is reached", async () => {
+    const rows = Array.from({ length: 10000 }, (_, i) => ({ group: String(i), value: "1" }));
+    const statistics = jest.fn(async () => rows);
+    const out = await run(statsTool(statsContext(statistics)), { group_by: "memo", limit: 10000, user: reader });
+    expect(out.result).toMatch(/ Results may have been cut off at 10000 groups \(the maximum\); narrow the filter or group more coarsely\.$/);
+  });
+
+  it.each([
+    [{ amount: { eq: "abc" } }, "abc"],
+    [{ amount: { gte: "1.000,50" } }, "1.000,50"],
+    [{ amount: { in: ["1.5", "1.23456"] } }, "1.23456"],
+  ])("refuses an invalid decimal filter value by name before querying (%j)", async (where, bad) => {
+    const statistics = jest.fn(async () => []);
+    const out = await run(statsTool(statsContext(statistics)), { where, user: reader });
+    expect(out.result).toContain(`"amount"`);
+    expect(out.result).toContain(JSON.stringify(bad));
+    expect(out.result).toContain(`"1234.56"`);
+    expect(statistics).not.toHaveBeenCalled();
+  });
+
+  it("accepts valid decimal filter values, strings and numbers", async () => {
+    const statistics = jest.fn(async () => []);
+    await run(statsTool(statsContext(statistics)), {
+      where: { amount: { gte: "1000.5", lt: 2000, in: ["-3", "0.0001"] } },
+      user: reader,
+    });
+    expect(statistics).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns an unknown json filter path as result text, as find does", async () => {
+    const statistics = jest.fn(async () => {
+      throw new UnknownFilterPathError("meta", ["nope"], ["ok"]);
+    });
+    const context = makeContext({
+      id: "tx",
+      name: "Transactions",
+      fields: [...TX_FIELDS, { name: "meta", type: "json" }],
+      statistics,
+    });
+    const out = await run(statsTool(context), { where: { meta: { contains: { nope: 1 } } }, user: reader });
+    expect(out.result).toBe(new UnknownFilterPathError("meta", ["nope"], ["ok"]).message);
   });
 
   it("returns an argument refusal and a group-by refusal as text, rethrows others", async () => {
@@ -841,8 +932,11 @@ describe("statistics tool", () => {
     expect((await run(t, { mode: "sum", field: "secret", user: reader })).result).toBe(
       'Cannot aggregate by "secret".',
     );
-    statistics.mockRejectedValueOnce(new Error('Cannot group by "zzz".'));
+    statistics.mockRejectedValueOnce(new StatisticsArgsError('Cannot group by "zzz".'));
     expect((await run(t, { group_by: "zzz", user: reader })).result).toBe('Cannot group by "zzz".');
+    // A plain Error is no longer matched by its text: only the error class counts.
+    statistics.mockRejectedValueOnce(new Error('Cannot group by "zzz".'));
+    await expect(run(t, { group_by: "zzz", user: reader })).rejects.toThrow('Cannot group by "zzz".');
     statistics.mockRejectedValueOnce(new Error("connection lost"));
     await expect(run(t, { user: reader })).rejects.toThrow("connection lost");
   });

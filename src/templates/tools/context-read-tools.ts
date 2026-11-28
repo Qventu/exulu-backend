@@ -48,6 +48,10 @@ export const FIND_MAX_LIMIT = 50;
  */
 const SUPPORTED_OPERATORS = ["eq", "ne", "in", "contains", "gte", "lte", "gt", "lt"] as const;
 
+const DECIMAL_FORMAT_HINT =
+  `Write a decimal as a plain number such as "1234.56": an optional "-", digits, and a "." with ` +
+  `at most 4 decimals; no thousands separators, no exponent.`;
+
 /** Types that get the strict range operators `gt`/`lt` besides `gte`/`lte`. */
 const STRICT_RANGE_TYPES = new Set(["number", "decimal", "date"]);
 
@@ -317,6 +321,20 @@ const validateWhere = (
         }. Supported operators for "${name}": ${allowed.join(", ")}.`
       );
     }
+    // A decimal value Postgres cannot read ("abc") is an error, and one it reads differently
+    // ("1.000,50", "1e3") is a wrong filter: both are refused here, by name.
+    if (byName.get(name)!.type === "decimal") {
+      for (const value of Object.values(operators as Record<string, unknown>).flat()) {
+        if (value === null || value === undefined) continue;
+        const parsed = parseDecimal(value);
+        if (!parsed.ok) {
+          return (
+            `The filter on "${name}" has an invalid decimal value ${JSON.stringify(value)} (${parsed.reason}). ` +
+            DECIMAL_FORMAT_HINT
+          );
+        }
+      }
+    }
   }
   return undefined;
 };
@@ -386,8 +404,12 @@ const operatorsSchema = (field: ReadableField): ZodSchema => {
           ? ": eq/ne/in match the whole stored value, contains does json containment."
           : ".") +
         // The platform's own semantics, disclosed because nothing else does:
-        // `lte: 0` deliberately matches NULL as well (final wave, Minor 4).
-        (allowed.includes("lte") ? " `lte` with `0` also matches items where the field is empty." : ""),
+        // `lte: 0` deliberately matches NULL as well (final wave, Minor 4) —
+        // except on a decimal field, where applyFilters compares exactly.
+        (allowed.includes("lte") && field.type !== "decimal"
+          ? " `lte` with `0` also matches items where the field is empty."
+          : "") +
+        (field.type === "decimal" ? ` ${DECIMAL_FORMAT_HINT}` : ""),
     );
 };
 
@@ -516,6 +538,19 @@ export const readContextItem = async (
   }
 };
 
+/**
+ * The error names the COLUMN it rejected (applyFilters only ever saw
+ * columns). The model only knows the field by its own name, so the message is
+ * rebuilt in that name — otherwise the one message whose whole job is "fix
+ * your filter" names something the model never wrote (final wave, Minor 7).
+ */
+const unknownFilterPathMessage = (filterable: ReadableField[], error: UnknownFilterPathError): string => {
+  const field = filterable.find((candidate) => candidate.column === error.field);
+  return field && field.name !== error.field
+    ? new UnknownFilterPathError(field.name, error.offendingPaths, error.validPaths).message
+    : error.message;
+};
+
 type FindResult =
   | { ok: true; items: Record<string, unknown>[]; limit: number; truncated: boolean }
   | ReadFailure;
@@ -579,19 +614,7 @@ const runFind = async (
         `[EXULU] find_${contextToolSegment(context)}_items refused an unknown json filter path:`,
         error.message,
       );
-      // The error names the COLUMN it rejected (applyFilters only ever saw
-      // columns). The model only knows the field by its own name, so the
-      // message is rebuilt in that name — otherwise the one message whose
-      // whole job is "fix your filter" names something the model never
-      // wrote (final wave, Minor 7).
-      const field = filterable.find((candidate) => candidate.column === error.field);
-      return {
-        ok: false,
-        message:
-          field && field.name !== error.field
-            ? new UnknownFilterPathError(field.name, error.offendingPaths, error.validPaths).message
-            : error.message,
-      };
+      return { ok: false, message: unknownFilterPathMessage(filterable, error) };
     }
     console.error(`[EXULU] Error finding items in context ${context.id}`, error);
     return {
@@ -743,11 +766,14 @@ export const createContextReadTools = (
     needsApproval: false,
     execute: async (params: any) => {
       const user: User | undefined = params.user;
-      const requested = Number(params.limit);
+      const requested = Math.floor(Number(params.limit));
       const limit =
-        params.limit === undefined || params.limit === null || !Number.isFinite(requested)
+        params.limit === undefined || params.limit === null || !Number.isFinite(requested) || requested <= 0
           ? STATISTICS_TOOL_DEFAULT_LIMIT
-          : Math.min(Math.max(Math.floor(requested), 0), STATISTICS_MAX_LIMIT);
+          : Math.min(requested, STATISTICS_MAX_LIMIT);
+      // One extra row tells "exactly limit groups" from "more groups", as in find;
+      // never above the builder's maximum.
+      const probe = Math.min(limit + 1, STATISTICS_MAX_LIMIT);
       // Guest, or the public agent surface: nothing is readable (as in find).
       if (treatAsGuest(params.req, user)) {
         return { result: `Statistics for 0 group(s): []` };
@@ -769,24 +795,32 @@ export const createContextReadTools = (
             field: columnOf(params.field, summable),
             groupBy: columnOf(params.group_by, filterable),
             filters: where && Object.keys(where).length > 0 ? [whereByColumn(filterable, where)] : [],
-            limit,
+            limit: probe,
           },
           user,
           typeof user?.role === "string" ? user.role : user?.role?.id,
         );
+        const shown = rows.slice(0, limit);
         const cut =
-          rows.length > 0 && rows.length === limit
+          rows.length > limit
             ? ` Results were cut off at ${limit} groups; narrow the filter or group more coarsely.`
-            : "";
-        return { result: `Statistics for ${rows.length} group(s): ${JSON.stringify(rows)}${cut}` };
+            : probe === limit && rows.length === limit
+              ? ` Results may have been cut off at ${limit} groups (the maximum); narrow the filter or group more coarsely.`
+              : "";
+        return { result: `Statistics for ${shown.length} group(s): ${JSON.stringify(shown)}${cut}` };
       } catch (error) {
-        // Both are the caller's to fix, so they come back as text. Every other
-        // error (a database failure) is not swallowed.
-        if (
-          error instanceof StatisticsArgsError ||
-          (error instanceof Error && error.message.startsWith("Cannot group by"))
-        ) {
+        // An argument refusal and a refused json filter path are the caller's
+        // to fix, so they come back as text. Every other error (a database
+        // failure) is not swallowed.
+        if (error instanceof StatisticsArgsError) {
           return { result: error.message };
+        }
+        if (error instanceof UnknownFilterPathError) {
+          console.warn(
+            `[EXULU] statistics_${segment}_items refused an unknown json filter path:`,
+            error.message,
+          );
+          return { result: unknownFilterPathMessage(filterable, error) };
         }
         throw error;
       }
