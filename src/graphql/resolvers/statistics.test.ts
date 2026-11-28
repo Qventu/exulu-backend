@@ -110,9 +110,10 @@ describe("sum and average", () => {
     expect(sql({ mode: "average", field: "amount" })).toContain(`round(avg("amount"), 4) as "value"`);
     expect(sql({ groupBy: "entity" })).not.toContain("order by");
   });
-  it("casts real columns", () => {
-    expect(sql({ mode: "average", field: "qty" })).toContain(`round(avg("qty"::numeric), 4)`);
-    expect(sql({ mode: "sum", field: "qty" })).toContain(`round(sum("qty"::numeric), 4)`);
+  it("casts real columns through text so each value keeps its shortest round-trip digits", () => {
+    expect(sql({ mode: "average", field: "qty" })).toContain(`round(avg(("qty"::text)::numeric), 4)`);
+    expect(sql({ mode: "sum", field: "qty" })).toContain(`round(sum(("qty"::text)::numeric), 4)`);
+    expect(sql({ mode: "sum", field: "qty" })).not.toContain(`"qty"::numeric`);
   });
   it("clamps the limit", () => {
     expect(sql({ mode: "sum", field: "amount", limit: 999999 })).toContain("limit 10000");
@@ -140,8 +141,16 @@ describe("sum and average", () => {
     expect(() => buildStatisticsQuery(knex, table, "tx_items", args as any, admin)).toThrow(message);
     expect(() => buildStatisticsQuery(knex, table, "tx_items", args as any, admin)).toThrow(StatisticsArgsError);
   });
-  it("keeps the groupBy refusal as before", () => {
-    expect(() => buildStatisticsQuery(knex, table, "tx_items", { groupBy: "secret" }, admin)).toThrow(/Cannot group/);
+  it("refuses a disallowed groupBy with a StatisticsArgsError and the same message as before", () => {
+    const build = (groupBy: string) => () => buildStatisticsQuery(knex, table, "tx_items", { groupBy }, admin);
+    expect(build("secret")).toThrow('Cannot group by "secret".');
+    expect(build("secret")).toThrow(StatisticsArgsError);
+    expect(build("nope")).toThrow(StatisticsArgsError);
+    expect(build("nope")).toThrow('Cannot group by "nope".');
+  });
+  it("names the error class", () => {
+    expect(new StatisticsArgsError("x").name).toBe("StatisticsArgsError");
+    expect(new StatisticsArgsError("x")).toBeInstanceOf(Error);
   });
   it("refuses sum on the tracking table", () => {
     expect(() =>

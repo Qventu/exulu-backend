@@ -19,7 +19,24 @@ export type StatisticsRow = {
   value: string | null; // count as an integer string, or the exact sum or average as a decimal string; null only for an average over zero rows
 };
 
-export class StatisticsArgsError extends Error {}
+export class StatisticsArgsError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StatisticsArgsError";
+  }
+}
+
+const assertAllowedStatisticsField = (
+  table: ExuluTableDefinition,
+  fieldName: string,
+  label: "group" | "aggregate",
+): void => {
+  try {
+    assertAllowedField(table, fieldName, label);
+  } catch (error) {
+    throw new StatisticsArgsError(error instanceof Error ? error.message : String(error));
+  }
+};
 
 export const STATISTICS_DEFAULT_LIMIT = 10;
 export const STATISTICS_MAX_LIMIT = 10000;
@@ -66,11 +83,7 @@ export function buildStatisticsQuery(
     if (!args.field) {
       throw new StatisticsArgsError(`Mode "${mode}" requires a field of type number or decimal.`);
     }
-    try {
-      assertAllowedField(table, args.field, "aggregate");
-    } catch (error) {
-      throw new StatisticsArgsError(error instanceof Error ? error.message : String(error));
-    }
+    assertAllowedStatisticsField(table, args.field, "aggregate");
     const type = table.fields.find((f) => f.name === args.field)?.type;
     if (type !== "number" && type !== "decimal") {
       throw new StatisticsArgsError(
@@ -89,7 +102,7 @@ export function buildStatisticsQuery(
   query = query.limit(limit);
 
   if (groupBy) {
-    assertAllowedField(table, groupBy, "group");
+    assertAllowedStatisticsField(table, groupBy, "group");
     query = query.select(groupBy).groupBy(groupBy);
   }
 
@@ -106,7 +119,9 @@ export function buildStatisticsQuery(
   if (field === undefined) {
     throw new StatisticsArgsError(`Mode "${mode}" requires a field of type number or decimal.`);
   }
-  const column = castReal ? "??::numeric" : "??";
+  // A real cast straight to numeric keeps only 6 significant digits per value (12345.67 becomes
+  // 12345.7); through text it keeps the shortest round-trip form (12345.67).
+  const column = castReal ? "(??::text)::numeric" : "??";
   if (mode === "sum") {
     // decimal columns are already exact at DECIMAL_SCALE; real columns are rounded to it
     query = query.select(
