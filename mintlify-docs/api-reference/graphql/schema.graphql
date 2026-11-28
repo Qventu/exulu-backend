@@ -6,6 +6,9 @@ scalar JSON
 """Date custom scalar type"""
 scalar Date
 
+"""Exact decimal number carried as a string, for example "1234.5600" (at most 4 decimals)."""
+scalar Decimal
+
 type RBACData {
   type: String!
   users: [RBACUser!]
@@ -54,117 +57,117 @@ type Query {
   userByIds(ids: [ID!]!): [user]!
   usersPagination(limit: Int, page: Int, filters: [FilterUser], sort: SortBy): UserPaginationResult
   userOne(filters: [FilterUser], sort: SortBy): user
-  usersStatistics(filters: [FilterUser], groupBy: String, limit: Int): [StatisticsResult]!
+  usersStatistics(filters: [FilterUser], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   skillById(id: ID!): skill
   skillByIds(ids: [ID!]!): [skill]!
   skillsPagination(limit: Int, page: Int, filters: [FilterSkill], sort: SortBy): SkillPaginationResult
   skillOne(filters: [FilterSkill], sort: SortBy): skill
-  skillsStatistics(filters: [FilterSkill], groupBy: String, limit: Int): [StatisticsResult]!
+  skillsStatistics(filters: [FilterSkill], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   roleById(id: ID!): role
   roleByIds(ids: [ID!]!): [role]!
   rolesPagination(limit: Int, page: Int, filters: [FilterRole], sort: SortBy): RolePaginationResult
   roleOne(filters: [FilterRole], sort: SortBy): role
-  rolesStatistics(filters: [FilterRole], groupBy: String, limit: Int): [StatisticsResult]!
+  rolesStatistics(filters: [FilterRole], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   agentById(id: ID!, project: ID): agent
   agentByIds(ids: [ID!]!): [agent]!
   agentsPagination(limit: Int, page: Int, filters: [FilterAgent], sort: SortBy): AgentPaginationResult
   agentOne(filters: [FilterAgent], sort: SortBy): agent
-  agentsStatistics(filters: [FilterAgent], groupBy: String, limit: Int): [StatisticsResult]!
+  agentsStatistics(filters: [FilterAgent], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   feedbackById(id: ID!): feedback
   feedbackByIds(ids: [ID!]!): [feedback]!
   feedbackPagination(limit: Int, page: Int, filters: [FilterFeedback], sort: SortBy): FeedbackPaginationResult
   feedbackOne(filters: [FilterFeedback], sort: SortBy): feedback
-  feedbackStatistics(filters: [FilterFeedback], groupBy: String, limit: Int): [StatisticsResult]!
+  feedbackStatistics(filters: [FilterFeedback], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   projectById(id: ID!): project
   projectByIds(ids: [ID!]!): [project]!
   projectsPagination(limit: Int, page: Int, filters: [FilterProject], sort: SortBy): ProjectPaginationResult
   projectOne(filters: [FilterProject], sort: SortBy): project
-  projectsStatistics(filters: [FilterProject], groupBy: String, limit: Int): [StatisticsResult]!
+  projectsStatistics(filters: [FilterProject], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   job_resultById(id: ID!): job_result
   job_resultByIds(ids: [ID!]!): [job_result]!
   job_resultsPagination(limit: Int, page: Int, filters: [FilterJob_result], sort: SortBy): Job_resultPaginationResult
   job_resultOne(filters: [FilterJob_result], sort: SortBy): job_result
-  job_resultsStatistics(filters: [FilterJob_result], groupBy: String, limit: Int): [StatisticsResult]!
+  job_resultsStatistics(filters: [FilterJob_result], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   prompt_library_itemById(id: ID!): prompt_library_item
   prompt_library_itemByIds(ids: [ID!]!): [prompt_library_item]!
   prompt_libraryPagination(limit: Int, page: Int, filters: [FilterPrompt_library_item], sort: SortBy): Prompt_library_itemPaginationResult
   prompt_library_itemOne(filters: [FilterPrompt_library_item], sort: SortBy): prompt_library_item
-  prompt_libraryStatistics(filters: [FilterPrompt_library_item], groupBy: String, limit: Int): [StatisticsResult]!
+  prompt_libraryStatistics(filters: [FilterPrompt_library_item], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   context_presetById(id: ID!): context_preset
   context_presetByIds(ids: [ID!]!): [context_preset]!
   context_presetsPagination(limit: Int, page: Int, filters: [FilterContext_preset], sort: SortBy): Context_presetPaginationResult
   context_presetOne(filters: [FilterContext_preset], sort: SortBy): context_preset
-  context_presetsStatistics(filters: [FilterContext_preset], groupBy: String, limit: Int): [StatisticsResult]!
+  context_presetsStatistics(filters: [FilterContext_preset], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   teamById(id: ID!): team
   teamByIds(ids: [ID!]!): [team]!
   teamsPagination(limit: Int, page: Int, filters: [FilterTeam], sort: SortBy): TeamPaginationResult
   teamOne(filters: [FilterTeam], sort: SortBy): team
-  teamsStatistics(filters: [FilterTeam], groupBy: String, limit: Int): [StatisticsResult]!
+  teamsStatistics(filters: [FilterTeam], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   entity_type_settingById(id: ID!): entity_type_setting
   entity_type_settingByIds(ids: [ID!]!): [entity_type_setting]!
   entity_type_settingsPagination(limit: Int, page: Int, filters: [FilterEntity_type_setting], sort: SortBy): Entity_type_settingPaginationResult
   entity_type_settingOne(filters: [FilterEntity_type_setting], sort: SortBy): entity_type_setting
-  entity_type_settingsStatistics(filters: [FilterEntity_type_setting], groupBy: String, limit: Int): [StatisticsResult]!
+  entity_type_settingsStatistics(filters: [FilterEntity_type_setting], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   prompt_favoriteById(id: ID!): prompt_favorite
   prompt_favoriteByIds(ids: [ID!]!): [prompt_favorite]!
   prompt_favoritesPagination(limit: Int, page: Int, filters: [FilterPrompt_favorite], sort: SortBy): Prompt_favoritePaginationResult
   prompt_favoriteOne(filters: [FilterPrompt_favorite], sort: SortBy): prompt_favorite
-  prompt_favoritesStatistics(filters: [FilterPrompt_favorite], groupBy: String, limit: Int): [StatisticsResult]!
+  prompt_favoritesStatistics(filters: [FilterPrompt_favorite], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   eval_runById(id: ID!): eval_run
   eval_runByIds(ids: [ID!]!): [eval_run]!
   eval_runsPagination(limit: Int, page: Int, filters: [FilterEval_run], sort: SortBy): Eval_runPaginationResult
   eval_runOne(filters: [FilterEval_run], sort: SortBy): eval_run
-  eval_runsStatistics(filters: [FilterEval_run], groupBy: String, limit: Int): [StatisticsResult]!
+  eval_runsStatistics(filters: [FilterEval_run], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   platform_configurationById(id: ID!): platform_configuration
   platform_configurationByIds(ids: [ID!]!): [platform_configuration]!
   platform_configurationsPagination(limit: Int, page: Int, filters: [FilterPlatform_configuration], sort: SortBy): Platform_configurationPaginationResult
   platform_configurationOne(filters: [FilterPlatform_configuration], sort: SortBy): platform_configuration
-  platform_configurationsStatistics(filters: [FilterPlatform_configuration], groupBy: String, limit: Int): [StatisticsResult]!
+  platform_configurationsStatistics(filters: [FilterPlatform_configuration], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   eval_setById(id: ID!): eval_set
   eval_setByIds(ids: [ID!]!): [eval_set]!
   eval_setsPagination(limit: Int, page: Int, filters: [FilterEval_set], sort: SortBy): Eval_setPaginationResult
   eval_setOne(filters: [FilterEval_set], sort: SortBy): eval_set
-  eval_setsStatistics(filters: [FilterEval_set], groupBy: String, limit: Int): [StatisticsResult]!
+  eval_setsStatistics(filters: [FilterEval_set], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   test_caseById(id: ID!): test_case
   test_caseByIds(ids: [ID!]!): [test_case]!
   test_casesPagination(limit: Int, page: Int, filters: [FilterTest_case], sort: SortBy): Test_casePaginationResult
   test_caseOne(filters: [FilterTest_case], sort: SortBy): test_case
-  test_casesStatistics(filters: [FilterTest_case], groupBy: String, limit: Int): [StatisticsResult]!
+  test_casesStatistics(filters: [FilterTest_case], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   agent_sessionById(id: ID!): agent_session
   agent_sessionByIds(ids: [ID!]!): [agent_session]!
   agent_sessionsPagination(limit: Int, page: Int, filters: [FilterAgent_session], sort: SortBy): Agent_sessionPaginationResult
   agent_sessionOne(filters: [FilterAgent_session], sort: SortBy): agent_session
-  agent_sessionsStatistics(filters: [FilterAgent_session], groupBy: String, limit: Int): [StatisticsResult]!
+  agent_sessionsStatistics(filters: [FilterAgent_session], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   agent_messageById(id: ID!): agent_message
   agent_messageByIds(ids: [ID!]!): [agent_message]!
   agent_messagesPagination(limit: Int, page: Int, filters: [FilterAgent_message], sort: SortBy): Agent_messagePaginationResult
   agent_messageOne(filters: [FilterAgent_message], sort: SortBy): agent_message
-  agent_messagesStatistics(filters: [FilterAgent_message], groupBy: String, limit: Int): [StatisticsResult]!
+  agent_messagesStatistics(filters: [FilterAgent_message], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   modelById(id: ID!): model
   modelByIds(ids: [ID!]!): [model]!
   modelsPagination(limit: Int, page: Int, filters: [FilterModel], sort: SortBy): ModelPaginationResult
   modelOne(filters: [FilterModel], sort: SortBy): model
-  modelsStatistics(filters: [FilterModel], groupBy: String, limit: Int): [StatisticsResult]!
+  modelsStatistics(filters: [FilterModel], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   variableById(id: ID!): variable
   variableByIds(ids: [ID!]!): [variable]!
   variablesPagination(limit: Int, page: Int, filters: [FilterVariable], sort: SortBy): VariablePaginationResult
   variableOne(filters: [FilterVariable], sort: SortBy): variable
-  variablesStatistics(filters: [FilterVariable], groupBy: String, limit: Int): [StatisticsResult]!
+  variablesStatistics(filters: [FilterVariable], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   workflow_templateById(id: ID!): workflow_template
   workflow_templateByIds(ids: [ID!]!): [workflow_template]!
   workflow_templatesPagination(limit: Int, page: Int, filters: [FilterWorkflow_template], sort: SortBy): Workflow_templatePaginationResult
   workflow_templateOne(filters: [FilterWorkflow_template], sort: SortBy): workflow_template
-  workflow_templatesStatistics(filters: [FilterWorkflow_template], groupBy: String, limit: Int): [StatisticsResult]!
+  workflow_templatesStatistics(filters: [FilterWorkflow_template], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   trackingById(id: ID!): tracking
   trackingByIds(ids: [ID!]!): [tracking]!
   trackingPagination(limit: Int, page: Int, filters: [FilterTracking], sort: SortBy): TrackingPaginationResult
   trackingOne(filters: [FilterTracking], sort: SortBy): tracking
-  trackingStatistics(filters: [FilterTracking], groupBy: String, limit: Int): [StatisticsResult]!
+  trackingStatistics(filters: [FilterTracking], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   transcription_jobById(id: ID!): transcription_job
   transcription_jobByIds(ids: [ID!]!): [transcription_job]!
   transcription_jobsPagination(limit: Int, page: Int, filters: [FilterTranscription_job], sort: SortBy): Transcription_jobPaginationResult
   transcription_jobOne(filters: [FilterTranscription_job], sort: SortBy): transcription_job
-  transcription_jobsStatistics(filters: [FilterTranscription_job], groupBy: String, limit: Int): [StatisticsResult]!
+  transcription_jobsStatistics(filters: [FilterTranscription_job], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
   providers: ProviderPaginationResult
   litellmCatalog: [LiteLLMModel!]!
   workflowSchedule(workflow: ID!): WorkflowScheduleResult
@@ -2258,7 +2261,13 @@ enum JobStateEnum {
   cancelled
 }
 
+enum StatisticsMode {
+  count
+  sum
+  average
+}
+
 type StatisticsResult {
   group: String!
-  count: Int!
+  value: String
 }

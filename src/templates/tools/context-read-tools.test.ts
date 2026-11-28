@@ -9,6 +9,7 @@ import {
 } from "./context-read-tools";
 import { itemNotFoundMessage } from "./context-write-tools";
 import { checkRecordAccess } from "@SRC/utils/check-record-access";
+import { StatisticsArgsError } from "@SRC/graphql/resolvers/statistics";
 import { UnknownFilterPathError } from "@SRC/graphql/utilities/convert-graphql-filter-operator-to-pg-query";
 
 jest.mock("@SRC/utils/check-record-access", () => ({
@@ -98,8 +99,12 @@ const run = async (tool: any, params: Record<string, unknown>) =>
 describe("createContextReadTools", () => {
   beforeEach(() => jest.clearAllMocks());
 
-  it("returns a get and a find tool with rule-conform ids and no approval", () => {
-    const [get, find] = createContextReadTools(makeContext());
+  it("returns a get, a find and a statistics tool with rule-conform ids and no approval", () => {
+    const all = createContextReadTools(makeContext());
+    expect(all.map((t) => t.id)).toEqual(["get_products_item", "find_products_items", "statistics_products_items"]);
+    expect(all[2]!.needsApproval).toBe(false);
+    expect(all[2]!.category).toBe("knowledge_base_reading");
+    const [get, find] = all;
     expect(get!.id).toBe("get_products_item");
     expect(find!.id).toBe("find_products_items");
     expect(get!.needsApproval).toBe(false);
@@ -758,5 +763,98 @@ describe("decimal fields", () => {
     expect(keys("amount")).not.toContain("contains");
     expect(keys("name")).not.toContain("gt");
     expect(keys("specs")).not.toContain("gt");
+  });
+});
+
+describe("statistics tool", () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  const TX_FIELDS = [
+    { name: "amount", type: "decimal" },
+    { name: "qty", type: "number" },
+    { name: "booked", type: "date" },
+    { name: "memo", type: "text" },
+    { name: "api_secret", type: "text", hidden: true },
+  ];
+  const statsContext = (statistics: jest.Mock) =>
+    makeContext({ id: "tx", name: "Transactions", fields: TX_FIELDS, statistics });
+  const statsTool = (context: any) => tools(context)[2]!;
+  const reader = { id: 7 } as any;
+
+  it("describes the summable fields and keeps the exact description text", () => {
+    const t = statsTool(statsContext(jest.fn()));
+    expect(t.id).toBe("statistics_tx_items");
+    expect(t.description).toBe(
+      'Count items in the "Transactions" knowledge base, or calculate the sum or average of a numeric field, optionally grouped by one field. For a period, filter on a date field with gte and lt. Use this instead of adding up rows yourself; the find tool returns at most 50 rows. To split by a second field, call it once per value with a filter. Summable fields: amount, qty. Reading changes nothing and needs no approval.',
+    );
+  });
+
+  it("says none when there is no numeric field", () => {
+    const t = statsTool(makeContext({ id: "tx", fields: [{ name: "memo", type: "text" }], statistics: jest.fn() }));
+    expect(t.description).toContain("Summable fields: none.");
+  });
+
+  it("runs context.statistics with the caller, default limit 1000 and mapped input", async () => {
+    const statistics = jest.fn(async () => [{ group: "total", value: "12.5000" }]);
+    const out = await run(statsTool(statsContext(statistics)), {
+      mode: "sum",
+      field: "amount",
+      group_by: "memo",
+      where: { booked: { gte: "2026-01-01", lt: "2026-02-01" } },
+      user: reader,
+    });
+    expect(statistics).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: "sum",
+        field: "amount",
+        groupBy: "memo",
+        limit: 1000,
+        filters: [{ booked: { gte: "2026-01-01", lt: "2026-02-01" } }],
+      }),
+      reader,
+      undefined,
+    );
+    expect(out.result).toBe('Statistics for 1 group(s): [{"group":"total","value":"12.5000"}]');
+  });
+
+  it("passes the role id the way find does", async () => {
+    const statistics = jest.fn(async () => []);
+    await run(statsTool(statsContext(statistics)), { user });
+    expect(statistics).toHaveBeenCalledWith(expect.anything(), user, "role-1");
+  });
+
+  it("notes a cut-off when the row count equals the limit", async () => {
+    const statistics = jest.fn(async () => [
+      { group: "a", value: "1" },
+      { group: "b", value: "2" },
+    ]);
+    const out = await run(statsTool(statsContext(statistics)), { group_by: "memo", limit: 2, user: reader });
+    expect(out.result).toMatch(
+      / Results were cut off at 2 groups; narrow the filter or group more coarsely\.$/,
+    );
+  });
+
+  it("returns an argument refusal and a group-by refusal as text, rethrows others", async () => {
+    const statistics = jest.fn();
+    const t = statsTool(statsContext(statistics));
+    statistics.mockRejectedValueOnce(new StatisticsArgsError('Cannot aggregate by "secret".'));
+    expect((await run(t, { mode: "sum", field: "secret", user: reader })).result).toBe(
+      'Cannot aggregate by "secret".',
+    );
+    statistics.mockRejectedValueOnce(new Error('Cannot group by "zzz".'));
+    expect((await run(t, { group_by: "zzz", user: reader })).result).toBe('Cannot group by "zzz".');
+    statistics.mockRejectedValueOnce(new Error("connection lost"));
+    await expect(run(t, { user: reader })).rejects.toThrow("connection lost");
+  });
+
+  it("refuses an unknown filter field and a hidden group_by or field before querying", async () => {
+    const statistics = jest.fn(async () => []);
+    const t = statsTool(statsContext(statistics));
+    expect((await run(t, { where: { nope: { eq: 1 } }, user: reader })).result).toMatch(/Unknown filter field/);
+    expect((await run(t, { group_by: "api_secret", user: reader })).result).toMatch(/Cannot group by "api_secret"/);
+    expect((await run(t, { mode: "sum", field: "api_secret", user: reader })).result).toMatch(
+      /Cannot aggregate by "api_secret"/,
+    );
+    expect(statistics).not.toHaveBeenCalled();
   });
 });

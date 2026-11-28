@@ -3,6 +3,7 @@ import type { User } from "@EXULU_TYPES/models/user";
 import type { ExuluContext } from "@SRC/exulu/context";
 import { getTableName } from "@SRC/exulu/table-names";
 import { ExuluTool } from "@SRC/exulu/tool";
+import { STATISTICS_MAX_LIMIT, StatisticsArgsError } from "@SRC/graphql/resolvers/statistics";
 import { UnknownFilterPathError } from "@SRC/graphql/utilities/convert-graphql-filter-operator-to-pg-query";
 import { postgresClient } from "@SRC/postgres/client";
 import { treatAsGuest } from "@SRC/exulu/public-surface";
@@ -602,6 +603,20 @@ const runFind = async (
   }
 };
 
+/** The statistics tool's own default page size (the GraphQL default of 10 stays for API callers). */
+export const STATISTICS_TOOL_DEFAULT_LIMIT = 1000;
+
+/**
+ * True when `name` (or its physical column) belongs to a `hidden` field. Hidden
+ * fields are absent from `readable`, so without this check a name that is not
+ * mapped would reach the builder's column allow-list, which does know the
+ * physical column and would let a write-only secret be grouped or summed.
+ */
+const isHiddenName = (context: ExuluContext, name: string): boolean =>
+  (context.fields ?? []).some(
+    (field) => isHiddenField(field) && (field.name === name || sanitizeName(field.name) === name),
+  );
+
 /**
  * Finds items as data. Fetches `limit + 1` rows to report `truncated`, and
  * returns at most `limit`. `maxLimit` raises the cap above FIND_MAX_LIMIT for
@@ -701,5 +716,99 @@ export const createContextReadTools = (
     },
   });
 
-  return [getTool, findTool];
+  const summable = readable.filter((f) => f.type === "number" || f.type === "decimal");
+  const statisticsTool = new ExuluTool({
+    id: `statistics_${segment}_items`,
+    name: `Statistics for ${context.name} items`,
+    category: "knowledge_base_reading",
+    description:
+      `Count items in the "${context.name}" knowledge base, or calculate the sum or average of a numeric field, ` +
+      `optionally grouped by one field. For a period, filter on a date field with gte and lt. ` +
+      `Use this instead of adding up rows yourself; the find tool returns at most ${FIND_MAX_LIMIT} rows. ` +
+      `To split by a second field, call it once per value with a filter. ` +
+      `Summable fields: ${summable.length > 0 ? nameList(summable) : "none"}. ` +
+      `Reading changes nothing and needs no approval.`,
+    type: "function",
+    inputSchema: z.object({
+      mode: z
+        .enum(["count", "sum", "average"])
+        .optional()
+        .describe("What to calculate. Default count. sum and average need a field."),
+      field: z
+        .string()
+        .optional()
+        .describe(`The number or decimal field to sum or average. Not allowed with count. Available: ${summable.length > 0 ? nameList(summable) : "none"}.`),
+      where: whereSchema(filterable).optional(),
+      group_by: z
+        .string()
+        .optional()
+        .describe(`One field to group by. Omitted, a single group "total" is returned. Available: ${nameList(filterable)}.`),
+      limit: z.coerce
+        .number()
+        .optional()
+        .describe(
+          `How many groups to return at most. Default ${STATISTICS_TOOL_DEFAULT_LIMIT}, maximum ${STATISTICS_MAX_LIMIT} (a larger number is clamped).`,
+        ),
+    }),
+    config: [],
+    needsApproval: false,
+    execute: async (params: any) => {
+      const user: User | undefined = params.user;
+      const requested = Number(params.limit);
+      const limit =
+        params.limit === undefined || params.limit === null || !Number.isFinite(requested)
+          ? STATISTICS_TOOL_DEFAULT_LIMIT
+          : Math.min(Math.max(Math.floor(requested), 0), STATISTICS_MAX_LIMIT);
+      // Guest, or the public agent surface: nothing is readable (as in find).
+      if (treatAsGuest(params.req, user)) {
+        return { result: `Statistics for 0 group(s): []` };
+      }
+      const where =
+        params.where && typeof params.where === "object" && !Array.isArray(params.where)
+          ? (params.where as Record<string, any>)
+          : undefined;
+      if (where && Object.keys(where).length > 0) {
+        const whereError = validateWhere(filterable, where, context.name);
+        if (whereError) return { result: whereError };
+      }
+      const columnOf = (name: string | undefined, pool: ReadableField[]) =>
+        name === undefined ? undefined : (pool.find((f) => f.name === name)?.column ?? name);
+      if (params.group_by !== undefined && isHiddenName(context, params.group_by)) {
+        return { result: `Cannot group by "${params.group_by}". Available: ${nameList(filterable)}.` };
+      }
+      if (params.field !== undefined && isHiddenName(context, params.field)) {
+        return { result: `Cannot aggregate by "${params.field}". Summable fields: ${nameList(summable)}.` };
+      }
+      try {
+        const rows = await context.statistics(
+          {
+            mode: params.mode,
+            field: columnOf(params.field, summable),
+            groupBy: columnOf(params.group_by, filterable),
+            filters: where && Object.keys(where).length > 0 ? [whereByColumn(filterable, where)] : [],
+            limit,
+          },
+          user,
+          typeof user?.role === "string" ? user.role : user?.role?.id,
+        );
+        const cut =
+          rows.length > 0 && rows.length === limit
+            ? ` Results were cut off at ${limit} groups; narrow the filter or group more coarsely.`
+            : "";
+        return { result: `Statistics for ${rows.length} group(s): ${JSON.stringify(rows)}${cut}` };
+      } catch (error) {
+        // Both are the caller's to fix, so they come back as text. Every other
+        // error (a database failure) is not swallowed.
+        if (
+          error instanceof StatisticsArgsError ||
+          (error instanceof Error && error.message.startsWith("Cannot group by"))
+        ) {
+          return { result: error.message };
+        }
+        throw error;
+      }
+    },
+  });
+
+  return [getTool, findTool, statisticsTool];
 };

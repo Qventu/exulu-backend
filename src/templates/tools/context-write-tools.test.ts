@@ -476,6 +476,8 @@ describe("collectKbWriteTools", () => {
       "find_products_items",
       "get_faq_item",
       "get_products_item",
+      "statistics_faq_items",
+      "statistics_products_items",
       "update_products_item",
     ]);
   });
@@ -489,12 +491,14 @@ describe("collectKbWriteTools", () => {
       "create_products_item",
       "find_products_items",
       "get_products_item",
+      "statistics_products_items",
       "update_products_item",
     ]);
     const updateOnly = collectKbWriteTools(agentWith({ products: { create: false, update: true } }), [makeContext()]);
     expect(updateOnly.map((t) => t.id).sort()).toEqual([
       "find_products_items",
       "get_products_item",
+      "statistics_products_items",
       "update_products_item",
     ]);
   });
@@ -518,6 +522,7 @@ describe("collectKbWriteTools", () => {
       update_products_item: true,
       get_products_item: false,
       find_products_items: false,
+      statistics_products_items: false,
     });
   });
 });
