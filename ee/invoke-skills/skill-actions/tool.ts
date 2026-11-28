@@ -366,10 +366,11 @@ const disabledSearchContexts = (searchConfig: ExuluAgentToolConfig | undefined):
  * Principle (design anti-goal): an action must not read a context the agent
  * could not read with its own tools in the same turn. So the set is exactly
  * what the agent's own tools reach:
- *  1. the contexts of its knowledge_base_editor config (they carry get/find
- *     tools), unless BOTH of a context's read tools (get_<ctx>_item,
- *     find_<ctx>_items) are disabled this turn — then its own tools cannot
- *     read it, whatever its write tools may do,
+ *  1. the contexts of its knowledge_base_editor config (they carry
+ *     get/find/statistics tools), unless ALL THREE of a context's read tools
+ *     (get_<ctx>_item, find_<ctx>_items, statistics_<ctx>_items) are disabled
+ *     this turn — then its own tools cannot read it, whatever its write tools
+ *     may do,
  *  2. when its configured agentic_context_search is active this turn: every
  *     context except those whose `knowledge_bases` entry has enabled === false,
  *  3. otherwise, when a project search was built for this turn: the contexts of
@@ -389,7 +390,7 @@ export const deriveConnectedContextIds = (args: {
   memoryContextId?: string;
   /** Contexts of the agent's knowledge_base_editor config (already limited to existing contexts). */
   editorContextIds: string[];
-  /** Tool ids disabled for this turn; an editor context whose two read tools are both in it does not count. */
+  /** Tool ids disabled for this turn; an editor context whose three read tools are all in it does not count. */
   disabledToolIds?: ReadonlySet<string>;
   /** Present when the agent's own agentic_context_search is active this turn; its raw agent tool config entry. */
   agenticSearch?: { config?: ExuluAgentToolConfig };
@@ -399,7 +400,7 @@ export const deriveConnectedContextIds = (args: {
   const ids = new Set<string>();
   for (const id of args.editorContextIds) {
     const segment = contextToolSegment({ id });
-    const readToolIds = [`get_${segment}_item`, `find_${segment}_items`];
+    const readToolIds = [`get_${segment}_item`, `find_${segment}_items`, `statistics_${segment}_items`];
     if (readToolIds.some((toolId) => !args.disabledToolIds?.has(toolId))) ids.add(id);
   }
   if (args.agenticSearch) {
