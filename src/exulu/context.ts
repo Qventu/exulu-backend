@@ -38,7 +38,7 @@ import {
 } from "@SRC/graphql/resolvers/statistics";
 import { applyAccessControl } from "@SRC/graphql/utilities/access-control";
 import { mapType } from "@SRC/utils/map-types";
-import { normalizeDecimalFields } from "./normalize-decimal-fields";
+import { normalizeDecimalFields, normalizeProcessorResult } from "./normalize-decimal-fields";
 import { bullmqDecorator } from "@EE/queues/decorator";
 import type { ExuluEntitiesConfig, EntityFilter, EntityInsights } from "./entities/types";
 import {
@@ -362,6 +362,8 @@ export class ExuluContext {
     // fts is a generated column (tsvector GENERATED ALWAYS AS ... STORED)
     // and Postgres rejects any explicit update to it.
     delete processorResult.fts;
+    // A processor's decimal value is refused, never rounded by Postgres.
+    normalizeProcessorResult(this.fields, processorResult);
 
     // Update the item in the db with the processor result
     await db
@@ -797,7 +799,7 @@ export class ExuluContext {
             .from(getTableName(this.id))
             .where({ id: results[0].id })
             .update({
-              ...processorResult,
+              ...normalizeProcessorResult(this.fields, processorResult),
             });
 
           if (processor.config?.generateEmbeddings) {
@@ -959,7 +961,7 @@ export class ExuluContext {
             .from(getTableName(this.id))
             .where({ id: record.id })
             .update({
-              ...processorResult,
+              ...normalizeProcessorResult(this.fields, processorResult),
             });
 
           if (processor.config?.generateEmbeddings) {

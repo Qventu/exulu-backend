@@ -3,6 +3,7 @@ import { postgresClient } from "./client";
 import { coreSchemas, userCredentialsSchema } from "./core-schema";
 import { mapType } from "@SRC/utils/map-types";
 import { sanitizeName } from "@SRC/utils/sanitize-name";
+import { decimalColumnWarning } from "./decimal-column-warning";
 import { encryptString, generateApiKey } from "@SRC/auth/generate-key";
 import type { ExuluTableDefinition } from "@EXULU_TYPES/exulu-table-definition";
 import type { ExuluContext } from "@SRC/exulu/context";
@@ -79,6 +80,14 @@ const addMissingFields = async (
       });
     } else {
       console.log(`[EXULU] Field '${sanitizedName}' already exists in ${tableName} table.`);
+      if (type === "decimal") {
+        const dataType = await knex.raw(
+          `SELECT data_type FROM information_schema.columns WHERE table_name = ? AND column_name = ?`,
+          [tableName, sanitizedName],
+        );
+        const warning = decimalColumnWarning(type, dataType.rows?.[0]?.data_type, tableName, sanitizedName);
+        if (warning) console.warn(warning);
+      }
     }
   }
 };

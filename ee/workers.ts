@@ -14,6 +14,7 @@ import type { ExuluAgent } from "@EXULU_TYPES/models/agent.ts";
 import type { ExuluQueueConfig } from "@EXULU_TYPES/queue-config.ts";
 import { getTableName, type ExuluContext } from "@SRC/exulu/context.ts";
 import { refreshContextEmbeddersIfStale } from "@SRC/exulu/hydrate-embedders";
+import { normalizeProcessorResult } from "@SRC/exulu/normalize-decimal-fields";
 import type { ExuluEval } from "@SRC/exulu/evals.ts";
 import type { ExuluTool } from "@SRC/exulu/tool.ts";
 import { resolveModel } from "@SRC/exulu/resolve-model.ts";
@@ -449,7 +450,8 @@ export const createWorkers = async (
               // Memory optimization: For large processor results (e.g., documents),
               // extract only the fields we need for the database update to avoid
               // keeping the entire large object in memory
-              const updateData = { ...processorResult };
+              // A processor's decimal value is refused, never rounded by Postgres.
+              const updateData = normalizeProcessorResult(context.fields, { ...processorResult });
 
               // Update the item in the db with the processor result
               await db

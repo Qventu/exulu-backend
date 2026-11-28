@@ -1566,4 +1566,38 @@ describe("item-write parity: the tool path and the GraphQL path agree", () => {
       expect(row(TABLE_NAME, "r1")!.felder).toEqual({});
     });
   });
+
+  // Final-review I1: the write-back of a processor's result goes through the
+  // same decimal normalisation as the write itself, so Postgres never rounds.
+  describe("a processor's decimal result is normalised before it is written back", () => {
+    const withDecimal = () =>
+      makeContext({
+        fields: [...FIELDS, { name: "Betrag Netto", type: "decimal" }],
+        processor: { config: { trigger: "always" } },
+      });
+
+    it("stores the canonical form of a valid processor value", async () => {
+      const { db, row } = makeFakeDb({ [TABLE_NAME]: { r1: { name: "A", betrag_netto: "5" } } });
+      sharedDb = db;
+      const ctx = withDecimal();
+      jest
+        .spyOn(ctx, "processField")
+        .mockResolvedValue({ result: { id: "r1", betrag_netto: "10.50" } as any, job: undefined });
+      await ctx.updateItem({ id: "r1", name: "B" } as any, {} as any);
+      expect(row(TABLE_NAME, "r1")!.betrag_netto).toBe("10.5");
+    });
+
+    it("refuses a processor value that would need rounding, and the row keeps its value", async () => {
+      const { db, row } = makeFakeDb({ [TABLE_NAME]: { r1: { name: "A", betrag_netto: "5" } } });
+      sharedDb = db;
+      const ctx = withDecimal();
+      jest
+        .spyOn(ctx, "processField")
+        .mockResolvedValue({ result: { id: "r1", betrag_netto: "1.23456" } as any, job: undefined });
+      await expect(ctx.updateItem({ id: "r1", name: "B" } as any, {} as any)).rejects.toThrow(
+        'Field "Betrag Netto": too_many_decimals',
+      );
+      expect(row(TABLE_NAME, "r1")!.betrag_netto).toBe("5");
+    });
+  });
 });
