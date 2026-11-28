@@ -6,6 +6,7 @@ import { applyFiltersGrouped } from "./apply-filters";
 import { assertAllowedField } from "./field-allow-list";
 import {
   buildStatisticsQuery,
+  StatisticsArgsError,
   mapStatisticsRows,
   STATISTICS_DEFAULT_LIMIT,
   STATISTICS_MAX_LIMIT,
@@ -106,12 +107,12 @@ describe("sum and average", () => {
     expect(s).toContain("limit 500");
   });
   it("averages a decimal and leaves count mode unordered", () => {
-    expect(sql({ mode: "average", field: "amount" })).toContain(`avg("amount") as "value"`);
+    expect(sql({ mode: "average", field: "amount" })).toContain(`round(avg("amount"), 4) as "value"`);
     expect(sql({ groupBy: "entity" })).not.toContain("order by");
   });
   it("casts real columns", () => {
-    expect(sql({ mode: "average", field: "qty" })).toContain(`avg("qty"::numeric)`);
-    expect(sql({ mode: "sum", field: "qty" })).toContain(`sum("qty"::numeric)`);
+    expect(sql({ mode: "average", field: "qty" })).toContain(`round(avg("qty"::numeric), 4)`);
+    expect(sql({ mode: "sum", field: "qty" })).toContain(`round(sum("qty"::numeric), 4)`);
   });
   it("clamps the limit", () => {
     expect(sql({ mode: "sum", field: "amount", limit: 999999 })).toContain("limit 10000");
@@ -135,14 +136,40 @@ describe("sum and average", () => {
     [{ mode: "sum", field: 'amount"; drop table x; --' }, /Cannot aggregate/],
     [{ mode: "count", field: "amount" }, /count.*field/i],
     [{ mode: "median", field: "amount" }, /count, sum, average/],
-    [{ groupBy: "secret" }, /Cannot group/],
   ])("refuses %j", (args, message) => {
     expect(() => buildStatisticsQuery(knex, table, "tx_items", args as any, admin)).toThrow(message);
+    expect(() => buildStatisticsQuery(knex, table, "tx_items", args as any, admin)).toThrow(StatisticsArgsError);
+  });
+  it("keeps the groupBy refusal as before", () => {
+    expect(() => buildStatisticsQuery(knex, table, "tx_items", { groupBy: "secret" }, admin)).toThrow(/Cannot group/);
   });
   it("refuses sum on the tracking table", () => {
     expect(() =>
       buildStatisticsQuery(knex, trackingTable, "tracking", { mode: "sum", field: "total" }, admin),
     ).toThrow(/tracking/);
+    expect(() =>
+      buildStatisticsQuery(knex, trackingTable, "tracking", { mode: "sum", field: "total" }, admin),
+    ).toThrow(StatisticsArgsError);
+  });
+  it("handles limits", () => {
+    expect(sql({ limit: -5 })).toContain("limit 0");
+    expect(sql({ limit: undefined })).toContain("limit 10");
+    expect(sql({ limit: null })).toContain("limit 10");
+    expect(sql({ limit: 7.9 })).toContain("limit 7");
+    expect(() => sql({ limit: NaN })).toThrow(StatisticsArgsError);
+    expect(() => sql({ limit: Infinity })).toThrow(StatisticsArgsError);
+  });
+  it("canonicalises results at four decimals", () => {
+    const a = { mode: "average", field: "amount" } as const;
+    expect(mapStatisticsRows([{ value: "1.6667" }], a)[0].value).toBe("1.6667");
+    expect(mapStatisticsRows([{ value: "1.5000" }], a)[0].value).toBe("1.5");
+  });
+  it("labels groups like the GraphQL String scalar did", () => {
+    const g = (v: unknown) => mapStatisticsRows([{ createdAt: v, value: "1" }], { groupBy: "createdAt" })[0].group;
+    expect(g(new Date(1700000000000))).toBe("1700000000000");
+    expect(g(true)).toBe("true");
+    expect(g(5)).toBe("5");
+    expect(g(null)).toBe("");
   });
   it("maps rows, including the empty result", () => {
     expect(mapStatisticsRows([{ value: "0" }], { mode: "sum", field: "amount" })).toEqual([

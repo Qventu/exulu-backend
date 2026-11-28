@@ -4,6 +4,7 @@ import type { ExuluTableDefinition } from "@EXULU_TYPES/exulu-table-definition";
 import { applyAccessControl } from "../utilities/access-control";
 import { applyFiltersGrouped } from "./apply-filters";
 import { assertAllowedField } from "./field-allow-list";
+import { DECIMAL_SCALE } from "../../utils/decimal";
 
 export type StatisticsMode = "count" | "sum" | "average";
 export type StatisticsArgs = {
@@ -54,6 +55,7 @@ export function buildStatisticsQuery(
     );
   }
 
+  let field: string | undefined;
   let castReal = false;
   if (mode !== "count") {
     if (tableNamePlural === "tracking") {
@@ -64,13 +66,18 @@ export function buildStatisticsQuery(
     if (!args.field) {
       throw new StatisticsArgsError(`Mode "${mode}" requires a field of type number or decimal.`);
     }
-    assertAllowedField(table, args.field, "aggregate");
+    try {
+      assertAllowedField(table, args.field, "aggregate");
+    } catch (error) {
+      throw new StatisticsArgsError(error instanceof Error ? error.message : String(error));
+    }
     const type = table.fields.find((f) => f.name === args.field)?.type;
     if (type !== "number" && type !== "decimal") {
       throw new StatisticsArgsError(
         `Cannot ${mode} field "${args.field}" of type ${type ?? "unknown"}; it must be number or decimal.`,
       );
     }
+    field = args.field;
     castReal = type === "number";
   }
 
@@ -96,12 +103,23 @@ export function buildStatisticsQuery(
     return query;
   }
 
-  const field = args.field as string;
+  if (field === undefined) {
+    throw new StatisticsArgsError(`Mode "${mode}" requires a field of type number or decimal.`);
+  }
   const column = castReal ? "??::numeric" : "??";
-  query =
-    mode === "sum"
-      ? query.select(db.raw(`coalesce(sum(${column}), 0) as ??`, [field, "value"]))
-      : query.select(db.raw(`avg(${column}) as ??`, [field, "value"]));
+  if (mode === "sum") {
+    // decimal columns are already exact at DECIMAL_SCALE; real columns are rounded to it
+    query = query.select(
+      db.raw(
+        castReal
+          ? `coalesce(round(sum(${column}), ${DECIMAL_SCALE}), 0) as ??`
+          : `coalesce(sum(${column}), 0) as ??`,
+        [field, "value"],
+      ),
+    );
+  } else {
+    query = query.select(db.raw(`round(avg(${column}), ${DECIMAL_SCALE}) as ??`, [field, "value"]));
+  }
   if (groupBy) {
     query = query.orderBy(groupBy, "asc");
   }
@@ -122,11 +140,14 @@ export function mapStatisticsRows(rows: any[], args: StatisticsArgs): Statistics
     const raw = row.value;
     const value =
       raw === null || raw === undefined ? (mode === "average" ? null : "0") : canonical(raw);
-    const group = args.groupBy
-      ? row[args.groupBy] === null || row[args.groupBy] === undefined
+    const groupValue = args.groupBy ? row[args.groupBy] : "total";
+    // A Date group keeps its epoch-milliseconds label, as the GraphQL String scalar produced before.
+    const group =
+      groupValue === null || groupValue === undefined
         ? ""
-        : String(row[args.groupBy])
-      : "total";
+        : groupValue instanceof Date
+          ? String(groupValue.getTime())
+          : String(groupValue);
     return { group, value };
   });
 }
