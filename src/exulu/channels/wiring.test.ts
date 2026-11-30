@@ -197,8 +197,16 @@ describe("createDecideDeps", () => {
   const build = (store = new FakeStore(), env = makeEnv()) =>
     createDecideDeps({ row, config, db: fakeDb({ users: { id: 7 } }), store, env });
 
-  it("links to the agent's public link page", () => {
-    expect(build().linkUrl()).toBe("https://kunden.example.de/public/agents/agent-1/link/whatsapp");
+  it("links to the agent's public link page, in the channel's language", () => {
+    expect(build().linkUrl()).toBe("https://kunden.example.de/public/agents/agent-1/link/whatsapp?lang=de");
+    const en = createDecideDeps({
+      row,
+      config: { ...config, locale: "en" },
+      db: fakeDb({ users: { id: 7 } }),
+      store: new FakeStore(),
+      env: makeEnv(),
+    });
+    expect(en.linkUrl()).toBe("https://kunden.example.de/public/agents/agent-1/link/whatsapp?lang=en");
   });
 
   it("runInFlight reads the run lock key of this channel and identity", async () => {

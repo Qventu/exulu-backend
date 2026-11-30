@@ -271,6 +271,8 @@ enabled, the text this job posts has already passed the output check.
    `<base>` is `FRONTEND` on the server; `CHANNEL_LINK_BASE_URL` overrides it where
    customers use a hostname of their own, and `NEXTAUTH_URL` is the last fallback. A
    channel cannot be enabled while none is set (409 `link_url_not_configured`).
+   The reply's link ends in `?lang=<locale>`, the channel's `config.locale` (`de` or `en`),
+   so the page opens in the language of the reply.
 2. That page requires the normal guest login (existing `/auth` flow with a destination
    back to the page).
 3. Signed in, the page calls `POST /public-agents/:id/channels/whatsapp/link-code`

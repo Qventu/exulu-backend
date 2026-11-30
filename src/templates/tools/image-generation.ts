@@ -66,7 +66,7 @@ const loadAvailableStyles = async (user: any): Promise<StyleOption[]> => {
   for (const row of rows) {
     const rbac = await RBACResolver(
       db,
-      "platform_configurations",
+      "platform_configuration",
       row.id,
       row.rights_mode || "private",
     );
