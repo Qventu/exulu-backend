@@ -29,6 +29,18 @@ export type PublicToolType = (typeof PUBLIC_TOOL_TYPES)[number];
 // them via ExuluTool.internal() instead of the public constructor.
 export type ToolType = PublicToolType | "agent" | "context";
 
+/**
+ * Direct HTTP access to a tool, without an agent in between. An object rather
+ * than a boolean so later options (rate limits, roles, …) have a place.
+ */
+export type ExuluToolApiConfig = {
+  /**
+   * true registers `POST /tools/<id>`: any authenticated caller may run the
+   * tool with a JSON body matching `inputSchema`. Default false.
+   */
+  enabled: boolean;
+};
+
 export class ExuluTool {
   // Must begin with a letter (a-z) or underscore (_). Subsequent characters in a name can be letters, digits (0-9), or
   // underscores and be a max length of 80 characters and at least 5 characters long.
@@ -55,6 +67,8 @@ export class ExuluTool {
    */
   public alwaysAskWhen?: (input: unknown) => boolean;
   public authentication?: ExuluAuthConfig;
+  /** Always set; `{ enabled: false }` unless the tool opted in. See ExuluToolApiConfig. */
+  public api: ExuluToolApiConfig;
   public config: {
     name: string;
     description: string;
@@ -75,6 +89,7 @@ export class ExuluTool {
     needsApprovalFn,
     alwaysAskWhen,
     authentication,
+    api,
   }: {
     id: string;
     name: string;
@@ -101,6 +116,11 @@ export class ExuluTool {
     // - user_credentials: user-supplied credentials collected in-chat and
     //   stored per (provider, userId); wrap dispatch added in Phase 2.
     authentication?: ExuluAuthConfig;
+    // Opt-in to `POST /tools/<id>` (tool-api-route.ts). Such a call has no
+    // agent: nobody approves it (needsApproval does not apply — the caller's
+    // request IS the decision) and no agent row supplies config values, so a
+    // tool with a "variable" config param cannot be exposed this way.
+    api?: Partial<ExuluToolApiConfig>;
     // The AI SDK's wrapped tool.execute is invoked with (input, options),
     // where options carries fields like `toolCallId` and `messages`. We
     // expose `options` as a second arg so tools that need it (e.g.
@@ -140,6 +160,17 @@ export class ExuluTool {
     if (authentication) {
       validateAuthConfig(id, authentication);
       authRegistry.register(id, authentication);
+    }
+    this.api = { enabled: api?.enabled === true };
+    if (this.api.enabled) {
+      const variables = config.filter((c) => c.type === "variable").map((c) => c.name);
+      if (variables.length > 0) {
+        throw new Error(
+          `ExuluTool "${id}": api.enabled is not possible with "variable" config params (${variables.join(
+            ", ",
+          )}). Their values come from an agent's tool configuration, and a call to /tools/${id} has no agent.`,
+        );
+      }
     }
     this.authentication = authentication;
     this.id = id;

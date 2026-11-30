@@ -129,7 +129,8 @@ const addProviderFields = async (
               name: hydrated?.name || "",
               description: hydrated?.description || "",
               category: tool?.category || "default",
-              needsApproval: true
+              needsApproval: true,
+              api: hydrated?.api ?? { enabled: false },
             };
 
             console.log("[EXULU] hydratedTool", hydratedTool);
