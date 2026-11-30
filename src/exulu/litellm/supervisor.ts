@@ -39,11 +39,14 @@ type SupervisorInternal = {
 const MAX_CRASHES = 5;
 const INITIAL_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
-// Boot-time / per-spawn readiness budget. 90s accommodates cold-start
+// Boot-time / per-spawn readiness budget. 150s accommodates cold-start
 // environments (e.g. Cloud Run scale-to-zero) where the Python interpreter,
 // LiteLLM imports, and Postgres connection through a Cloud SQL Auth Proxy
-// sidecar all happen in series on a CPU-throttled container.
-const READY_TIMEOUT_MS = 90_000;
+// sidecar all happen in series on a CPU-throttled container. It was 90s; the
+// first boot of a freshly built venv with LiteLLM 1.108 missed that twice in
+// a row while the backend itself was still starting, where a warm start
+// takes about 13s.
+const READY_TIMEOUT_MS = 150_000;
 // Runtime wait budget for callers of waitForLiteLLMReady(). Independent of
 // the boot-time budget — by the time a request arrives, the supervisor has
 // already been trying for a while, so this can be shorter.
@@ -175,10 +178,19 @@ const spawnLiteLLM = (cfg: ReturnType<typeof resolveConfig>): ChildProcess => {
   // not in LiteLLM's Prisma schema. Pointing LiteLLM at a database shared
   // with another application (e.g. Exulu's own Postgres) would result in
   // silent, total data loss — without any operator confirmation, from a
-  // background process. By keeping the venv off PATH the prisma CLI is
-  // unreachable from the LiteLLM child, its schema-management probe fails
-  // closed, and the operator must run `prisma db push` manually (ideally
-  // against a database used *only* by LiteLLM).
+  // background process.
+  //
+  // Keeping the venv off PATH used to make the prisma CLI unreachable from
+  // the child, so that probe failed closed. THAT NO LONGER HOLDS as of
+  // LiteLLM 1.108: it runs prisma as `python -m prisma` through its own
+  // interpreter and finds it regardless of PATH. What stands between the
+  // child and the schema now is DISABLE_SCHEMA_UPDATE above. With it set,
+  // 1.108.18 was observed to attempt only a read-only `prisma migrate diff`
+  // at startup (which fails harmlessly: the working directory has no
+  // schema.prisma). An operator who sets DISABLE_SCHEMA_UPDATE to anything
+  // else hands LiteLLM a working prisma against its database_url. The PATH
+  // rule stays as a second line for LiteLLM versions that still look the
+  // CLI up there.
   //
   // If a future change ever needs the venv's bin on PATH for some other
   // reason, that change MUST also (1) refuse to start when database_url is

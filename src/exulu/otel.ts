@@ -38,7 +38,7 @@ const create = ({
 
   const sdk = new NodeSDK({
     traceExporter,
-    logRecordProcessors: [new BatchLogRecordProcessor(logExporter)],
+    logRecordProcessors: [new BatchLogRecordProcessor({ exporter: logExporter })],
     instrumentations: [getNodeAutoInstrumentations()],
     resource: resourceFromAttributes({
       [ATTR_SERVICE_NAME]: "Exulu",

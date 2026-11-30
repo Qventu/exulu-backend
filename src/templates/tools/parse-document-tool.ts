@@ -1,7 +1,7 @@
 import { currentProjectId, type TurnProject } from "@SRC/exulu/turn-project";
 import { z } from "zod";
 import { extname } from "node:path";
-import { parseOfficeAsync } from "officeparser";
+import { officeToText } from "@SRC/utils/office-text";
 import { ExuluTool } from "@SRC/exulu/tool";
 import { isS3NotFound } from "@SRC/uppy";
 import type { ExuluConfig } from "@SRC/exulu/app";
@@ -307,11 +307,8 @@ export const createParseDocumentTool = ({
         // officeparser only reads the modern XML formats; .doc/.xls/.ppt/.rtf
         // need converting first even though OFFICE_EXTENSIONS accepts them.
         const officeBytes = isLegacyOfficeFormat(ext) ? await convertLegacyOfficeToModern(bytes, ext) : bytes;
-        const parsed = await parseOfficeAsync(officeBytes, {
-          outputErrorToConsole: false,
-          newlineDelimiter: "\n",
-        });
-        return { text: String(parsed), storable: !processorFellBack };
+        const parsed = await officeToText(officeBytes);
+        return { text: parsed, storable: !processorFellBack };
       };
 
       const stored = await readThroughDocument({

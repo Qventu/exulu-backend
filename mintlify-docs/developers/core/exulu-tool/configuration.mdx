@@ -1,6 +1,6 @@
 ---
 title: "Configuration"
-description: "Every ExuluTool constructor option: id, name, description, type, inputSchema, config, needsApproval, authentication, and execute."
+description: "Every ExuluTool constructor option: id, name, description, type, inputSchema, config, needsApproval, authentication, api, and execute."
 icon: "settings"
 ---
 
@@ -21,6 +21,7 @@ const tool = new ExuluTool({
   inputSchema,   // z.ZodType
   needsApproval,   // boolean — default true
   authentication,  // ExuluAuthConfig
+  api,             // { enabled?: boolean } — default { enabled: false }
 });
 ```
 
@@ -345,6 +346,71 @@ Both `authType` arms validate their configuration when the `ExuluTool` is constr
 
 - **OAuth**: missing or blank `authorizationUrl`, `tokenUrl`, `clientId`, `clientSecret`; `scopes` not an array; `provider` with leading/trailing whitespace; missing `BACKEND` env var.
 - **User credentials**: blank or whitespace `provider`; empty `fields` array; duplicate field names; field `name` with leading/trailing whitespace; field `type` other than `"text"` or `"password"`; missing `BACKEND` env var.
+
+## Direct API access
+
+<ParamField path="api" type="{ enabled?: boolean }" default="{ enabled: false }">
+  Set `api: { enabled: true }` to make the tool callable over HTTP without an agent, at `POST /tools/<id>`. It is an object so further options can be added later; today `enabled` is the only one.
+</ParamField>
+
+Use it when a button in an artifact or another system should run the tool directly: an export, a lookup, a calculation. The model is not involved, so the call takes as long as `execute` does.
+
+```typescript
+const exportTool = new ExuluTool({
+  id: "report_export",
+  name: "Report export",
+  description: "Builds the report for one item and returns a download link.",
+  type: "function",
+  config: [],
+  inputSchema: z.object({ itemId: z.string() }),
+  api: { enabled: true },
+  execute: async ({ itemId, user, contexts, upload }) => {
+    const [item] = await contexts.reports.getItems({
+      filters: [{ id: { eq: itemId } }],
+      user,
+      role: user.role?.id,
+    });
+    if (!item) return { result: JSON.stringify({ error: "not_found" }) };
+    const file = await upload?.({ name: "report", type: ".pdf", data: await render(item) });
+    return { result: JSON.stringify({ url: file?.url }) };
+  },
+});
+```
+
+```bash
+curl -X POST "$BACKEND/tools/report_export" \
+  -H "exulu-api-key: $EXULU_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"itemId": "2844c064-…"}'
+# → 200 {"result":"{\"url\":\"https://…\"}"}
+```
+
+The request body is the tool's input as JSON. The response is whatever `execute` returned (for a generator, its last value).
+
+| Status | When |
+|---|---|
+| `200` | `execute` returned. |
+| `400` | The body does not match `inputSchema`. The response lists the `issues`. |
+| `401` | No valid session, personal token or API key. |
+| `403` | The API key is scoped to agents. Such a key cannot call tools directly. |
+| `404` | No tool with this id, or the tool did not set `api.enabled`. Both answer alike. |
+| `500` | `execute` threw. `detail` carries the error message. |
+
+What is different from a call inside a chat:
+
+- **Any authenticated caller may call an enabled tool.** There is no per-tool role list. The tool receives `user` and decides what that user may see or change: read through `context.getItems({ user, role })` and the other RBAC-aware methods, never around them.
+- **`needsApproval` does not apply.** Approval guards a model's decision to call a tool; here the caller made the request. Do not enable the API on a tool whose only safeguard is the approval card.
+- **There is no agent.** `toolVariablesConfig` holds the declared `default` of each config param. A tool with a `"variable"` config param cannot set `api.enabled`; the constructor throws, because the variable is chosen in an agent's tool configuration.
+- **There is no session.** `sessionID`, `saveSessionFile`, `model` and `routine` are `undefined`. To return a file, use `upload` and return its `url`.
+- Only the parsed input reaches `execute`. Fields in the body that are not in `inputSchema` are dropped, so a caller cannot supply `user` or any other injected field. A tool without `inputSchema` receives no input from the body.
+
+The `authentication` option keeps working: the call runs with the caller's stored OAuth token or credentials, and without them the tool returns the same authorization payload as in a chat.
+
+Calls are counted in the statistics and written to the audit log like tool calls from an agent.
+
+<Warning>
+From inside an artifact, call the endpoint with the viewer's token from the identity handshake, not with an API key. An API key in an artifact's source is readable by everyone who can open the artifact.
+</Warning>
 
 ## Execute function
 

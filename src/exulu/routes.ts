@@ -109,6 +109,11 @@ import { listFilesWithOrigin, makeLoadAuthedProject } from "./project-file-handl
 import { hasProjectAccess } from "./project-access.ts";
 import { createPromoteS3, getOriginResolver } from "./project-files-s3.ts";
 import { registerViewerIdentityRoutes } from "./viewer-identity-routes.ts";
+import { registerToolApiRoutes } from "./tool-api-route.ts";
+import { getAuditLogger } from "./audit/logger.ts";
+import { emitToolCallAudit } from "./audit/emit-tool-call.ts";
+import { extractClientInfo } from "./audit/client-info.ts";
+import { buildToolUpload } from "@SRC/templates/tools/tool-upload.ts";
 import { registerCreateShareRoute } from "./shared-artifact-create-route.ts";
 import { registerClaimCheckRoutes } from "@EE/claim-check/routes";
 import { claimCheckRateLimiter } from "@EE/claim-check/rate-limit";
@@ -5722,6 +5727,42 @@ export const createExpressRoutes = async (
     getDb: async () => (await postgresClient()).db,
     RBACResolver,
     checkRecordAccess,
+  });
+
+  // POST /tools/:id — direct calls to tools that set `api: { enabled: true }`.
+  // Contract and reasoning in tool-api-route.ts; tested in tool-api-route.test.ts.
+  registerToolApiRoutes(app, {
+    authenticate: (req) => requestValidators.authenticate(req),
+    tools,
+    contexts,
+    config,
+    buildUpload: (cfg, user) => buildToolUpload(cfg, user),
+    onCall: async ({ tool, user, req, toolCallId, input, output, status, error, durationMs }) => {
+      await updateStatistic({
+        name: "count",
+        label: tool.name,
+        type: STATISTICS_TYPE_ENUM.TOOL_CALL as STATISTICS_TYPE,
+        trigger: "api",
+        count: 1,
+        user: user.id,
+        role: user.role?.id,
+      });
+      const auditLogger = getAuditLogger(config ?? {});
+      await emitToolCallAudit(auditLogger, {
+        durationMs,
+        agent: undefined,
+        tool: { id: tool.id, name: tool.name, category: tool.category, authentication: tool.authentication },
+        user,
+        projectId: undefined,
+        sessionID: undefined,
+        toolCallId,
+        input,
+        output,
+        status,
+        error,
+        client: extractClientInfo(req),
+      });
+    },
   });
 
   // POST /claims/check lives in ee/claim-check/routes.ts so its full HTTP
