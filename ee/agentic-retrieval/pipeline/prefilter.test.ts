@@ -289,6 +289,20 @@ describe("identifiersInQuestion", () => {
     expect(keep(["CBM", "CBM-2", "FST"], "Bremsentest beim CBM-2")).toEqual(["CBM", "CBM-2"]);
   });
 
+  it("keeps an identifier the model corrected from a typo in the question", () => {
+    expect(keep(["FST", "FST-2XT"], "Wie stelle ich die Türzeiten an der FTS-2XT ein?")).toEqual(["FST", "FST-2XT"]);
+    expect(keep(["FST", "FST"], "Fehler 131 an der FTS")).toEqual(["FST", "FST"]);
+    expect(keep(["CBM", "CBM-2"], "Bremsentest CMB-2")).toEqual(["CBM", "CBM-2"]);
+    expect(keep(["ZADyn", "ZADyn 4CA"], "Umrichter ZAdin 4CA an 3x230V")).toEqual(["ZADyn", "ZADyn 4CA"]);
+    expect(keep(["ELEVISION"], "Wie melde ich mich in Elevison an?")).toEqual(["ELEVISION"]);
+  });
+
+  it("does not take an ordinary word one letter away from a short name for a typo", () => {
+    expect(keep(["FST"], "Was ist der Fehler E 533?")).toEqual([]);
+    expect(keep(["ECO"], "Welches Eck ist gemeint?")).toEqual([]);
+    expect(keep(["PAM"], "Wie viel Platz am Schacht?")).toEqual([]);
+  });
+
   it("does not let letters from neighbouring words stand in for a name", () => {
     expect(keep(["ECO"], "wie code ich das")).toEqual([]);
   });

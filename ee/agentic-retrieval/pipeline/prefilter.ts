@@ -416,17 +416,46 @@ const alnumRuns = (text: string): string[] =>
  * each part of two or more characters inside one of the question's words, or — for
  * identifiers written apart in the question ("FST 2 XT" for "FST-2XT") — the parts joined
  * inside the question's words joined. Case and separators do not matter.
+ *
+ * The model also corrects typos ("FTS-2XT" → "FST-2XT"), and those corrections are wanted.
+ * A part therefore also counts when a word of the question is a typo of it (see isTypoOf).
  */
 export function identifiersInQuestion(matches: string[], question: string): string[] {
   const words = alnumRuns(question);
   const joinedWords = words.join("");
+  const inQuestion = (part: string) =>
+    words.some((word) => word.includes(part) || isTypoOf(word, part));
   return matches.filter((match) => {
     const parts = alnumRuns(match);
     const long = parts.filter((part) => part.length >= 2);
     if (long.length === 0) return false;
-    if (long.every((part) => words.some((word) => word.includes(part)))) return true;
+    if (long.every(inQuestion)) return true;
     return parts.length >= 2 && joinedWords.includes(parts.join(""));
   });
+}
+
+/**
+ * Whether `word` is `part` with one typing slip. Short names are one substituted letter
+ * away from ordinary words ("FST" / "ist"), so below five characters only two swapped
+ * neighbouring letters count ("FTS"); from five on, any single slip does (one letter
+ * swapped with its neighbour, missing, extra or wrong).
+ */
+function isTypoOf(word: string, part: string): boolean {
+  if (part.length < 3 || word === part) return false;
+  if (Math.abs(word.length - part.length) > 1) return false;
+  if (word.length === part.length) {
+    const diff: number[] = [];
+    for (let i = 0; i < part.length; i++) if (word[i] !== part[i]) diff.push(i);
+    if (diff.length === 2 && diff[1] === diff[0]! + 1) {
+      return word[diff[0]!] === part[diff[1]!] && word[diff[1]!] === part[diff[0]!];
+    }
+    return part.length >= 5 && diff.length === 1;
+  }
+  if (part.length < 5) return false;
+  const [short, longer] = word.length < part.length ? [word, part] : [part, word];
+  let i = 0;
+  while (i < short.length && short[i] === longer[i]) i++;
+  return short.slice(i) === longer.slice(i + 1);
 }
 
 export async function resolveIdentifierPins({
