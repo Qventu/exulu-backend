@@ -403,6 +403,61 @@ If the question references none, return hasMatches false and an empty array.`;
 // Config-driven identifier-pin resolution
 // ---------------------------------------------------------------------------
 
+const alnumRuns = (text: string): string[] =>
+  text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/**
+ * The extracted identifiers that the question actually contains.
+ *
+ * The extraction model sometimes answers with an identifier from its own instruction
+ * (the configured examples) for a question that names none of them. Pins are a hard
+ * whitelist over file names, so one such answer hides every other document of the
+ * knowledge base. An identifier therefore only counts when its parts are in the question:
+ * each part of two or more characters inside one of the question's words, or — for
+ * identifiers written apart in the question ("FST 2 XT" for "FST-2XT") — the parts joined
+ * inside the question's words joined. Case and separators do not matter.
+ *
+ * The model also corrects typos ("FTS-2XT" → "FST-2XT"), and those corrections are wanted.
+ * A part therefore also counts when a word of the question is a typo of it (see isTypoOf).
+ */
+export function identifiersInQuestion(matches: string[], question: string): string[] {
+  const words = alnumRuns(question);
+  const joinedWords = words.join("");
+  const inQuestion = (part: string) =>
+    words.some((word) => word.includes(part) || isTypoOf(word, part));
+  return matches.filter((match) => {
+    const parts = alnumRuns(match);
+    const long = parts.filter((part) => part.length >= 2);
+    if (long.length === 0) return false;
+    if (long.every(inQuestion)) return true;
+    return parts.length >= 2 && joinedWords.includes(parts.join(""));
+  });
+}
+
+/**
+ * Whether `word` is `part` with one typing slip. Short names are one substituted letter
+ * away from ordinary words ("FST" / "ist"), so below five characters only two swapped
+ * neighbouring letters count ("FTS"); from five on, any single slip does (one letter
+ * swapped with its neighbour, missing, extra or wrong).
+ */
+function isTypoOf(word: string, part: string): boolean {
+  if (part.length < 3 || word === part) return false;
+  if (Math.abs(word.length - part.length) > 1) return false;
+  if (word.length === part.length) {
+    const diff: number[] = [];
+    for (let i = 0; i < part.length; i++) if (word[i] !== part[i]) diff.push(i);
+    if (diff.length === 2 && diff[1] === diff[0]! + 1) {
+      return word[diff[0]!] === part[diff[1]!] && word[diff[1]!] === part[diff[0]!];
+    }
+    return part.length >= 5 && diff.length === 1;
+  }
+  if (part.length < 5) return false;
+  const [short, longer] = word.length < part.length ? [word, part] : [part, word];
+  let i = 0;
+  while (i < short.length && short[i] === longer[i]) i++;
+  return short.slice(i) === longer.slice(i + 1);
+}
+
 export async function resolveIdentifierPins({
   question,
   identifierSets,
@@ -442,7 +497,14 @@ export async function resolveIdentifierPins({
           }),
         });
         if (!output?.hasMatches || !output.matches?.length) return;
-        steps.push({ text: `Detected ${set.name} in the question: ${output.matches.join(", ")}` });
+        const matches = identifiersInQuestion(output.matches, question);
+        if (!matches.length) {
+          steps.push({
+            text: `Ignored ${set.name} that are not in the question: ${output.matches.join(", ")}`,
+          });
+          return;
+        }
+        steps.push({ text: `Detected ${set.name} in the question: ${matches.join(", ")}` });
 
         await Promise.all(
           set.contexts.map(async (ctxId) => {
@@ -457,10 +519,10 @@ export async function resolveIdentifierPins({
             };
             const matched =
               set.strategy === "exact"
-                ? await exactTokenPrefilter({ ...common, tokens: output.matches! })
+                ? await exactTokenPrefilter({ ...common, tokens: matches })
                 : await fuzzyPrefilter({
                     ...common,
-                    relevantKeywords: output.matches!,
+                    relevantKeywords: matches,
                     cutoff: DEFAULT_PREFILTER_CUTOFF,
                     // Identifier pins are a hard id-whitelist over filenames,
                     // which is exactly the case the supplement exists for.
