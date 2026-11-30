@@ -178,7 +178,7 @@ export async function setupPythonEnvironment(
     packageRoot = getPackageRoot(),
     force = false,
     verbose = false,
-    timeout = 600000, // 10 minutes
+    timeout = 1800000, // 30 minutes
   } = options;
 
   // We deliberately do NOT return early just because the venv directory and a

@@ -12,6 +12,13 @@ export const DERIVED_ROOT = "derived";
 /** Bump when extraction output changes in a way the settings do not show. */
 const EXTRACTOR_VERSION = 1;
 
+/**
+ * Version of the officeparser text output on its own. 2 = officeparser 8,
+ * which reads the same words in a different order and spacing than 5 did, so
+ * texts cached from the old version are not served as if they were current.
+ */
+const OFFICEPARSER_VERSION = 2;
+
 const generalPrefix = (s3prefix?: string | null) => {
   const trimmed = (s3prefix ?? "").replace(/^\/+|\/+$/g, "");
   return trimmed ? `${trimmed}/` : "";
@@ -50,11 +57,11 @@ export function extractorFingerprint(args: { filename: string; exuluConfig: any 
     // changes where OCR splits a PDF, so both belong in the fingerprint.
     const extension = extname(args.filename).toLowerCase() || "-";
     const chunk = processorConfig.processor.maxPagesPerChunk ?? 25;
-    label = `document-processor/${name}/${ocrModel}/${vlm}/${extension}/chunk:${chunk}@${EXTRACTOR_VERSION}`;
+    label = `document-processor/${name}/${ocrModel}/${vlm}/${extension}/chunk:${chunk}@${name === "officeparser" ? OFFICEPARSER_VERSION : EXTRACTOR_VERSION}`;
   } else if (args.filename.toLowerCase().endsWith(".pdf")) {
     label = `pdftotext@${EXTRACTOR_VERSION}`;
   } else {
-    label = `officeparser@${EXTRACTOR_VERSION}`;
+    label = `officeparser@${OFFICEPARSER_VERSION}`;
   }
   return { id: sha256(label).slice(0, 16), label };
 }

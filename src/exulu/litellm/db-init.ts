@@ -6,6 +6,7 @@ import {
   checkLiteLLMDatabaseSafety,
   readLiteLLMDatabaseUrl,
 } from "./db-setup-check";
+import { applyPrePushMigrations } from "./pre-push-migrations";
 
 /**
  * Auto-setup for LiteLLM's database schema, run as part of ExuluDatabase.init.
@@ -14,13 +15,22 @@ import {
  *   - No database_url in config.litellm.yaml      → no-op (LiteLLM DB mode off).
  *   - database_url == Exulu's own Postgres        → loud WARNING, skip push.
  *   - Target DB contains non-LiteLLM_* tables     → loud WARNING, skip push.
- *   - Otherwise                                   → run `prisma db push` (no
+ *   - Otherwise                                   → apply LiteLLM's own
+ *                                                   migrations for changes the
+ *                                                   push refuses, then run
+ *                                                   `prisma db push` (no
  *                                                   --accept-data-loss).
  *
  * Why we warn-and-skip instead of throwing on the dangerous cases: a failed
  * boot is worse than a degraded boot when the user is trying to fix the
  * config. The warnings are formatted to be hard to miss in logs, and any
  * LiteLLM feature that needs the database will surface a clear runtime error.
+ *
+ * The exception is the push itself. Once every check has passed and prisma is
+ * asked to sync the schema, a refusal throws (LiteLLMSchemaPushError). A proxy
+ * running on a schema older than its code is not a degraded boot anyone would
+ * notice: chat keeps working while tag budgets and spend tracking fail with
+ * "column does not exist", so costs go unrecorded and uncapped.
  *
  * Idempotent: re-running on an already-set-up LiteLLM database is "already in
  * sync" no-op. Safe to call on every boot.
@@ -36,6 +46,14 @@ const warn = (lines: string[]): void => {
 };
 
 const log = (line: string): void => console.log(`[EXULU-LITELLM] ${line}`);
+
+/** `prisma db push` was attempted against LiteLLM's database and did not succeed. */
+export class LiteLLMSchemaPushError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LiteLLMSchemaPushError";
+  }
+}
 
 export const initLiteLLMDatabase = async (
   packageRoot: string,
@@ -256,6 +274,43 @@ export const initLiteLLMDatabase = async (
     return;
   }
 
+  // Some schema changes between LiteLLM versions are ones `prisma db push`
+  // will not make without --accept-data-loss. Apply LiteLLM's own migration
+  // for those first; see pre-push-migrations.ts.
+  const prePushClient = new Client({ connectionString: litellmUrl });
+  try {
+    await prePushClient.connect();
+    const prePush = await applyPrePushMigrations({
+      client: prePushClient,
+      migrationsDir: resolve(
+        venvLibDir,
+        pythonVersionDir,
+        "site-packages/litellm_proxy_extras/migrations",
+      ),
+      log,
+    });
+    if (prePush.failed.length > 0) {
+      warn([
+        `Could not prepare LiteLLM's database for the schema push:`,
+        ...prePush.failed.map((f) => `   ${f.name}: ${f.error}`),
+        ``,
+        `Continuing with prisma db push, which will likely refuse and name`,
+        `the change it cannot make.`,
+      ]);
+    }
+  } catch (err) {
+    warn([
+      `Could not connect to LiteLLM's database to prepare the schema push:`,
+      `   ${err instanceof Error ? err.message : String(err)}`,
+    ]);
+  } finally {
+    try {
+      await prePushClient.end();
+    } catch {
+      // ignore
+    }
+  }
+
   log("Running `prisma db push` against LiteLLM's schema…");
   // No --accept-data-loss. If Prisma needs to drop anything, it errors out
   // and we want it to.
@@ -275,9 +330,11 @@ export const initLiteLLMDatabase = async (
   if (result.error) {
     warn([
       `Failed to launch prisma: ${result.error.message}`,
-      `Skipping LiteLLM database setup.`,
+      `LiteLLM's database schema was NOT updated.`,
     ]);
-    return;
+    throw new LiteLLMSchemaPushError(
+      `Could not launch prisma to update LiteLLM's database schema: ${result.error.message}`,
+    );
   }
   if (result.status !== 0) {
     warn([
@@ -286,8 +343,16 @@ export const initLiteLLMDatabase = async (
       ...(result.stdout || "(empty)").split("\n").map((l) => `   ${l}`),
       `stderr:`,
       ...(result.stderr || "(empty)").split("\n").map((l) => `   ${l}`),
+      ``,
+      `LiteLLM's database schema was NOT updated. Starting the proxy on it`,
+      `would break tag budgets and spend tracking while chat keeps working.`,
+      `If prisma asks for --accept-data-loss, a LiteLLM upgrade changed a`,
+      `constraint it will not alter on its own: see pre-push-migrations.ts.`,
     ]);
-    return;
+    throw new LiteLLMSchemaPushError(
+      `prisma db push against LiteLLM's database exited with status ${result.status}: ` +
+        (result.stderr || result.stdout || "no output").trim().split("\n").slice(-3).join(" "),
+    );
   }
 
   log("✓ LiteLLM database ready.");
