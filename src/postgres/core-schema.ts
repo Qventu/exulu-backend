@@ -346,6 +346,13 @@ const agentsSchema: ExuluTableDefinition = {
       type: "text",
     },
     {
+      // Language the agent answers in. null/"off" = nothing is added to the
+      // prompt; "auto" = the language of the user's message; a locale ("en")
+      // = always that language. See response-language.ts. Auto-ALTERed on boot.
+      name: "response_language",
+      type: "text",
+    },
+    {
       name: "guest_access",
       type: "boolean",
       default: false,
