@@ -645,11 +645,13 @@ describe("admin links: owner e-mail", () => {
     }
   });
 
-  it("is filled for a role with users read or write", async () => {
-    users[52] = { id: 52, email: "r@x", role: { id: "r5", name: "hr", agents: "write", users: "read" } };
+  it.each(["read", "write"])("is filled for a role with users %s", async (level) => {
+    users[52] = { id: 52, email: "r@x", role: { id: "r5", name: "hr", agents: "write", users: level } };
     try {
       const { app } = build({ seed: three(), deps: { checkRecordAccess: async () => true } });
       const res = await as(request(app).get(`${adminPath()}/links`), 52);
+      expect(res.status).toBe(200);
+      expect(res.body.links).toHaveLength(3);
       expect(res.body.links.every((l: any) => typeof l.userEmail === "string")).toBe(true);
     } finally {
       delete users[52];
@@ -852,9 +854,10 @@ describe("POST /public-agents/:id/channels/whatsapp/link-code", () => {
 
 describe("GET /public-agents/:id/channels/whatsapp/links", () => {
   const path = (agent = AGENT_ID) => `/public-agents/${agent}/channels/whatsapp/links`;
-  const mine = linkRow();
-  const theirs = linkRow({ id: "d1000000-0000-4000-8000-000000000002", user: OTHER_CUSTOMER, identity: "whatsapp:+4917099998888" });
-  const revoked = linkRow({ id: "d1000000-0000-4000-8000-000000000003", revoked_at: new Date("2026-11-19T12:00:00Z") });
+  // factories: a test that mutates a seeded row cannot leak into later tests
+  const mine = () => linkRow();
+  const theirs = () => linkRow({ id: "d1000000-0000-4000-8000-000000000002", user: OTHER_CUSTOMER, identity: "whatsapp:+4917099998888" });
+  const revoked = () => linkRow({ id: "d1000000-0000-4000-8000-000000000003", revoked_at: new Date("2026-11-19T12:00:00Z") });
 
   it("401 when not signed in", async () => {
     const { app } = build({ seed: { agent_channels: [channelRow()] } });
@@ -864,14 +867,14 @@ describe("GET /public-agents/:id/channels/whatsapp/links", () => {
   it("is available with the caller's own live links only, and never touches the store", async () => {
     const getStore = jest.fn(async () => null);
     const { app, data } = build({
-      seed: { agent_channels: [channelRow()], channel_links: [mine, theirs, revoked] },
+      seed: { agent_channels: [channelRow()], channel_links: [mine(), theirs(), revoked()] },
       deps: { getStore },
     });
     const res = await as(request(app).get(path()), CUSTOMER);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       available: true,
-      links: [{ id: mine.id, identityMasked: "•••• 5678", expires_at: "2026-11-26T10:00:00.000Z" }],
+      links: [{ id: mine().id, identityMasked: "•••• 5678", expires_at: "2026-11-26T10:00:00.000Z" }],
     });
     expect(res.headers["cache-control"]).toBe("no-store");
     expect(JSON.stringify(res.body)).not.toContain("12345678");
@@ -880,11 +883,11 @@ describe("GET /public-agents/:id/channels/whatsapp/links", () => {
   });
 
   it("is not available for a disabled channel, yet still lists the caller's link", async () => {
-    const { app } = build({ seed: { agent_channels: [channelRow({ enabled: false })], channel_links: [mine, theirs] } });
+    const { app } = build({ seed: { agent_channels: [channelRow({ enabled: false })], channel_links: [mine(), theirs()] } });
     const res = await as(request(app).get(path()), CUSTOMER);
     expect(res.status).toBe(200);
     expect(res.body.available).toBe(false);
-    expect(res.body.links.map((l: any) => l.id)).toEqual([mine.id]);
+    expect(res.body.links.map((l: any) => l.id)).toEqual([mine().id]);
   });
 
   it("is not available when not entitled, with an unusable config or on a public-mode agent", async () => {
@@ -903,13 +906,31 @@ describe("GET /public-agents/:id/channels/whatsapp/links", () => {
     expect(res.body).toEqual({ available: false, links: [] });
   });
 
-  it("404 for an unknown agent and a non-uuid id", async () => {
+  it("answers an unknown agent and a non-uuid id like an agent without a channel", async () => {
     const { app } = build({ seed: { agent_channels: [channelRow()] } });
-    const missing = await as(request(app).get(path(MISSING_AGENT)), CUSTOMER);
-    const bad = await as(request(app).get(path("x")), CUSTOMER);
-    expect(missing.status).toBe(404);
-    expect(missing.body).toEqual({ detail: "Not found." });
-    expect(bad.status).toBe(404);
+    for (const id of [MISSING_AGENT, "x"]) {
+      const res = await as(request(app).get(path(id)), CUSTOMER);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ available: false, links: [] });
+    }
+  });
+
+  it("is not available to a user without access to the agent, yet still lists their link; link-code stays 403", async () => {
+    users[61] = { id: 61, type: "api", scope_mode: "agents", agent_ids: [OTHER_AGENT], role: { name: "external" } };
+    try {
+      const { app } = build({
+        seed: { agent_channels: [channelRow()], channel_links: [linkRow({ user: 61 })] },
+      });
+      const res = await as(request(app).get(path()), 61);
+      expect(res.status).toBe(200);
+      expect(res.body.available).toBe(false);
+      expect(res.body.links.map((l: any) => l.id)).toEqual([mine().id]);
+      expect((await as(request(app).post(linkCodePath()), 61)).status).toBe(403);
+      // a user with access sees available true on the same data
+      expect((await as(request(app).get(path()), CUSTOMER)).body.available).toBe(true);
+    } finally {
+      delete users[61];
+    }
   });
 });
 

@@ -531,14 +531,12 @@ export const registerChannelApi = (app: Express, deps: ChannelApiDeps): void => 
   /** The agent's usable channel for a customer, or null (one 404 body for every miss). */
   const customerChannel = async (
     req: Request,
-    opts: { requireEnabled: boolean },
   ): Promise<{ db: Knex; agent: ChannelApiAgent; row: AgentChannelRow } | null> => {
     const agent = await loadAgent(String(req.params.id ?? ""));
     if (!agent) return null;
     const db = await deps.getDb();
     const row = await loadChannel(db, agent.id);
     if (!row) return null;
-    if (opts.requireEnabled && !row.enabled) return null;
     return { db, agent, row };
   };
 
@@ -560,16 +558,29 @@ export const registerChannelApi = (app: Express, deps: ChannelApiDeps): void => 
     route("customer links", async (req, res) => {
       const user = await signedIn(req, res);
       if (!user) return;
-      const agent = await loadAgent(String(req.params.id ?? ""));
-      if (!agent) return void res.status(404).json(NOT_FOUND);
+      const none = { available: false, links: [] };
       // before any query: the channel tables exist only with the entitlements
-      if (!deps.entitled()) return void res.json({ available: false, links: [] });
+      if (!deps.entitled()) return void res.json(none);
+      // an unknown agent answers like one without a channel: the route is no existence check
+      const agent = await loadAgent(String(req.params.id ?? ""));
+      if (!agent) return void res.json(none);
       const db = await deps.getDb();
       const row = await loadChannel(db, agent.id);
       // links are listed whether or not linking is available, so unlinking stays reachable
       const links = row ? await createLinkStore(db).listForUser(row.id, user.id) : [];
+      // available only where link-code would issue: the same config rule and the same access check
+      const available =
+        !!row &&
+        linkableConfig(agent, row) !== null &&
+        (await channelAccessAllowed({
+          db,
+          loadAgent: (id) => loadAgent(id),
+          agentId: agent.id,
+          channelId: row.id,
+          userId: user.id,
+        }));
       res.json({
-        available: !!row && linkableConfig(agent, row) !== null,
+        available,
         links: links
           .filter((l) => !l.revoked_at)
           .map((l) => ({ id: l.id, identityMasked: maskIdentity(l.identity), expires_at: l.expires_at })),
@@ -584,7 +595,7 @@ export const registerChannelApi = (app: Express, deps: ChannelApiDeps): void => 
       if (!user) return;
       // before any query: the channel tables exist only with the entitlements
       if (!deps.entitled()) return void res.status(404).json(NOT_FOUND);
-      const found = await customerChannel(req, { requireEnabled: false });
+      const found = await customerChannel(req);
       const config = found ? linkableConfig(found.agent, found.row) : null;
       if (!found || !config) return void res.status(404).json(NOT_FOUND);
       const { db, agent, row } = found;
@@ -640,7 +651,7 @@ export const registerChannelApi = (app: Express, deps: ChannelApiDeps): void => 
       const linkId = String(req.params.linkId ?? "");
       if (!UUID_RE.test(linkId)) return void res.status(404).json(NOT_FOUND);
       // unlinking stays possible while the channel is disabled
-      const found = await customerChannel(req, { requireEnabled: false });
+      const found = await customerChannel(req);
       if (!found) return void res.status(404).json(NOT_FOUND);
       const { db, row } = found;
       // only the caller's own link on THIS agent's channel

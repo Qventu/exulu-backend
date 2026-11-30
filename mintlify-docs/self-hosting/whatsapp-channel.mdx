@@ -20,7 +20,7 @@ An agent that is published for guests in **regular** (sign-in) mode can also be 
 |---|---|---|
 | `BACKEND` | Server | Public URL of the backend. The webhook URL is `<BACKEND>/webhooks/whatsapp/<channel id>`; without `BACKEND` the API returns no webhook URL. |
 | `FRONTEND` | Server | The public web address of the installation. Unlinked senders get `<FRONTEND>/public/agents/<agent id>/link/whatsapp`. |
-| `CHANNEL_LINK_BASE_URL` | Server | Optional. Overrides `FRONTEND` for the link page where customers use a web address of their own, separate from the one employees use. |
+| `CHANNEL_LINK_BASE_URL` | Server | Optional. Overrides `FRONTEND` for the link page where customers use a web address of their own, separate from the one employees use. The link in the bot's reply ends in `?lang=de` or `?lang=en`, the channel's configured language. |
 
 If neither is set, `NEXTAUTH_URL` is used when the server process has it. Without any of the three, a channel cannot be enabled (`409 link_url_not_configured`).
 
@@ -77,7 +77,7 @@ A queued job in `channel_inbound` carries the message text and the sender's iden
 ## Routes for the screens
 
 - `GET /agents/<agent id>/channels/whatsapp/links` (admin) lists the channel's links. Each carries `userEmail`, the linked user's e-mail address, only for callers who may read users (super admin, or a role with `users` set to `read` or `write`); otherwise it is `null`.
-- `GET /public-agents/<agent id>/channels/whatsapp/links` (signed-in customer) answers `{ "available": …, "links": [ … ] }`: whether linking is possible right now (the same checks as the code route, without issuing a code) and the caller's own live links with masked identities. The links are listed even when `available` is `false`, so unlinking stays reachable.
+- `GET /public-agents/<agent id>/channels/whatsapp/links` (signed-in customer) answers `{ "available": …, "links": [ … ] }`: whether linking is possible right now (the same checks as the code route, without issuing a code) and the caller's own live links with masked identities. The links are listed even when `available` is `false`, so unlinking stays reachable. `available` also includes the access check of the code route, so it is `false` for a user who may not use the agent. An unknown agent id answers `available: false` with no links, like an agent without a channel, not `404`.
 
 ## Cutting a customer off
 

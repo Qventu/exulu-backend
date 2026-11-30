@@ -66,7 +66,7 @@ export const createDecideDeps = (p: {
     now: env.now ?? (() => new Date()),
     config,
     // lazily: a missing URL variable must only affect the link reply, never linked users
-    linkUrl: () => linkPageUrl(row.agent),
+    linkUrl: () => linkPageUrl(row.agent, config.locale),
     links: createLinkStore(db),
     consumeCode: (code) => consumeCode(store, code),
     codeAttemptsExceeded: (identity) => codeAttemptsExceeded(store, row.id, identity),
