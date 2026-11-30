@@ -140,6 +140,7 @@ import {
   } from "./litellm/parse-image-models.ts";
 import { resolve as resolvePath } from "node:path";
 import { RBACResolver } from "@EE/rbac-resolver.ts";
+import { hasSessionAccess } from "./session-access.ts";
 import { buildTags,
   createTaggedFetch,
   budgetTagFor,
@@ -1882,17 +1883,7 @@ export const createExpressRoutes = async (
       res.status(404).json({ detail: `Session ${sessionId} not found.` });
       return null;
     }
-    const sessionRbac = await RBACResolver(
-      db,
-      "agent_sessions",
-      session.id,
-      session.rights_mode || "private",
-    );
-    const allowed = await checkRecordAccess(
-      { ...session, RBAC: sessionRbac },
-      rights,
-      authResult.user,
-    );
+    const allowed = await hasSessionAccess(db, session, rights, authResult.user);
     if (!allowed) {
       res
         .status(403)
@@ -1940,7 +1931,7 @@ export const createExpressRoutes = async (
     }
     const rbac = await RBACResolver(
       db,
-      "platform_configurations",
+      "platform_configuration",
       row.id,
       row.rights_mode || "private",
     );
