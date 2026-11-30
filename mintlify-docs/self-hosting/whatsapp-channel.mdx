@@ -20,7 +20,7 @@ An agent that is published for guests in **regular** (sign-in) mode can also be 
 |---|---|---|
 | `BACKEND` | Server | Public URL of the backend. The webhook URL is `<BACKEND>/webhooks/whatsapp/<channel id>`; without `BACKEND` the API returns no webhook URL. |
 | `FRONTEND` | Server | The public web address of the installation. Unlinked senders get `<FRONTEND>/public/agents/<agent id>/link/whatsapp`. |
-| `CHANNEL_LINK_BASE_URL` | Server | Optional. Overrides `FRONTEND` for the link page where customers use a web address of their own, separate from the one employees use. |
+| `CHANNEL_LINK_BASE_URL` | Server | Optional. Overrides `FRONTEND` for the link page where customers use a web address of their own, separate from the one employees use. The link in the bot's reply ends in `?lang=de` or `?lang=en`, the channel's configured language. |
 
 If neither is set, `NEXTAUTH_URL` is used when the server process has it. Without any of the three, a channel cannot be enabled (`409 link_url_not_configured`).
 
@@ -31,7 +31,7 @@ If neither is set, `NEXTAUTH_URL` is used when the server process has it. Withou
    `PUT /agents/<agent id>/channels/whatsapp` with
    `{ "config": { "phoneNumberId": "…", "displayNumber": "+49 …" }, "secrets": { "accessToken": "…", "appSecret": "…" } }`.
    Optional config: `linkTtlDays` (1–365, default 7), `sessionIdleHours` (1–168, default 8), `locale` (`de` or `en`), `texts` (overrides of the fixed replies). Use a permanent System User token as `accessToken`.
-2. **Copy the verify token.** The response that creates the channel contains `verifyToken`. It is shown this once and never returned again.
+2. **Copy the verify token.** The response that creates the channel contains `verifyToken`. It is shown this once and never returned again. If it is lost, `POST /agents/<agent id>/channels/whatsapp/verify-token` (admin) creates a new one and returns it once as `{ "verifyToken": "…" }`; the old token stops working at once, so enter the new one at Meta.
 3. **Check the credentials** with `POST /agents/<agent id>/channels/whatsapp/test` (asks the Graph API for the phone number).
 4. **Enable the channel**: `PUT … { "enabled": true }`. `GET /agents/<agent id>/channels/whatsapp` shows `webhookUrl`.
 5. **At Meta**, in the app's WhatsApp webhook settings, enter the webhook URL and the verify token, and subscribe to the `messages` field. The adapter also processes `user_id_update`, which keeps a customer's identity when Meta rotates their user ID.
@@ -73,6 +73,11 @@ Expired `chat_state_*` rows are deleted by `utils:initdb` and, at most once an h
 | `channel-audit:code_lockout:<channel>:<identity>` | One lockout audit entry per hour | 1 hour |
 
 A queued job in `channel_inbound` carries the message text and the sender's identity; it is removed as soon as it finishes or fails.
+
+## Routes for the screens
+
+- `GET /agents/<agent id>/channels/whatsapp/links` (admin) lists the channel's links. Each carries `userEmail`, the linked user's e-mail address, only for callers who may read users (super admin, or a role with `users` set to `read` or `write`); otherwise it is `null`.
+- `GET /public-agents/<agent id>/channels/whatsapp/links` (signed-in customer) answers `{ "available": …, "links": [ … ] }`: whether linking is possible right now (the same checks as the code route, without issuing a code) and the caller's own live links with masked identities. The links are listed even when `available` is `false`, so unlinking stays reachable. `available` also includes the access check of the code route, so it is `false` for a user who may not use the agent. An unknown agent id answers `available: false` with no links, like an agent without a channel, not `404`.
 
 ## Cutting a customer off
 
