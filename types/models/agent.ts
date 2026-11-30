@@ -36,6 +36,8 @@ export interface ExuluAgent {
     max_tool_steps?: number | null;
     /** Thinking budget of the answer model, forwarded as LiteLLM reasoning_effort; null = provider default. */
     reasoning_effort?: string | null;
+    /** Answer language: null/"off", "auto" (the language of the user's message) or a locale such as "en". */
+    response_language?: string | null;
     slug?: string;
     tools?: {
         id: string;

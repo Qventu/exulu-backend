@@ -48,6 +48,7 @@ import { STATISTICS_TYPE_ENUM, type STATISTICS_TYPE } from "@EXULU_TYPES/enums/s
 import { recallMemories } from "./memory/recall";
 import { isPublicSurface } from "./public-surface";
 import { previousUserTexts } from "./memory/recall-query";
+import { responseLanguageInstruction } from "./response-language";
 import { collectMemoryDecisions } from "./memory/decisions";
 import { collectSkillDecisions } from "./skills/decisions";
 import { parseSkillAuthorConfig, SKILL_AUTHOR_PROMPT } from "../templates/tools/skill-author-config";
@@ -576,6 +577,15 @@ export const generateSync = async ({
     if (credentialGuardrail) {
         system += "\n\n" + credentialGuardrail;
     }
+
+    // Last on purpose: the answer language is stated as the closing lines of
+    // the prompt, after everything that is written in the agent's own language.
+    const answerLanguage = responseLanguageInstruction({
+        agent,
+        current: query,
+        previousUserTexts: previousUserTexts([...messages, currentAsUiMessage]),
+    });
+    if (answerLanguage) system += "\n\n" + answerLanguage;
 
     if (prompt) {
         let result: { object?: any; text?: string } = { object: null, text: "" };
@@ -1146,6 +1156,15 @@ ${skillsList}
               Example: {url: https://www.google.com, title: Google, snippet: The result of the web search.}
               `;
     }
+
+    // Last on purpose: the answer language is stated as the closing lines of
+    // the prompt, after everything that is written in the agent's own language.
+    const answerLanguage = responseLanguageInstruction({
+        agent,
+        current: query,
+        previousUserTexts: previousUserTexts(messages),
+    });
+    if (answerLanguage) system += "\n\n" + answerLanguage;
 
     const agenticEntry = currentTools?.find((t) => t.id === "agentic_context_search");
     const agenticToolKey = agenticEntry ? sanitizeToolName(agenticEntry.name) : undefined;
