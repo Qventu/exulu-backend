@@ -1,4 +1,3 @@
-import { S3Client, PutObjectCommand, S3ServiceException } from "@aws-sdk/client-s3";
 import { ExuluTool } from "@SRC/exulu/tool";
 import type { ExuluContext } from "@SRC/exulu/context";
 import { updateStatistic } from "@SRC/exulu/statistics";
@@ -8,7 +7,7 @@ import CryptoJS from "crypto-js";
 import type { User } from "@EXULU_TYPES/models/user";
 import type { ExuluConfig } from "@SRC/exulu/app";
 import type { LanguageModel, Tool } from "ai";
-import type { allFileTypes, ExuluAgent } from "@EXULU_TYPES/models/agent";
+import type { ExuluAgent } from "@EXULU_TYPES/models/agent";
 import { createSessionItemsRetrievalTool } from "./session-items-retrieval-tool";
 import { needsApprovalForCall } from "@SRC/exulu/approval-revalidation";
 import { createAgenticRetrievalTool } from "@EE/agentic-retrieval/pipeline/index";
@@ -18,7 +17,6 @@ import {
 } from "@EE/agentic-retrieval/pipeline/project-scope";
 import { sanitizeToolName } from "@SRC/utils/sanitize-tool-name";
 import type { Item } from "@EXULU_TYPES/models/item";
-import { randomUUID } from "node:crypto";
 import { STATISTICS_TYPE_ENUM, type STATISTICS_TYPE } from "@EXULU_TYPES/enums/statistics";
 import type { Request } from "express";
 import { createMemoryTools } from "@SRC/exulu/memory/tools";
@@ -42,9 +40,9 @@ import type { ExuluSkill } from "@EXULU_TYPES/skill";
 import { createSessionSandbox } from "@EE/invoke-skills/create-sandbox";
 import { resolveSessionProject, type ResolvedSessionProject } from "@SRC/exulu/resolve-session-project";
 import type { RoutineHandleInternal } from "@SRC/exulu/routines/routine-handle";
-import { buildSaveSessionFile, getMimeType } from "@SRC/exulu/session-file-write";
+import { buildSaveSessionFile } from "@SRC/exulu/session-file-write";
 import { createRoutineStatusTool } from "./routine-status-tool";
-import { getPresignedUrl } from "@SRC/uppy";
+import { buildToolUpload } from "./tool-upload";
 import { truncateToolOutput } from "@SRC/utils/truncate-tool-output";
 import { guardToolOutput } from "@SRC/exulu/tool-output-offload";
 import { buildAuthToolModelOutput } from "./auth-tool-model-output";
@@ -83,13 +81,8 @@ import { extractClientInfo } from "@SRC/exulu/audit/client-info";
  * convert-exulu-tools-to-ai-sdk-tools.test.ts so it fails loudly instead.
  */
 export const OUTPUT_OFFLOAD_EXEMPT_TOOL_IDS = new Set(["agentic_context_search"]);
-const generateS3Key = (filename) => `${randomUUID()}-${filename}`;
 
 
-/**
- * @type {S3Client}
- */
-let s3Client: S3Client | undefined;
 
 export const hydrateVariables = async (tool: ExuluAgentToolConfig): Promise<ExuluAgentToolConfig> => {
   const { db } = await postgresClient();
@@ -657,79 +650,7 @@ export const convertExuluToolsToAiSdkTools = async (
               toolVariableConfig = await hydrateVariables(toolVariableConfig || []);
             }
 
-            let upload:
-              | undefined
-              | ((file: {
-                name: string;
-                data: string | Uint8Array | Buffer;
-                type: allFileTypes;
-                tags?: string[];
-              }) => Promise<{ url: string; key: string } | undefined>) = undefined;
-
-            if (
-              exuluConfig?.fileUploads?.s3endpoint &&
-              exuluConfig?.fileUploads?.s3key &&
-              exuluConfig?.fileUploads?.s3secret &&
-              exuluConfig?.fileUploads?.s3Bucket
-            ) {
-              s3Client ??= new S3Client({
-                region: exuluConfig?.fileUploads?.s3region,
-                ...(exuluConfig?.fileUploads?.s3endpoint && {
-                  forcePathStyle: true,
-                  endpoint: exuluConfig?.fileUploads?.s3endpoint,
-                }),
-                credentials: {
-                  accessKeyId: exuluConfig?.fileUploads?.s3key ?? "",
-                  secretAccessKey: exuluConfig?.fileUploads?.s3secret ?? "",
-                },
-              });
-
-              upload = async ({
-                name,
-                data,
-                type,
-              }: {
-                name: string;
-                type: allFileTypes;
-                data: string | Uint8Array | Buffer;
-                tags?: string[];
-              }): Promise<{ url: string; key: string } | undefined> => {
-                const mime = getMimeType(type);
-                const prefix = exuluConfig?.fileUploads?.s3prefix
-                  ? `${exuluConfig.fileUploads.s3prefix.replace(/\/$/, "")}/`
-                  : "";
-                const key = `${prefix}${user?.id}/${generateS3Key(name)}${type}`;
-                const command = new PutObjectCommand({
-                  Bucket: exuluConfig?.fileUploads?.s3Bucket,
-                  Key: key,
-                  Body: data,
-                  ContentType: mime,
-                });
-                try {
-                  if (!s3Client) {
-                    throw new Error("S3 client not initialized");
-                  }
-                  await s3Client.send(command);
-                  // Return a presigned GET URL (usable immediately) plus the durable
-                  // bucket-prefixed key (re-presignable later via /s3/download).
-                  const bucket = exuluConfig?.fileUploads?.s3Bucket ?? "";
-                  const presignedUrl = await getPresignedUrl(bucket, key, exuluConfig);
-                  return { url: presignedUrl, key: `${bucket}/${key}` };
-                } catch (caught: any) {
-                  if (caught instanceof S3ServiceException && caught.name === "EntityTooLarge") {
-                    throw new Error(`[EXULU] Error from S3 while uploading object to ${exuluConfig?.fileUploads?.s3Bucket}. \
-                                      The object was too large. To upload objects larger than 5GB, use the S3 console (160GB max) \
-                                      or the multipart upload API (5TB max).`);
-                  } else if (caught instanceof S3ServiceException) {
-                    throw new Error(
-                      `[EXULU] Error from S3 while uploading object to ${exuluConfig?.fileUploads?.s3Bucket}.  ${caught.name}: ${caught.message}`,
-                    );
-                  } else {
-                    throw caught;
-                  }
-                }
-              };
-            }
+            const upload = buildToolUpload(exuluConfig, user);
 
             const contextsMap = contexts?.reduce((acc, curr) => {
               acc[curr.id] = curr;
