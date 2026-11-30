@@ -148,6 +148,13 @@ describe("linkPageUrl", () => {
     expect(linkPageUrl("a b")).toBe("https://newton.example.de/public/agents/a%20b/link/whatsapp");
   });
 
+  it("appends ?lang=<locale> only when a locale is given", () => {
+    set("https://kunden.example.de");
+    expect(linkPageUrl("agent-1", "de")).toBe("https://kunden.example.de/public/agents/agent-1/link/whatsapp?lang=de");
+    expect(linkPageUrl("agent-1", "en")).toBe("https://kunden.example.de/public/agents/agent-1/link/whatsapp?lang=en");
+    expect(linkPageUrl("agent-1")).toBe("https://kunden.example.de/public/agents/agent-1/link/whatsapp");
+  });
+
   it("throws naming the variables when none is set", () => {
     set(undefined, undefined);
     expect(() => linkPageUrl("agent-1")).toThrow(/CHANNEL_LINK_BASE_URL.*FRONTEND.*NEXTAUTH_URL/);

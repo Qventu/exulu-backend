@@ -218,6 +218,7 @@ describe("admin routes: who may call them", () => {
     ["PUT config", (app, a) => request(app).put(adminPath(a)).send({ enabled: false })],
     ["POST test", (app, a) => request(app).post(`${adminPath(a)}/test`)],
     ["GET links", (app, a) => request(app).get(`${adminPath(a)}/links`)],
+    ["POST verify-token", (app, a) => request(app).post(`${adminPath(a)}/verify-token`)],
     ["DELETE link", (app, a) => request(app).delete(`${adminPath(a)}/links/${linkRow().id}`)],
   ];
 
@@ -575,6 +576,7 @@ describe("admin links", () => {
       id: "d1000000-0000-4000-8000-000000000001",
       identityMasked: "•••• 5678",
       userId: CUSTOMER,
+      userEmail: null, // ADMIN has no users role
       linked_at: "2026-11-19T10:00:00.000Z",
       expires_at: "2026-11-26T10:00:00.000Z",
       last_seen_at: null,
@@ -613,6 +615,95 @@ describe("admin links", () => {
     expect(bad.status).toBe(404);
     expect(foreign.body).toEqual(unknown.body);
     expect(tables.channel_links[2].revoked_at).toBeNull();
+  });
+});
+
+describe("admin links: owner e-mail", () => {
+  const three = () => ({
+    agent_channels: [channelRow()],
+    channel_links: [
+      linkRow({ id: "d1000000-0000-4000-8000-0000000000a1", user: CUSTOMER }),
+      linkRow({ id: "d1000000-0000-4000-8000-0000000000a2", user: OTHER_CUSTOMER, identity: "whatsapp:+4917099998888" }),
+      linkRow({ id: "d1000000-0000-4000-8000-0000000000a3", user: CUSTOMER, identity: "whatsapp:+4917011112222" }),
+    ],
+  });
+
+  it("is filled for a super admin, with one users query for all links", async () => {
+    users[51] = { id: 51, email: "s@x", super_admin: true, role: undefined };
+    try {
+      const seeded = build({ seed: three(), deps: { checkRecordAccess: async () => true } });
+      const real = await seeded.deps.getDb();
+      const asked: string[] = [];
+      const counting: any = (t: string) => (asked.push(t), real(t));
+      seeded.deps.getDb = async () => counting;
+      const res = await as(request(seeded.app).get(`${adminPath()}/links`), 51);
+      expect(res.status).toBe(200);
+      expect(res.body.links.map((l: any) => l.userEmail).sort()).toEqual(["c@x", "c@x", "o@x"]);
+      expect(asked.filter((t) => t === "users")).toHaveLength(1);
+    } finally {
+      delete users[51];
+    }
+  });
+
+  it.each(["read", "write"])("is filled for a role with users %s", async (level) => {
+    users[52] = { id: 52, email: "r@x", role: { id: "r5", name: "hr", agents: "write", users: level } };
+    try {
+      const { app } = build({ seed: three(), deps: { checkRecordAccess: async () => true } });
+      const res = await as(request(app).get(`${adminPath()}/links`), 52);
+      expect(res.status).toBe(200);
+      expect(res.body.links).toHaveLength(3);
+      expect(res.body.links.every((l: any) => typeof l.userEmail === "string")).toBe(true);
+    } finally {
+      delete users[52];
+    }
+  });
+
+  it("is null for a caller with agents write and users none, and queries no users", async () => {
+    users[53] = { id: 53, email: "w@x", role: { id: "r6", name: "agents", agents: "write", users: "none" } };
+    try {
+      const seeded = build({ seed: three(), deps: { checkRecordAccess: async () => true } });
+      const real = await seeded.deps.getDb();
+      const asked: string[] = [];
+      seeded.deps.getDb = async () => ((t: string) => (asked.push(t), real(t))) as any;
+      const res = await as(request(seeded.app).get(`${adminPath()}/links`), 53);
+      expect(res.status).toBe(200);
+      expect(res.body.links).toHaveLength(3);
+      expect(res.body.links.every((l: any) => l.userEmail === null)).toBe(true);
+      expect(asked).not.toContain("users");
+    } finally {
+      delete users[53];
+    }
+  });
+});
+
+describe("POST /agents/:agentId/channels/whatsapp/verify-token", () => {
+  const path = () => `${adminPath()}/verify-token`;
+
+  it("404 without a channel", async () => {
+    const { app } = build();
+    const res = await as(request(app).post(path()), ADMIN);
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ detail: "Channel not found." });
+  });
+
+  it("rotates the token, stores it, bumps updatedAt and never returns it from GET", async () => {
+    const { app, tables } = build({ seed: { agent_channels: [channelRow()] } });
+    const res = await as(request(app).post(path()), ADMIN);
+    expect(res.status).toBe(200);
+    expect(Object.keys(res.body)).toEqual(["verifyToken"]);
+    expect(res.body.verifyToken).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(res.body.verifyToken).not.toBe("verify-token-stored-once");
+    expect(tables.agent_channels[0].verify_token).toBe(res.body.verifyToken);
+    expect(tables.agent_channels[0].updatedAt).toEqual(T0);
+    expect(res.headers["cache-control"]).toBe("no-store");
+
+    const get = await as(request(app).get(adminPath()), ADMIN);
+    expectNoSecrets(get.body, [res.body.verifyToken, "verify-token-stored-once"]);
+
+    const again = await as(request(app).post(path()), ADMIN);
+    expect(again.body.verifyToken).not.toBe(res.body.verifyToken);
+    expect(tables.agent_channels[0].verify_token).toBe(again.body.verifyToken);
+    expect(logs.join("\n")).not.toContain(again.body.verifyToken);
   });
 });
 
@@ -760,6 +851,88 @@ describe("POST /public-agents/:id/channels/whatsapp/link-code", () => {
 
 // ---------------------------------------------------------------------------
 // Unlink (signed-in customer)
+
+describe("GET /public-agents/:id/channels/whatsapp/links", () => {
+  const path = (agent = AGENT_ID) => `/public-agents/${agent}/channels/whatsapp/links`;
+  // factories: a test that mutates a seeded row cannot leak into later tests
+  const mine = () => linkRow();
+  const theirs = () => linkRow({ id: "d1000000-0000-4000-8000-000000000002", user: OTHER_CUSTOMER, identity: "whatsapp:+4917099998888" });
+  const revoked = () => linkRow({ id: "d1000000-0000-4000-8000-000000000003", revoked_at: new Date("2026-11-19T12:00:00Z") });
+
+  it("401 when not signed in", async () => {
+    const { app } = build({ seed: { agent_channels: [channelRow()] } });
+    expect((await request(app).get(path())).status).toBe(401);
+  });
+
+  it("is available with the caller's own live links only, and never touches the store", async () => {
+    const getStore = jest.fn(async () => null);
+    const { app, data } = build({
+      seed: { agent_channels: [channelRow()], channel_links: [mine(), theirs(), revoked()] },
+      deps: { getStore },
+    });
+    const res = await as(request(app).get(path()), CUSTOMER);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      available: true,
+      links: [{ id: mine().id, identityMasked: "•••• 5678", expires_at: "2026-11-26T10:00:00.000Z" }],
+    });
+    expect(res.headers["cache-control"]).toBe("no-store");
+    expect(JSON.stringify(res.body)).not.toContain("12345678");
+    expect(getStore).not.toHaveBeenCalled();
+    expect(data.size).toBe(0);
+  });
+
+  it("is not available for a disabled channel, yet still lists the caller's link", async () => {
+    const { app } = build({ seed: { agent_channels: [channelRow({ enabled: false })], channel_links: [mine(), theirs()] } });
+    const res = await as(request(app).get(path()), CUSTOMER);
+    expect(res.status).toBe(200);
+    expect(res.body.available).toBe(false);
+    expect(res.body.links.map((l: any) => l.id)).toEqual([mine().id]);
+  });
+
+  it("is not available when not entitled, with an unusable config or on a public-mode agent", async () => {
+    const off = build({ seed: { agent_channels: [channelRow()] }, deps: { entitled: () => false } });
+    expect((await as(request(off.app).get(path()), CUSTOMER)).body).toEqual({ available: false, links: [] });
+    const bad = build({ seed: { agent_channels: [channelRow({ config: null })] } });
+    expect((await as(request(bad.app).get(path()), CUSTOMER)).body.available).toBe(false);
+    const pub = build({ seed: { agent_channels: [channelRow({ agent: PUBLIC_MODE_AGENT })] } });
+    expect((await as(request(pub.app).get(path(PUBLIC_MODE_AGENT)), CUSTOMER)).body.available).toBe(false);
+  });
+
+  it("answers an agent without a channel with available false and no links", async () => {
+    const { app } = build();
+    const res = await as(request(app).get(path()), CUSTOMER);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ available: false, links: [] });
+  });
+
+  it("answers an unknown agent and a non-uuid id like an agent without a channel", async () => {
+    const { app } = build({ seed: { agent_channels: [channelRow()] } });
+    for (const id of [MISSING_AGENT, "x"]) {
+      const res = await as(request(app).get(path(id)), CUSTOMER);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ available: false, links: [] });
+    }
+  });
+
+  it("is not available to a user without access to the agent, yet still lists their link; link-code stays 403", async () => {
+    users[61] = { id: 61, type: "api", scope_mode: "agents", agent_ids: [OTHER_AGENT], role: { name: "external" } };
+    try {
+      const { app } = build({
+        seed: { agent_channels: [channelRow()], channel_links: [linkRow({ user: 61 })] },
+      });
+      const res = await as(request(app).get(path()), 61);
+      expect(res.status).toBe(200);
+      expect(res.body.available).toBe(false);
+      expect(res.body.links.map((l: any) => l.id)).toEqual([mine().id]);
+      expect((await as(request(app).post(linkCodePath()), 61)).status).toBe(403);
+      // a user with access sees available true on the same data
+      expect((await as(request(app).get(path()), CUSTOMER)).body.available).toBe(true);
+    } finally {
+      delete users[61];
+    }
+  });
+});
 
 describe("DELETE /public-agents/:id/channels/whatsapp/links/:linkId", () => {
   const seed = () => ({

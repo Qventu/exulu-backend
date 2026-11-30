@@ -142,14 +142,15 @@ export const maskIdentity = (identity: string): string =>
  * The page where a signed-in user gets a link code (the `linkRequired` reply and the link
  * route). FRONTEND, the installation's public web address, is the normal source.
  * CHANNEL_LINK_BASE_URL overrides it where customers use a hostname of their own;
- * NEXTAUTH_URL is the last fallback.
+ * NEXTAUTH_URL is the last fallback. With a locale the page opens in that language
+ * (`?lang=de|en`); without one the URL carries no query.
  */
-export const linkPageUrl = (agentId: string): string => {
+export const linkPageUrl = (agentId: string, locale?: "de" | "en"): string => {
   const base = [process.env.CHANNEL_LINK_BASE_URL, process.env.FRONTEND, process.env.NEXTAUTH_URL]
     .map((v) => (v ?? "").trim())
     .find((v) => v !== "");
   if (!base) {
     throw new ChannelSetupError("None of CHANNEL_LINK_BASE_URL, FRONTEND and NEXTAUTH_URL is set; the channel link page has no URL");
   }
-  return `${base.replace(/\/+$/, "")}/public/agents/${encodeURIComponent(agentId)}/link/whatsapp`;
+  return `${base.replace(/\/+$/, "")}/public/agents/${encodeURIComponent(agentId)}/link/whatsapp${locale ? `?lang=${locale}` : ""}`;
 };
