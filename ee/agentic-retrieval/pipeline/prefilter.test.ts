@@ -1,4 +1,10 @@
-import { fuzzyPrefilter, exactTokenPrefilter, resolveIdentifierPins, clearPrefilterCaches } from "./prefilter";
+import {
+  fuzzyPrefilter,
+  exactTokenPrefilter,
+  resolveIdentifierPins,
+  clearPrefilterCaches,
+  identifiersInQuestion,
+} from "./prefilter";
 
 jest.mock("ai", () => ({
   ...jest.requireActual("ai"),
@@ -245,5 +251,82 @@ describe("resolveIdentifierPins", () => {
     });
     expect([...(r.pinsByContext.get("docs") ?? [])]).toContain("3");
     expect([...(r.exactPinsByContext.get("docs") ?? [])]).toContain("3");
+  });
+});
+
+describe("identifiersInQuestion", () => {
+  const keep = (matches: string[], question: string) => identifiersInQuestion(matches, question);
+
+  it("drops identifiers the question does not contain (the instruction's own example echoed back)", () => {
+    expect(keep(["FST", "FST-3"], "Ziehl-Abegg 4C Frequenzumrichter Fehler E 533")).toEqual([]);
+    expect(keep(["FST", "FST-2XT"], "Ziehl-Abegg 4C Frequenzumrichter Fehler E 533")).toEqual([]);
+  });
+
+  it("keeps the stem and the full form of an identifier that is in the question", () => {
+    expect(keep(["FST", "FST-2XT"], "Wie stelle ich die Türzeiten an der FST-2XT ein?")).toEqual(["FST", "FST-2XT"]);
+    expect(keep(["ZADyn", "ZADyn 4CA"], "Kann ich den Umrichter ZADyn 4CA mit 3x230V betreiben?")).toEqual([
+      "ZADyn",
+      "ZADyn 4CA",
+    ]);
+    expect(keep(["L1000A", "L1000"], "Fehler E 201 am Yaskawa L1000A")).toEqual(["L1000A", "L1000"]);
+  });
+
+  it("ignores case and how the parts are separated", () => {
+    expect(keep(["FST-2XT"], "türzeiten fst2xt")).toEqual(["FST-2XT"]);
+    expect(keep(["FST-2XT"], "Türzeiten FST 2 XT")).toEqual(["FST-2XT"]);
+    expect(keep(["TFT3-CAN"], "tft3 can anschließen")).toEqual(["TFT3-CAN"]);
+  });
+
+  it("keeps partial forms of a multi-part identifier", () => {
+    expect(keep(["8100-1", "8100-2", "ISO 8100-1-2"], "Was regelt die ISO 8100-1-2?")).toEqual([
+      "8100-1",
+      "8100-2",
+      "ISO 8100-1-2",
+    ]);
+  });
+
+  it("keeps the identifiers that are there when others are not", () => {
+    expect(keep(["CBM", "CBM-2", "FST"], "Bremsentest beim CBM-2")).toEqual(["CBM", "CBM-2"]);
+  });
+
+  it("does not let letters from neighbouring words stand in for a name", () => {
+    expect(keep(["ECO"], "wie code ich das")).toEqual([]);
+  });
+
+  it("drops empty and single-character matches", () => {
+    expect(keep(["", " ", "-", "S"], "S 2 Box")).toEqual([]);
+  });
+});
+
+describe("resolveIdentifierPins grounding", () => {
+  const set = { name: "Product names", description: "", examples: ["FST"], strategy: "fuzzy" as const, contexts: ["docs"] };
+
+  it("pins nothing, and says so, when the extraction names a product the question lacks", async () => {
+    (generateText as jest.Mock).mockResolvedValue({ output: { hasMatches: true, matches: ["FST", "FST-2XT"] } });
+    const c = ctx("docs");
+    const r = await resolveIdentifierPins({
+      question: "Ziehl-Abegg 4C Frequenzumrichter Fehler E 533",
+      identifierSets: [set],
+      contextsById: new Map([["docs", c]]),
+      kbKindById: new Map([["docs", "documents"]]),
+      model: {},
+    });
+    expect(r.pinsByContext.size).toBe(0);
+    expect(c.getItems).not.toHaveBeenCalled();
+    expect(r.steps.map((s) => s.text).join("\n")).not.toMatch(/Detected|Limiting/);
+    expect(r.steps.map((s) => s.text).join("\n")).toMatch(/Ignored.*FST, FST-2XT/);
+  });
+
+  it("pins from the identifiers that are in the question only", async () => {
+    (generateText as jest.Mock).mockResolvedValue({ output: { hasMatches: true, matches: ["ECO", "FST", "FST-2XT"] } });
+    const r = await resolveIdentifierPins({
+      question: "Wie sperre ich die Tür beim FST-2XT?",
+      identifierSets: [set],
+      contextsById: new Map([["docs", ctx("docs")]]),
+      kbKindById: new Map([["docs", "documents"]]),
+      model: {},
+    });
+    expect([...(r.pinsByContext.get("docs") ?? [])]).toEqual(["1"]);
+    expect(r.steps[0].text).toBe("Detected Product names in the question: FST, FST-2XT");
   });
 });

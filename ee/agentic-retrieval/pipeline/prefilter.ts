@@ -403,6 +403,32 @@ If the question references none, return hasMatches false and an empty array.`;
 // Config-driven identifier-pin resolution
 // ---------------------------------------------------------------------------
 
+const alnumRuns = (text: string): string[] =>
+  text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/**
+ * The extracted identifiers that the question actually contains.
+ *
+ * The extraction model sometimes answers with an identifier from its own instruction
+ * (the configured examples) for a question that names none of them. Pins are a hard
+ * whitelist over file names, so one such answer hides every other document of the
+ * knowledge base. An identifier therefore only counts when its parts are in the question:
+ * each part of two or more characters inside one of the question's words, or — for
+ * identifiers written apart in the question ("FST 2 XT" for "FST-2XT") — the parts joined
+ * inside the question's words joined. Case and separators do not matter.
+ */
+export function identifiersInQuestion(matches: string[], question: string): string[] {
+  const words = alnumRuns(question);
+  const joinedWords = words.join("");
+  return matches.filter((match) => {
+    const parts = alnumRuns(match);
+    const long = parts.filter((part) => part.length >= 2);
+    if (long.length === 0) return false;
+    if (long.every((part) => words.some((word) => word.includes(part)))) return true;
+    return parts.length >= 2 && joinedWords.includes(parts.join(""));
+  });
+}
+
 export async function resolveIdentifierPins({
   question,
   identifierSets,
@@ -442,7 +468,14 @@ export async function resolveIdentifierPins({
           }),
         });
         if (!output?.hasMatches || !output.matches?.length) return;
-        steps.push({ text: `Detected ${set.name} in the question: ${output.matches.join(", ")}` });
+        const matches = identifiersInQuestion(output.matches, question);
+        if (!matches.length) {
+          steps.push({
+            text: `Ignored ${set.name} that are not in the question: ${output.matches.join(", ")}`,
+          });
+          return;
+        }
+        steps.push({ text: `Detected ${set.name} in the question: ${matches.join(", ")}` });
 
         await Promise.all(
           set.contexts.map(async (ctxId) => {
@@ -457,10 +490,10 @@ export async function resolveIdentifierPins({
             };
             const matched =
               set.strategy === "exact"
-                ? await exactTokenPrefilter({ ...common, tokens: output.matches! })
+                ? await exactTokenPrefilter({ ...common, tokens: matches })
                 : await fuzzyPrefilter({
                     ...common,
-                    relevantKeywords: output.matches!,
+                    relevantKeywords: matches,
                     cutoff: DEFAULT_PREFILTER_CUTOFF,
                     // Identifier pins are a hard id-whitelist over filenames,
                     // which is exactly the case the supplement exists for.
