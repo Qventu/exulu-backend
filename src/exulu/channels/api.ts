@@ -23,8 +23,9 @@ import type { AgentChannelRow, ChannelSecrets, ChannelView, WhatsAppChannelConfi
 /**
  * HTTP API for the agent editor (admin) and the customer's link page (spec §5.5, §6).
  * Every response is built from `apiChannelView` plus explicitly listed fields: the access
- * token, app secret and sealed `secrets` never leave, and `verify_token` leaves exactly once,
- * in the PUT that creates the row. Nothing here logs a body, a secret, an identity or a code.
+ * token, app secret and sealed `secrets` never leave, and `verify_token` leaves only in the
+ * response of the route that creates it (the PUT that creates the row) or rotates it.
+ * Nothing here logs a body, a secret, an identity or a code.
  */
 
 export const GRAPH_HOST = "https://graph.facebook.com";
@@ -463,17 +464,43 @@ export const registerChannelApi = (app: Express, deps: ChannelApiDeps): void => 
       if (!row) return void res.json({ links: [] });
       const at = now();
       const links = await createLinkStore(db).listForChannel(row.id);
+      // e-mail addresses are personal data: only for those who may read users (access-control.ts)
+      const mayReadUsers =
+        gate.user.super_admin === true || gate.user.role?.users === "read" || gate.user.role?.users === "write";
+      const emails = new Map<number, string | null>();
+      const ids = [...new Set(links.map((l) => l.user))];
+      if (mayReadUsers && ids.length > 0) {
+        const owners: { id: number; email?: string | null }[] = await db("users").whereIn("id", ids).select("id", "email");
+        for (const o of owners) emails.set(o.id, o.email ?? null);
+      }
       res.json({
         links: links.map((l) => ({
           id: l.id,
           identityMasked: maskIdentity(l.identity),
           userId: l.user,
+          userEmail: emails.get(l.user) ?? null,
           linked_at: l.linked_at,
           expires_at: l.expires_at,
           last_seen_at: l.last_seen_at,
           state: linkState(l, at).state,
         })),
       });
+    }),
+  );
+
+  app.post(
+    `${base}/verify-token`,
+    route("rotate verify token", async (req, res) => {
+      const gate = await adminAgent(req, res);
+      if (!gate) return;
+      const db = await deps.getDb();
+      const row = await loadChannel(db, gate.agent.id);
+      if (!row) return void res.status(404).json({ detail: "Channel not found." });
+      // the old token stops working at once: the webhook handshake reads the row, and the
+      // updatedAt bump drops cached transports
+      const verifyToken = randomBytes(24).toString("base64url");
+      await db(TABLE).where({ id: row.id }).update({ verify_token: verifyToken, updatedAt: now() });
+      res.json({ verifyToken });
     }),
   );
 
@@ -515,18 +542,51 @@ export const registerChannelApi = (app: Express, deps: ChannelApiDeps): void => 
     return { db, agent, row };
   };
 
+  /**
+   * The one availability rule of the customer routes: entitled, the channel enabled, its config
+   * parses, and the agent can still carry a channel. canEnableChannel too: evaluateGuestChatAccess
+   * lets any signed-in user through whenever guest_access is on, whatever the mode, so a channel
+   * left enabled on a public- or password-mode agent (failed or raced auto-disable) must not
+   * issue codes. Returns the parsed config, or null when linking is not available.
+   */
+  const linkableConfig = (agent: ChannelApiAgent, row: AgentChannelRow): WhatsAppChannelConfig | null => {
+    if (!deps.entitled() || !row.enabled) return null;
+    const config = tryParseConfig(row.config);
+    return config && canEnableChannel(agent).ok ? config : null;
+  };
+
+  app.get(
+    "/public-agents/:id/channels/whatsapp/links",
+    route("customer links", async (req, res) => {
+      const user = await signedIn(req, res);
+      if (!user) return;
+      const agent = await loadAgent(String(req.params.id ?? ""));
+      if (!agent) return void res.status(404).json(NOT_FOUND);
+      // before any query: the channel tables exist only with the entitlements
+      if (!deps.entitled()) return void res.json({ available: false, links: [] });
+      const db = await deps.getDb();
+      const row = await loadChannel(db, agent.id);
+      // links are listed whether or not linking is available, so unlinking stays reachable
+      const links = row ? await createLinkStore(db).listForUser(row.id, user.id) : [];
+      res.json({
+        available: !!row && linkableConfig(agent, row) !== null,
+        links: links
+          .filter((l) => !l.revoked_at)
+          .map((l) => ({ id: l.id, identityMasked: maskIdentity(l.identity), expires_at: l.expires_at })),
+      });
+    }),
+  );
+
   app.post(
     "/public-agents/:id/channels/whatsapp/link-code",
     route("issue link code", async (req, res) => {
       const user = await signedIn(req, res);
       if (!user) return;
+      // before any query: the channel tables exist only with the entitlements
       if (!deps.entitled()) return void res.status(404).json(NOT_FOUND);
-      const found = await customerChannel(req, { requireEnabled: true });
-      const config = found ? tryParseConfig(found.row.config) : null;
-      // canEnableChannel too: evaluateGuestChatAccess lets any signed-in user through whenever
-      // guest_access is on, whatever the mode, so a channel left enabled on a public- or
-      // password-mode agent (failed or raced auto-disable) must not issue codes
-      if (!found || !config || !canEnableChannel(found.agent).ok) return void res.status(404).json(NOT_FOUND);
+      const found = await customerChannel(req, { requireEnabled: false });
+      const config = found ? linkableConfig(found.agent, found.row) : null;
+      if (!found || !config) return void res.status(404).json(NOT_FOUND);
       const { db, agent, row } = found;
 
       // the same check the inbound gate and the worker run, so linking and messaging agree
