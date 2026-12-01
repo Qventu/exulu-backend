@@ -332,6 +332,31 @@ export function createMutations(
   const validateWriteAccess = async (id: string, context: any) => {
     try {
       const { db, user } = context;
+      // A request forwarded by the public companion server writes only through
+      // an explicit rbac "write" grant (user, role or team): no public/private/
+      // creator shortcut, no super admin bypass, no "table has no RBAC".
+      if (user.via_companion === true) {
+        const roleId = user.role?.id ?? user.role;
+        const teamId = user.team?.id ?? user.team;
+        const grant =
+          table.RBAC === true
+            ? await db
+                .from("rbac")
+                .where({
+                  entity: table.name.singular,
+                  target_resource_id: id,
+                  rights: "write",
+                })
+                .andWhere(function (this: any) {
+                  this.where({ access_type: "User", user_id: user.id });
+                  if (roleId) this.orWhere({ access_type: "Role", role_id: roleId });
+                  if (teamId) this.orWhere({ access_type: "Team", team_id: teamId });
+                })
+                .first()
+            : null;
+        if (grant) return true;
+        throw new Error("Insufficient permissions to edit this record");
+      }
       if (user.super_admin === true) {
         return true; // todo roadmap - scoping api users to specific resources
       }
@@ -854,6 +879,17 @@ export function createMutations(
     [`${tableNamePlural}UpdateOneById`]: async (_, args, context, info) => {
       const { db, req } = context;
       let { id, input } = args;
+
+      // The companion server may edit content, never who may see or change a
+      // row. Refused loudly (not stripped) and before anything is written.
+      if (
+        context.user?.via_companion === true &&
+        ["rights_mode", "RBAC", "created_by"].some((key) =>
+          Object.prototype.hasOwnProperty.call(input ?? {}, key),
+        )
+      ) {
+        throw new Error("Access rights of a row cannot be changed through the companion server.");
+      }
 
       await validateCreateOrRemoveSuperAdminPermission(tableNamePlural, input, req);
 

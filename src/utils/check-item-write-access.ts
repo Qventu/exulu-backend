@@ -18,6 +18,25 @@ export const checkItemWriteAccess = async (
   if (!user) {
     return false;
   }
+  // A request forwarded by the public companion server writes only through an
+  // explicit rbac "write" grant (user, role or team). Neither `public`,
+  // `private`, the creator, a super admin flag nor an admin API key counts: the
+  // companion boundary must not depend on who the forwarded user happens to be.
+  if (user.via_companion === true) {
+    const roleId = typeof user.role === "string" ? user.role : user.role?.id;
+    const teamId = typeof user.team === "string" ? user.team : user.team?.id;
+    const { db } = await postgresClient();
+    const grant = await db
+      .from("rbac")
+      .where({ entity: getTableName(context.id), target_resource_id: record.id, rights: "write" })
+      .andWhere(function (this: any) {
+        this.where({ access_type: "User", user_id: user.id });
+        if (roleId) this.orWhere({ access_type: "Role", role_id: roleId });
+        if (teamId) this.orWhere({ access_type: "Team", team_id: teamId });
+      })
+      .first();
+    return !!grant;
+  }
   if (user.super_admin === true) {
     return true;
   }
