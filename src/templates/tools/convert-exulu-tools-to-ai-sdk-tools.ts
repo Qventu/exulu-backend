@@ -41,6 +41,7 @@ import { createSessionSandbox } from "@EE/invoke-skills/create-sandbox";
 import { resolveSessionProject, type ResolvedSessionProject } from "@SRC/exulu/resolve-session-project";
 import type { RoutineHandleInternal } from "@SRC/exulu/routines/routine-handle";
 import { buildSaveSessionFile } from "@SRC/exulu/session-file-write";
+import { agentAllowsGuestFiles } from "@SRC/exulu/guest-session-files";
 import { createRoutineStatusTool } from "./routine-status-tool";
 import { buildToolUpload } from "./tool-upload";
 import { truncateToolOutput } from "@SRC/utils/truncate-tool-output";
@@ -690,6 +691,7 @@ export const convertExuluToolsToAiSdkTools = async (
                   req,
                   exuluConfig,
                   inRoutineRun: inRoutineRun ?? Boolean(routineHandleFactory),
+                  guestFiles: agentAllowsGuestFiles(agent as any),
                 }),
                 exuluConfig,
                 toolVariablesConfig: toolVariablesConfigData,

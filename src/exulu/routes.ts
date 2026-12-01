@@ -223,6 +223,7 @@ import {
 import { sanitizeFilename } from "./session-files.ts";
 import { planAdoptKeys, planAdoptSizeCheck, MAX_ADOPT_UPLOAD_BYTES } from "./session-file-adopt.ts";
 import { publicAgentView, evaluateGuestChatAccess } from "./public-agents.ts";
+import { agentAllowsGuestFiles, guestFileTooLarge, guestUploadRefusal } from "./guest-session-files.ts";
 import {
   extractClientIp,
   guestMessageTooLong,
@@ -4840,6 +4841,23 @@ export const createExpressRoutes = async (
   ) => {
     const authed = await loadAuthedSession(req, res, sessionId, rights);
     if (!authed) return null;
+    // An external account is a guest of a published agent. It reaches these
+    // routes with its own token, so the page hiding the files panel is not a
+    // boundary: the session's agent has to offer files to its guests.
+    if (isExternalUser(authed.user)) {
+      const agentId = (authed.session as any)?.agent;
+      const agentRow = agentId
+        ? await authed.db
+            .from("agents")
+            .where({ id: agentId })
+            .select("guest_access", "guest_auth_mode", "sandbox_enabled", "active")
+            .first()
+        : null;
+      if (!agentAllowsGuestFiles(agentRow)) {
+        res.status(403).json({ detail: "Files are not available for this conversation." });
+        return null;
+      }
+    }
     // Legacy sessions may lack a user column value; fall back to the caller
     // (which is what every write path used before the owner-prefix fix).
     const ownerId = authed.session.user ?? authed.user.id;
@@ -4965,6 +4983,19 @@ export const createExpressRoutes = async (
         return;
       }
 
+      // Guests get a bounded folder: the presigned PUT below cannot carry a
+      // size limit, so the count and the total are checked before signing and
+      // the size of each object once it has arrived (sync-to-sandbox).
+      if (isExternalUser(authed.user)) {
+        const refusal = guestUploadRefusal(
+          await listS3ObjectsByPrefix(authed.userSessionPrefix, config),
+        );
+        if (refusal) {
+          res.status(413).json({ detail: refusal });
+          return;
+        }
+      }
+
       const fullKey = `${authed.fullSessionPrefix}${safeName}`;
       const uploadUrl = await getS3SignedUploadUrl(fullKey, contentType, config);
 
@@ -5000,6 +5031,18 @@ export const createExpressRoutes = async (
       if (!key.startsWith(authed.fullSessionPrefix)) {
         res.status(403).json({ detail: "Key does not belong to this session." });
         return;
+      }
+
+      // A guest's oversized upload is removed rather than handed to the agent.
+      if (isExternalUser(authed.user)) {
+        const uploaded = (await listS3ObjectsByPrefix(authed.userSessionPrefix, config)).find(
+          (object) => object.key === key,
+        );
+        if (guestFileTooLarge(uploaded?.size)) {
+          await deleteS3Object(key, config);
+          res.status(413).json({ detail: "This file is too large." });
+          return;
+        }
       }
 
       try {
@@ -5961,6 +6004,8 @@ export const createExpressRoutes = async (
         // bytes are served by /public-agents/:id/animation/:kind.
         "animation_idle",
         "animation_responding",
+        // Presence of the guest files feature, never the sandbox itself.
+        "sandbox_enabled",
       );
     const views = await Promise.all(
       rows.map(async (row) =>
