@@ -116,12 +116,27 @@ describe("UpdateOneById via companion", () => {
     ["RBAC null", { RBAC: null }],
     ["created_by", { created_by: 7 }],
     ["rights_mode set to its current value", { rights_mode: "teams" }],
+    ["id", { subject: "x", id: "other" }],
   ])("refuses an input carrying %s before any write", async (_n, input) => {
     const { db, updates } = makeDb({ rights_mode: "teams", created_by: "7" }, [teamWrite]);
     await expect(run(db, input)).rejects.toThrow(
       "Access rights of a row cannot be changed through the companion server.",
     );
     expect(updates).toHaveLength(0);
+  });
+
+  it("refuses generateEmbeddings: true before any write", async () => {
+    const { db, updates } = makeDb({ rights_mode: "teams", created_by: "7" }, [teamWrite]);
+    await expect(
+      update(null, { id: "row1", input: { subject: "x" }, generateEmbeddings: true }, ctx(db), {}),
+    ).rejects.toThrow("Embedding generation cannot be requested through the companion server.");
+    expect(updates).toHaveLength(0);
+  });
+
+  it("allows generateEmbeddings: false", async () => {
+    const { db, updates } = makeDb({ rights_mode: "teams", created_by: "7" }, [teamWrite]);
+    await update(null, { id: "row1", input: { subject: "x" }, generateEmbeddings: false }, ctx(db), {});
+    expect(updates).toHaveLength(1);
   });
 
   it("refuses a public row without a grant", async () => {
@@ -204,6 +219,17 @@ describe("UpdateOneById without via_companion (unchanged)", () => {
     const { db, updates } = makeDb({ rights_mode: "teams", created_by: "7" }, [teamWrite]);
     await run(db, { subject: "x", created_by: 9 }, plainUser);
     expect(updates[0]).not.toHaveProperty("created_by");
+  });
+
+  it("does not refuse an id in the input or generateEmbeddings: true", async () => {
+    const { db, updates } = makeDb({ rights_mode: "public" }, []);
+    await update(
+      null,
+      { id: "row1", input: { subject: "x", id: "row1" }, generateEmbeddings: true },
+      ctx(db, plainUser),
+      {},
+    );
+    expect(updates).toHaveLength(1);
   });
 
   it("still lets a super admin edit a private row of someone else", async () => {

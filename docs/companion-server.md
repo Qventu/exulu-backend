@@ -70,9 +70,15 @@ writable through the companion, whatever grants are still stored for it.
 So a row the companion may read and edit needs `rights_mode` set to the matching
 mode and a grant of that kind with `rights: "write"`.
 
-An update that contains `rights_mode`, `RBAC` or `created_by` is refused with
-"Access rights of a row cannot be changed through the companion server." It is
-not silently stripped.
+An update that contains `rights_mode`, `RBAC`, `created_by` or `id` is refused
+with "Access rights of a row cannot be changed through the companion server." It
+is not silently stripped. An update with `generateEmbeddings: true` is refused
+with "Embedding generation cannot be requested through the companion server."
+Both refusals happen before anything is written. An accepted update may still
+run the context's `onUpdate` processors, as any other update does.
+
+The `RBAC` field of a row resolves to `null` for a companion request: who else a
+row is shared with is not visible through the companion.
 
 ## Shared artifacts
 

@@ -872,14 +872,18 @@ export function createMutations(
       let { id, input } = args;
 
       // The companion server may edit content, never who may see or change a
-      // row. Refused loudly (not stripped) and before anything is written.
+      // row, nor its id. Refused loudly (not stripped) and before anything is
+      // written.
       if (
         context.user?.via_companion === true &&
-        ["rights_mode", "RBAC", "created_by"].some((key) =>
+        ["rights_mode", "RBAC", "created_by", "id"].some((key) =>
           Object.prototype.hasOwnProperty.call(input ?? {}, key),
         )
       ) {
         throw new Error("Access rights of a row cannot be changed through the companion server.");
+      }
+      if (context.user?.via_companion === true && args.generateEmbeddings === true) {
+        throw new Error("Embedding generation cannot be requested through the companion server.");
       }
 
       await validateCreateOrRemoveSuperAdminPermission(tableNamePlural, input, req);
