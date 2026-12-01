@@ -72,6 +72,34 @@ To create an additional link with different settings, click **New link** in the 
 HTML artifacts produced by the agent — such as charts, dashboards, or formatted reports — render as live pages in the viewer, not as code. If the agent writes an HTML file you want to share as a live preview, use the Public mode so recipients can open it without signing in.
 </Tip>
 
+## The Artifacts page
+
+**Artifacts** in the sidebar lists every share you may open: your own, and what was shared with you. Once a team has more than a handful, these help to keep it in order:
+
+| | What it does |
+| --- | --- |
+| **Title and description** | A share has a title and a short description next to its address. The address (`/artifacts/<name>`) stays stable when you change the title. |
+| **Collections** | Each artifact can sit in one collection, for example "Pitch Matrix" for an app and the templates it uses. The list groups by collection, type or owner. |
+| **Tags** | Free labels, up to ten per artifact. Click a tag to filter by it. |
+| **Type filter** | Chips for the types that occur: app, template, document, sheet, slides, PDF, image. |
+| **Archive** | An archived artifact leaves every view except **Archive**. Nothing is deleted, and its link keeps working. |
+| **Usage** | **Last opened** and **Opens (30 d)** show whether an artifact is still in use. One that nobody opened for 90 days is marked. Previews in the list do not count as opens. |
+| **Bulk actions** | Select several rows to move them to a collection, tag, archive or delete them. Only the artifacts you may manage are changed. |
+
+Changing an artifact — its details, its file, its sharing — is for the person who created it and for super admins.
+
+### Templates
+
+A file that a tool reads, such as the Excel workbook an export fills, can be marked as a **template**. A template is replaced rather than opened: its row offers **Download** and **Replace file**, and under **Used by** it names the tools that read it. That line is recorded when a tool actually reads the file, so nobody has to maintain it.
+
+The next run of the tool uses the replaced file. There is no check of the new file at upload; if a tool cannot work with it, the tool says so when it runs — and the previous file is one click away under **Versions**.
+
+### Versions
+
+Replacing the file of an artifact keeps the file it replaced. An artifact holds up to **five files**: the current one and the four before it. **Versions…** in the row menu lists them with the date and the person who replaced each one. From there you can download an older file or **restore** it; restoring makes it current again and keeps the file it replaces as the newest version.
+
+When a sixth file arrives, the oldest drops out of the list. Its object stays in storage, as replaced and deleted shares always have: the same file may still be a session file of its owner.
+
 ## Copy or download a message
 
 Individual assistant messages also have their own share actions, accessible via the action bar that appears when you hover over a response:

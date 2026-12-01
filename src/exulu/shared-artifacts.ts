@@ -299,6 +299,8 @@ export type PublicMeta = {
   filename: string;
   content_type: string | null;
   is_html: boolean;
+  /** Explicit kind ("template") or null; lets the viewer present a share as the list does. */
+  kind: string | null;
 };
 
 /**
@@ -314,12 +316,14 @@ export const publicMetaFor = (row: {
   expires_at?: string | Date | null;
   s3key: string;
   content_type?: string | null;
+  kind?: string | null;
 }): PublicMeta => ({
   auth_mode: row.auth_mode,
   expires_at: row.expires_at ?? null,
   filename: deriveFilename(row.s3key),
   content_type: row.content_type ?? null,
   is_html: isHtmlKey(row.s3key),
+  kind: typeof row.kind === "string" && row.kind ? row.kind : null,
 });
 
 // `authorizeIdentityGrant` and `parseIdentityGrantBody` lived here, serving the
