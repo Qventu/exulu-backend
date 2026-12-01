@@ -2,6 +2,7 @@ import { ExuluTool } from "@SRC/exulu/tool";
 import type { ExuluContext } from "@SRC/exulu/context";
 import { updateStatistic } from "@SRC/exulu/statistics";
 import type { ExuluAgentToolConfig } from "@EXULU_TYPES/models/exulu-agent-tool-config";
+import { buildToolArtifactsFor } from "./tool-artifacts";
 import { postgresClient } from "@SRC/postgres/client";
 import CryptoJS from "crypto-js";
 import type { User } from "@EXULU_TYPES/models/user";
@@ -682,6 +683,8 @@ export const convertExuluToolsToAiSdkTools = async (
                 user,
                 contexts: contextsMap,
                 upload,
+                // Reads a shared artifact by name as the calling user and records the use (exulu/artifact-reader.ts).
+                artifacts: buildToolArtifactsFor(exuluConfig, user, { id: cur.id, name: cur.name }),
                 // Writes a file into this session's folder (undefined without a session, uploads, a signed-in user, or outside routines/public surface).
                 saveSessionFile: buildSaveSessionFile({
                   sessionID,
