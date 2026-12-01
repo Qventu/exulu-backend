@@ -1,3 +1,5 @@
+import { companionAllowedOperations, companionOperationGuard } from "./companion/operation-guard";
+import type { User } from "@EXULU_TYPES/models/user";
 import { admitCompanionUser, companionRequestState } from "./companion/request";
 import {
   type Express,
@@ -410,12 +412,18 @@ export const createExpressRoutes = async (
   interface GraphqlContext {
     db: Knex;
     req: Request;
+    user: User;
   }
 
   const server = new ApolloServer<GraphqlContext>({
     cache: new InMemoryLRUCache(),
     schema,
     introspection: true,
+    plugins: [
+      companionOperationGuard(
+        companionAllowedOperations((contexts ?? []).map(convertContextToTableDefinition)),
+      ),
+    ],
   });
 
   // Note you must call `start()` on the `ApolloServer`
