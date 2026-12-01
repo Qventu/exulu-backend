@@ -1,5 +1,5 @@
 import express from "express";
-import request from "supertest";
+import request from "./test-server";
 
 import { registerCompanionStatusRoutes } from "./status-routes";
 import { createCompanionStatusCache } from "./status";

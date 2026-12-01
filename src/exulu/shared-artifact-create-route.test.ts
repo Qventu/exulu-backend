@@ -4,7 +4,7 @@
  * project file or another user's file. Supertest, no Postgres.
  */
 import express from "express";
-import request from "supertest";
+import request from "./companion/test-server";
 
 import { registerCreateShareRoute, type CreateShareRouteDeps } from "./shared-artifact-create-route";
 

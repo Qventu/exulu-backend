@@ -5,7 +5,7 @@
  * extensions. Real ApolloServer + express middleware, as wired in routes.ts.
  */
 import express from "express";
-import request from "supertest";
+import request from "./test-server";
 import { ApolloServer } from "@apollo/server";
 import { expressMiddleware } from "@as-integrations/express5";
 

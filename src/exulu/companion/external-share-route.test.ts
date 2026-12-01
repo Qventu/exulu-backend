@@ -1,5 +1,5 @@
 import express from "express";
-import request from "supertest";
+import request from "./test-server";
 
 import { registerExternalShareRoute } from "./external-share-route";
 import { COMPANION_HEADER } from "./request";
