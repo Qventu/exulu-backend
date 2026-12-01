@@ -31,6 +31,7 @@ describe("publicAgentView", () => {
       guest_has_cover: true,
       guest_has_idle_animation: true,
       guest_has_responding_animation: true,
+      guest_files_enabled: false,
     });
     expect(JSON.stringify(view)).not.toContain("SECRET");
     expect(JSON.stringify(view)).not.toContain("$2a$");
@@ -122,7 +123,17 @@ describe("publicAgentView", () => {
       guest_has_cover: false,
       guest_has_idle_animation: false,
       guest_has_responding_animation: false,
+      guest_files_enabled: false,
     });
+  });
+
+  it("reports files for signed-in guests of an agent with a file sandbox, without exposing the column", () => {
+    const view = (row: object) => publicAgentView({ id: "a3", ...row } as any, "");
+    expect(view({ sandbox_enabled: true, guest_auth_mode: "regular" }).guest_files_enabled).toBe(true);
+    expect(view({ sandbox_enabled: true, guest_auth_mode: "password" }).guest_files_enabled).toBe(false);
+    expect(view({ sandbox_enabled: true, guest_auth_mode: "public" }).guest_files_enabled).toBe(false);
+    expect(view({ sandbox_enabled: false, guest_auth_mode: "regular" }).guest_files_enabled).toBe(false);
+    expect(view({ sandbox_enabled: true })).not.toHaveProperty("sandbox_enabled");
   });
 });
 

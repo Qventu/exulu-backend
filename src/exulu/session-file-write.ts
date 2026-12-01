@@ -92,8 +92,8 @@ export async function writeSessionFile(args: {
 
 /**
  * The `saveSessionFile` helper handed to app tools, or undefined when there is no session,
- * uploads are not configured, nobody is signed in (or the request is public-surface), or
- * the turn is part of a routine run.
+ * uploads are not configured, nobody is signed in, the request is public-surface and the
+ * agent does not offer files to its guests, or the turn is part of a routine run.
  */
 export function buildSaveSessionFile(args: {
   sessionID?: string;
@@ -102,6 +102,8 @@ export function buildSaveSessionFile(args: {
   req?: { headers?: Record<string, unknown> };
   exuluConfig?: ExuluConfig;
   inRoutineRun: boolean;
+  /** The agent offers files to its signed-in guests (agentAllowsGuestFiles). */
+  guestFiles?: boolean;
 }): SaveSessionFile | undefined {
   const { sessionID, exuluConfig } = args;
   const uploads = exuluConfig?.fileUploads;
@@ -109,7 +111,10 @@ export function buildSaveSessionFile(args: {
   if (!uploads?.s3endpoint || !uploads.s3key || !uploads.s3secret || !uploads.s3Bucket) {
     return undefined;
   }
-  if (args.inRoutineRun || treatAsGuest(args.req, args.user)) return undefined;
+  if (args.inRoutineRun) return undefined;
+  // A guest turn saves nothing, unless the guest is signed in (the file then
+  // has an owner) and the agent offers files to its guests.
+  if (treatAsGuest(args.req, args.user) && !(args.user?.id && args.guestFiles)) return undefined;
   const ownerId = args.ownerId ?? (args.user?.id as number | string);
   return (file) =>
     writeSessionFile({
