@@ -50,6 +50,8 @@ export const checkCompanion = async (deps: CompanionStatusDeps): Promise<Compani
       return unreachable;
     }
     const { version, upstream } = body as { version: string; upstream: boolean };
+    // A companion echoing the key back as (part of) its version is never relayed.
+    if (version.includes(key)) return unreachable;
     return { state: upstream ? "connected" : "no_tunnel", host, version, checkedAt };
   } catch {
     return unreachable;
