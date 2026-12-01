@@ -1,10 +1,13 @@
 import type { ExuluTableDefinition } from "@EXULU_TYPES/exulu-table-definition";
 import { exuluProviderFields } from "../utilities/provider-fields";
-import { getChunksTableName, getTableName } from "@SRC/exulu/context";
+import { getChunksTableName } from "@SRC/exulu/context";
 import type { ExuluContext } from "@SRC/exulu/context";
 import { getEntitiesForItem, resolveEntityModel } from "@SRC/exulu/entities";
 import type { ExuluTool } from "@SRC/exulu/tool";
 import { vectorSearch } from "./vector-search";
+import { chunkSourceDocument, chunkWithItemQuery } from "./chunk-source-document";
+import { getPresignedUrl } from "@SRC/uppy";
+import type { ExuluConfig } from "@SRC/exulu/app";
 import { finalizeRequestedFields } from "../utilities/sanitize-and-hydrate-fields";
 import { BUDGET_ENTITY_SINGULARS } from "../utilities/budget-field";
 import { applyAccessControl } from "../utilities/access-control";
@@ -163,6 +166,7 @@ export function createQueries(
   table: ExuluTableDefinition,
   tools: ExuluTool[],
   contexts: ExuluContext[],
+  config?: ExuluConfig,
 ) {
   const tableNamePlural = table.name.plural.toLowerCase();
   const tableNameSingular = table.name.singular.toLowerCase();
@@ -469,29 +473,9 @@ export function createQueries(
       if (!exists) {
         throw new Error("Context " + table.id + " not found in registry.");
       }
-      const { db } = context;
-      const chunksTable = getChunksTableName(exists.id);
-      const mainTable = getTableName(exists.id);
-
-      // Query the chunk with its associated item
-      const chunk = await db(chunksTable + " as chunks")
-        .select([
-          "chunks.id as chunk_id",
-          "chunks.source as chunk_source",
-          "chunks.content as chunk_content",
-          "chunks.chunk_index",
-          "chunks.metadata as chunk_metadata",
-          db.raw('chunks."createdAt" as chunk_created_at'),
-          db.raw('chunks."updatedAt" as chunk_updated_at'),
-          "items.id as item_id",
-          "items.name as item_name",
-          "items.external_id as item_external_id",
-          db.raw('items."updatedAt" as item_updated_at'),
-          db.raw('items."createdAt" as item_created_at'),
-        ])
-        .leftJoin(mainTable + " as items", "chunks.source", "items.id")
-        .where("chunks.id", args.id)
-        .first();
+      // Narrowed to the items the caller may read: a chunk id alone must not
+      // be enough to read the text of an item shared with other roles only.
+      const chunk = await chunkWithItemQuery(context.db, table, exists.id, context.user, args.id);
 
       if (!chunk) {
         return null;
@@ -511,6 +495,24 @@ export function createQueries(
         item_updated_at: chunk.item_updated_at,
         item_created_at: chunk.item_created_at,
       };
+    };
+    queries[`${tableNameSingular}ChunkSourceDocument`] = async (_, args, context) => {
+      const exists = contexts.find((ctx) => ctx.id === table.id);
+      if (!exists) {
+        throw new Error("Context " + table.id + " not found in registry.");
+      }
+      if (!config?.fileUploads) {
+        return null;
+      }
+      return await chunkSourceDocument({
+        db: context.db,
+        table,
+        context: exists,
+        user: context.user,
+        chunkId: args.id,
+        s3prefix: config.fileUploads.s3prefix,
+        sign: (bucket, key) => getPresignedUrl(bucket, key, config),
+      });
     };
   }
 
