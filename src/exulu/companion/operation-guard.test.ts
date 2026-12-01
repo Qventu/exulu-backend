@@ -149,4 +149,55 @@ describe("companionOperationGuard through a real server", () => {
     const r = await run(q, false);
     expect(r.errors).toBeUndefined();
   });
+
+  test("companion: unknown operationName is refused by the guard (or by Apollo before it)", async () => {
+    const q = "query A { sea_variations_itemsPagination { items { id } } } query B { usersPagination { items { id } } }";
+    const res = await server.executeOperation(
+      { query: q, operationName: "C" },
+      { contextValue: { user: { id: 1, via_companion: true } } },
+    );
+    if (res.body.kind !== "single") throw new Error("unexpected incremental result");
+    expect(res.body.singleResult.errors).toBeDefined();
+    expect(calls).toEqual([]);
+  });
+
+  test("hook refuses via_companion when no operation was resolved", async () => {
+    const hooks: any = await companionOperationGuard(allowed).requestDidStart!({} as any);
+    const ctx = (user: any) => ({
+      contextValue: { user },
+      document: parse("{ sea_variations_itemsPagination { items { id } } }"),
+      operation: undefined,
+    });
+    await expect(hooks.didResolveOperation(ctx({ id: 1, via_companion: true }))).rejects.toMatchObject({
+      extensions: { code: "FORBIDDEN", http: { status: 403 } },
+    });
+    await expect(hooks.didResolveOperation(ctx({ id: 1 }))).resolves.toBeUndefined();
+  });
+
+  test("hook refuses via_companion when the operation has no root fields", async () => {
+    const hooks: any = await companionOperationGuard(allowed).requestDidStart!({} as any);
+    const document = parse("{ __typename }");
+    const operation: any = { ...document.definitions[0], selectionSet: { kind: "SelectionSet", selections: [] } };
+    await expect(
+      hooks.didResolveOperation({ contextValue: { user: { via_companion: true } }, document, operation }),
+    ).rejects.toMatchObject({ extensions: { code: "FORBIDDEN" } });
+  });
+
+  test("a refusal is HTTP 403", async () => {
+    const res = await server.executeOperation(
+      { query: "{ usersPagination { items { id } } }" },
+      { contextValue: { user: { id: 1, via_companion: true } } },
+    );
+    expect(res.http.status).toBe(403);
+  });
+
+  test("without via_companion an unknown operationName behaves as before", async () => {
+    const q = "query A { sea_variations_itemsPagination { items { id } } } query B { usersPagination { items { id } } }";
+    const res = await server.executeOperation(
+      { query: q, operationName: "C" },
+      { contextValue: { user: { id: 1 } } },
+    );
+    if (res.body.kind !== "single") throw new Error("x");
+    expect(res.body.singleResult.errors?.[0].extensions?.code).not.toBe("FORBIDDEN");
+  });
 });
