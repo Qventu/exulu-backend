@@ -157,7 +157,9 @@ describe("companionOperationGuard through a real server", () => {
       { contextValue: { user: { id: 1, via_companion: true } } },
     );
     if (res.body.kind !== "single") throw new Error("unexpected incremental result");
-    expect(res.body.singleResult.errors).toBeDefined();
+    const errors = res.body.singleResult.errors as any[];
+    expect(errors).toBeDefined();
+    expect(errors[0].extensions.code).toBe("FORBIDDEN");
     expect(calls).toEqual([]);
   });
 

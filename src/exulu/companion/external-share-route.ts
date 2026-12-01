@@ -21,21 +21,26 @@ export type ExternalShareRouteDeps = {
 export function registerExternalShareRoute(app: Express, deps: ExternalShareRouteDeps): void {
   app.get(SHARED_ARTIFACT_EXTERNAL_PATH, async (req: Request, res: Response) => {
     const notFound = () => res.status(404).json({ detail: "Not found." });
-    if (companionRequestState(req.headers, deps.env ?? process.env) !== "valid") {
+    try {
+      if (companionRequestState(req.headers, deps.env ?? process.env) !== "valid") {
+        notFound();
+        return;
+      }
+      const db = await deps.getDb();
+      const row = await getSharedArtifactByName(db, req.params.name ?? "");
+      if (
+        !row ||
+        isExpired(row.expires_at, new Date()) ||
+        row.auth_mode !== "regular" ||
+        row.external_access !== true
+      ) {
+        notFound();
+        return;
+      }
+      res.status(204).end();
+    } catch (e) {
+      console.error("[EXULU] companion external check failed", e);
       notFound();
-      return;
     }
-    const db = await deps.getDb();
-    const row = await getSharedArtifactByName(db, req.params.name ?? "");
-    if (
-      !row ||
-      isExpired(row.expires_at, new Date()) ||
-      row.auth_mode !== "regular" ||
-      row.external_access !== true
-    ) {
-      notFound();
-      return;
-    }
-    res.status(204).end();
   });
 }

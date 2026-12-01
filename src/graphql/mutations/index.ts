@@ -50,6 +50,7 @@ import {
 import { parseSettingsInput } from "./transcripts-settings-input";
 import { markSessionSeenForViewer } from "./mark-session-seen";
 import { canWritePublicSkill } from "@SRC/skills/skill-access";
+import { hasCompanionWriteGrant } from "@SRC/exulu/companion/write-grant";
 
 // Same allow-list as utils/check-item-write-access.ts — the modes a client
 // may explicitly set on create.
@@ -336,24 +337,9 @@ export function createMutations(
       // an explicit rbac "write" grant (user, role or team): no public/private/
       // creator shortcut, no super admin bypass, no "table has no RBAC".
       if (user.via_companion === true) {
-        const roleId = user.role?.id ?? user.role;
-        const teamId = user.team?.id ?? user.team;
         const grant =
-          table.RBAC === true
-            ? await db
-                .from("rbac")
-                .where({
-                  entity: table.name.singular,
-                  target_resource_id: id,
-                  rights: "write",
-                })
-                .andWhere(function (this: any) {
-                  this.where({ access_type: "User", user_id: user.id });
-                  if (roleId) this.orWhere({ access_type: "Role", role_id: roleId });
-                  if (teamId) this.orWhere({ access_type: "Team", team_id: teamId });
-                })
-                .first()
-            : null;
+          table.RBAC === true &&
+          (await hasCompanionWriteGrant(db, table.name.singular, id, user));
         if (grant) return true;
         throw new Error("Insufficient permissions to edit this record");
       }

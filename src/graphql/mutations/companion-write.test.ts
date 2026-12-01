@@ -157,6 +157,16 @@ describe("UpdateOneById via companion", () => {
     }
   });
 
+  it("gives a user without team and without role nothing from team/role grants", async () => {
+    const { db, updates } = makeDb({ rights_mode: "teams" }, [
+      teamWrite,
+      { access_type: "Role", role_id: "r1", rights: "write" },
+    ]);
+    const bare = { id: 5, super_admin: false, via_companion: true };
+    await expect(run(db, { subject: "x" }, bare)).rejects.toThrow("Insufficient permissions");
+    expect(updates).toHaveLength(0);
+  });
+
   it("refuses a table without RBAC", async () => {
     const plain = createMutations({ ...itemsTable, RBAC: false }, contexts, [], [], {} as any) as any;
     const { db, updates } = makeDb({ rights_mode: "public" }, []);

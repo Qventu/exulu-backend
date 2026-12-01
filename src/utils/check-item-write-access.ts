@@ -1,5 +1,6 @@
 import { postgresClient } from "@SRC/postgres/client";
 import { getTableName } from "@SRC/exulu/table-names";
+import { hasCompanionWriteGrant } from "@SRC/exulu/companion/write-grant";
 import type { User } from "@EXULU_TYPES/models/user";
 
 /**
@@ -23,19 +24,8 @@ export const checkItemWriteAccess = async (
   // `private`, the creator, a super admin flag nor an admin API key counts: the
   // companion boundary must not depend on who the forwarded user happens to be.
   if (user.via_companion === true) {
-    const roleId = typeof user.role === "string" ? user.role : user.role?.id;
-    const teamId = typeof user.team === "string" ? user.team : user.team?.id;
     const { db } = await postgresClient();
-    const grant = await db
-      .from("rbac")
-      .where({ entity: getTableName(context.id), target_resource_id: record.id, rights: "write" })
-      .andWhere(function (this: any) {
-        this.where({ access_type: "User", user_id: user.id });
-        if (roleId) this.orWhere({ access_type: "Role", role_id: roleId });
-        if (teamId) this.orWhere({ access_type: "Team", team_id: teamId });
-      })
-      .first();
-    return !!grant;
+    return hasCompanionWriteGrant(db, getTableName(context.id), record.id, user);
   }
   if (user.super_admin === true) {
     return true;

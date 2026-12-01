@@ -21,6 +21,8 @@ export type CompanionStatusDeps = {
 const HEALTH_TIMEOUT_MS = 5000;
 const CACHE_TTL_MS = 30_000;
 // Bare hostname, optionally with a port. No scheme, path, userinfo or whitespace.
+// A version is relayed to the admin UI: short, no whitespace or markup.
+const VERSION_RE = /^[\w.+-]{1,32}$/;
 const HOST_RE = /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:\d{1,5})?$/;
 
 export const checkCompanion = async (deps: CompanionStatusDeps): Promise<CompanionStatus> => {
@@ -42,6 +44,7 @@ export const checkCompanion = async (deps: CompanionStatusDeps): Promise<Compani
       !body ||
       typeof body !== "object" ||
       typeof (body as any).version !== "string" ||
+      !VERSION_RE.test((body as any).version) ||
       typeof (body as any).upstream !== "boolean"
     ) {
       return unreachable;

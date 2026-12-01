@@ -52,17 +52,33 @@ describe("applyAccessControl via companion", () => {
   const BEFORE_USER_ONLY =
     `select * from "sea_variations_items" where ("rights_mode" = 'public' or "created_by" = 7 or ("rights_mode" = 'users' and ${rbacExists("User", "user_id", 7)}))`;
 
+  const COMPANION_FULL = `select * from "sea_variations_items" where (("rights_mode" = 'users' and ${rbacExists("User", "user_id", 7)}) or ("rights_mode" = 'roles' and ${rbacExists("Role", "role_id", "'r1'")}) or ("rights_mode" = 'teams' and ${rbacExists("Team", "team_id", "'t1'")}))`;
+
   it("has no public and no created_by branch, keeps user, role and team grants", () => {
     const sql = sqlFor(rbacTable, ext);
     expect(sql).not.toContain(`'public'`);
     expect(sql).not.toContain("created_by");
+    expect(sql).toBe(COMPANION_FULL);
+  });
+
+  it("prefixes every column for a companion user when field_prefix is set", () => {
+    const sql = applyAccessControl(
+      rbacTable,
+      db("sea_variations_items as items"),
+      ext,
+      "items",
+    ).toString();
+    const exists = (accessType: string, col: string, val: string | number) =>
+      `exists (select * from "rbac" where rbac.target_resource_id = items.id and "rbac"."entity" = 'sea_variations_items' and "rbac"."access_type" = '${accessType}' and "rbac"."${col}" = ${val})`;
     expect(sql).toBe(
-      `select * from "sea_variations_items" where (("rights_mode" = 'users' and ${rbacExists("User", "user_id", 7)}) or ("rights_mode" = 'roles' and ${rbacExists("Role", "role_id", "'r1'")}) or ("rights_mode" = 'teams' and ${rbacExists("Team", "team_id", "'t1'")}))`,
+      `select * from "sea_variations_items" as "items" where (("items"."rights_mode" = 'users' and ${exists("User", "user_id", 7)}) or ("items"."rights_mode" = 'roles' and ${exists("Role", "role_id", "'r1'")}) or ("items"."rights_mode" = 'teams' and ${exists("Team", "team_id", "'t1'")}))`,
     );
   });
 
   it("returns nothing for a table without RBAC", () => {
-    expect(sqlFor({ ...rbacTable, RBAC: false }, ext)).toContain("1 = 0");
+    expect(sqlFor({ ...rbacTable, RBAC: false }, ext)).toBe(
+      `select * from "sea_variations_items" where 1 = 0`,
+    );
   });
 
   it("gives a user without team or role only the user branch, without error", () => {
@@ -76,10 +92,10 @@ describe("applyAccessControl via companion", () => {
   });
 
   it("does not let a super admin marker bypass the filter", () => {
-    expect(sqlFor(rbacTable, { ...ext, super_admin: true })).not.toBe(
-      `select * from "sea_variations_items"`,
+    expect(sqlFor(rbacTable, { ...ext, super_admin: true })).toBe(COMPANION_FULL);
+    expect(sqlFor({ ...rbacTable, RBAC: false }, { ...ext, super_admin: true })).toBe(
+      `select * from "sea_variations_items" where 1 = 0`,
     );
-    expect(sqlFor({ ...rbacTable, RBAC: false }, { ...ext, super_admin: true })).toContain("1 = 0");
   });
 
   it("is byte-identical to the unmodified filter without the marker", () => {

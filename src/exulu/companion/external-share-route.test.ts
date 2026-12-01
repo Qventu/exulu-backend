@@ -45,4 +45,21 @@ describe("GET /shared-artifacts/:name/external", () => {
     expect(wrong.body).toEqual(await unknown());
     expect(none.body).toEqual(await unknown());
   });
+
+  it("404 identical to every other refusal, and logs without the header, when the db fails", async () => {
+    const err = jest.spyOn(console, "error").mockImplementation(() => {});
+    const a = express();
+    registerExternalShareRoute(a, {
+      getDb: async () => {
+        throw new Error("db down");
+      },
+      env: { EXULU_COMPANION_KEY: KEY } as any,
+    });
+    const res = await request(a).get("/shared-artifacts/released/external").set(COMPANION_HEADER, KEY);
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ detail: "Not found." });
+    expect(err).toHaveBeenCalledWith("[EXULU] companion external check failed", expect.any(Error));
+    expect(JSON.stringify(err.mock.calls)).not.toContain(KEY);
+    err.mockRestore();
+  });
 });

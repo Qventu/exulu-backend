@@ -67,9 +67,19 @@ describe("checkCompanion", () => {
   });
 
   it("never contains the key in its result", async () => {
-    const f = jest.fn(async () => json(200, { version: KEY, upstream: true }));
-    // a hostile companion echoing the key must not matter for the host field
-    expect(JSON.stringify(await run(f)).includes("companion.example.com")).toBe(true);
+    // A real key is longer than the 32-character version limit (the shared
+    // 32-char test KEY would itself be a valid version string).
+    const longKey = "k".repeat(48);
+    const f = jest.fn(async () => json(200, { version: longKey, upstream: true }));
+    // a hostile companion echoing the key as its version is not relayed
+    const result = await run(f, { ...env, EXULU_COMPANION_KEY: longKey });
+    expect(result.state).toBe("unreachable");
+    expect(JSON.stringify(result)).not.toContain(longKey);
+  });
+
+  it("accepts a normal version string", async () => {
+    const f = jest.fn(async () => json(200, { version: "1.4.0-rc.1", upstream: true }));
+    expect(await run(f)).toMatchObject({ state: "connected", version: "1.4.0-rc.1" });
   });
 });
 

@@ -85,4 +85,21 @@ describe("companion status routes", () => {
       ],
     });
   });
+
+  it("500 with a fixed body and a logged error when the released listing fails", async () => {
+    const err = jest.spyOn(console, "error").mockImplementation(() => {});
+    const app = express();
+    registerCompanionStatusRoutes(app, {
+      authenticate: async () => ({ user: { id: 1, super_admin: true } }),
+      getDb: async () => {
+        throw new Error("db down");
+      },
+      status: createCompanionStatusCache({ env, fetch: okFetch() as any, now: () => new Date() }),
+    });
+    const res = await request(app).get("/companion/released");
+    expect(res.status).toBe(500);
+    expect(res.body).toEqual({ detail: "Failed to list released artifacts." });
+    expect(err).toHaveBeenCalled();
+    err.mockRestore();
+  });
 });
