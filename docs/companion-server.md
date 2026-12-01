@@ -1,0 +1,123 @@
+# Companion server
+
+A public companion server forwards selected requests into this backend. The
+backend treats those requests as a separate, much narrower kind of access. This
+page describes what the code does today.
+
+## Configuration
+
+| Variable | Meaning |
+|---|---|
+| `EXULU_COMPANION_KEY` | Shared secret. The companion sends it in the header; the backend compares it in constant time. Never returned or logged. |
+| `EXULU_COMPANION_HOST` | Bare hostname (optionally `:port`) of the companion server. Used only for the status check. |
+
+Both must be set for the status endpoint to report anything. `COMPANION_S3_*`
+is unrelated (Uppy uploads) and not part of this feature.
+
+## The header
+
+`x-exulu-companion: <EXULU_COMPANION_KEY>`
+
+- No header: the request behaves exactly as before.
+- Header present and equal to the key: the request is a companion request.
+- Header empty, repeated, wrong, or no key configured: the request is refused
+  while the GraphQL context is created. This is a plain error ("Companion key
+  rejected."), not a `FORBIDDEN` GraphQL error, so the HTTP status and error
+  code differ from the refusals below.
+
+A valid key alone is not enough. Only external accounts (role `external`) are
+admitted, and super admins are refused even if their role is external ("This
+account cannot be used through the companion server.").
+
+## Allowed operations
+
+On context-item tables only (`<context>_items`), plus the root `__typename`:
+
+- `<context>_itemsPagination`
+- `<context>_itemsById`
+- `<context>_itemsUpdateOneById`
+
+Everything else is refused with GraphQL code `FORBIDDEN` and HTTP 403: create,
+upsert, remove, copy, every other table (users, agents, shared artifacts, ...),
+and introspection. Aliases and fragments do not get around this; the real root
+field names are checked.
+
+## Only explicit grants
+
+For a companion request, a row is readable or writable only through an `rbac`
+grant to the user, the user's role, or the user's team (`rights: "write"` for
+updates). These give nothing: `rights_mode: public`, `created_by`, `private`,
+a table without RBAC, a super admin flag. A table without RBAC returns no rows.
+
+An update that contains `rights_mode`, `RBAC` or `created_by` is refused with
+"Access rights of a row cannot be changed through the companion server." It is
+not silently stripped.
+
+## Shared artifacts
+
+A share has an `external_access` flag (default `false`).
+
+- It can be `true` only on a `regular` (login) share. Otherwise the API answers
+  400 "External release requires a login share."
+- The team named `external` cannot be granted on a released share.
+- A PATCH that moves a share away from `auth_mode: "regular"` must send
+  `external_access: false` in the same request, or it is refused. Frontend
+  builders: include it.
+
+`GET /shared-artifacts/:name/external` tells the companion whether a share is
+released. It needs a valid companion key and no user. It answers `204` for an
+unexpired, `regular`, released share and `404` for every other case, including
+a missing or wrong key.
+
+## Status endpoints
+
+Both require a super admin; neither returns the key.
+
+- `GET /companion/status` (add `?refresh=1` to skip the 30 s cache) returns one of
+  `{state: "not_configured"}`,
+  `{state: "unreachable", host, checkedAt}`,
+  `{state: "no_tunnel", host, version, checkedAt}`,
+  `{state: "connected", host, version, checkedAt}`.
+- `GET /companion/released` returns
+  `{items: [{name, teams: [{id, name, users}]}]}`: released shares, the teams
+  granted on them and how many external users each team has.
+
+### Health contract
+
+The backend calls `GET https://<EXULU_COMPANION_HOST>/_companion/health` with the
+companion header (5 s timeout, no redirects). The companion answers `200` with
+`{"version": string, "upstream": boolean}`. `upstream: true` means its tunnel to
+this backend is up. Anything else counts as `unreachable`.
+
+## Proving the boundary
+
+`scripts/check-companion-boundary.ts` sends real requests to a running backend
+and stops at the first deviation. It prints `OK`, `SKIPPED` or `FAIL` per check
+and never prints the key or a JWT.
+
+Set up first: an external user with a JWT, a context with RBAC, one row granted
+to that user (read and write), one row not granted, optionally one `public` row
+without a grant and a super admin JWT.
+
+```bash
+npx tsx scripts/check-companion-boundary.ts \
+  --backend http://localhost:9001 \
+  --jwt "$EXTERNAL_JWT" --admin-jwt "$ADMIN_JWT" --key "$EXULU_COMPANION_KEY" \
+  --context <context-id> --granted-id <uuid> --ungranted-id <uuid> \
+  --public-id <uuid> [--field name]
+```
+
+Check 2 writes the same value back, so the granted row is unchanged. Check 3
+sends a create; if the boundary were broken it would create a row.
+
+Status of this script: written and type-checked; **not yet run** against a
+backend. Paste its output into the PR once it has been.
+
+## Manual checks before release
+
+Not covered by any test that ran without a server:
+
+1. A PATCH of a share with `external_access: true` to `auth_mode: "public"`
+   returns 400 "External release requires a login share."
+2. On a database that already has `shared_artifacts`, a restart adds the
+   `external_access` column (`addMissingFields` in `src/postgres/init-exulu-db.ts`).
