@@ -48,6 +48,7 @@ import { cancelRoutineRunRow, casJobResultState, deleteRoutineRunRow, parseRunMe
 import { guardRoutineWorkStatusWrites } from "@SRC/exulu/routines/work-status-save.ts";
 import { defaultWorkStatusColumns, loadRoutineWorkStatusConfig, setRunWorkStatusManually } from "@SRC/exulu/routines/work-status-store.ts";
 import { applyRoutineRunFilters, mapRoutineRunRow } from "@SRC/exulu/routines/runs-query.ts";
+import { routineRunForSession } from "@SRC/exulu/routines/run-for-session.ts";
 import { workflowTemplatesSchema } from "@EE/schemas";
 import { checkLicense } from "@EE/entitlements.ts";
 import fs from "fs";
@@ -1115,6 +1116,7 @@ type PageInfo {
   typeDefs += `
     routineRuns(page: Int, limit: Int, workflow: ID, states: [String!], triggers: [String!], from: Date, to: Date, search: String, needsAttention: Boolean, workStatuses: [String!], workStatusOpen: Boolean): RoutineRunPage
     routineRunsNeedingAttentionCount: Float!
+    routineRunForSession(session: ID!): RoutineRunForSession
     `;
 
   typeDefs += `
@@ -1455,6 +1457,11 @@ type RoutineRun {
 type RoutineRunPage {
   items: [RoutineRun!]!
   total: Float!
+}
+
+type RoutineRunForSession {
+  run: RoutineRun!
+  work_statuses: JSON!
 }
 `;
 
@@ -2307,6 +2314,14 @@ type EmbeddingModelOption {
       items: rows.map((row: any) => mapRoutineRunRow(row, routineById)),
       total,
     };
+  };
+
+  // The run behind a chat session, for the work-status control in the chat
+  // view. Same visibility as the runs list: null for a run of a routine the
+  // caller may not read, and for a session that is not a routine run.
+  resolvers.Query["routineRunForSession"] = async (_, args, context) => {
+    const { db } = await postgresClient();
+    return routineRunForSession(db, args.session, await readableRoutines(db, context.user));
   };
 
   resolvers.Query["routineRunsNeedingAttentionCount"] = async (_, args, context) => {
