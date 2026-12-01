@@ -1,3 +1,4 @@
+import { admitCompanionUser, companionRequestState } from "./companion/request";
 import {
   type Express,
   type Request,
@@ -438,7 +439,10 @@ export const createExpressRoutes = async (
         return {
           req,
           db,
-          user: authenticationResult.user,
+          user: admitCompanionUser(
+            companionRequestState(req.headers),
+            authenticationResult.user,
+          ),
         };
       },
     }),
