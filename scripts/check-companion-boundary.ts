@@ -160,6 +160,17 @@ const run = async (args: Args) => {
   const ok = (n: number, text: string) => console.log(`OK   ${n}. ${text}`);
   const skipped = (n: number, text: string) => console.log(`SKIPPED ${n}. ${text}`);
 
+  // 0. The ungranted id must exist, or "absent" and "update fails" pass vacuously.
+  if (args.adminJwt) {
+    const exists = await byId(args.adminJwt, null, args.ungrantedId);
+    if (exists.errors.length || exists.data?.[`${table}ById`]?.id !== args.ungrantedId) {
+      fail(`0: --ungranted-id does not exist (read without the header as super admin found nothing)`);
+    }
+    ok(0, "ungranted row exists (read without the header as super admin)");
+  } else {
+    skipped(0, "ungranted row existence (no --admin-jwt); a mistyped id would pass checks 1 and 2 vacuously");
+  }
+
   // 1. Reads: granted row visible, ungranted row absent.
   const granted = await byId(args.jwt, args.key, args.grantedId);
   if (granted.errors.length || granted.data?.[`${table}ById`]?.id !== args.grantedId) {
@@ -183,8 +194,14 @@ const run = async (args: Args) => {
     fail(`2: update of granted row failed (${messageOf(same)})`);
   }
   const other = await update(args.jwt, args.key, args.ungrantedId, `{ ${args.field}: "boundary-check" }`);
-  if (!other.errors.length || other.data?.[`${table}UpdateOneById`]?.item) {
-    fail("2: update of the ungranted row did not fail");
+  if (
+    !other.errors.length ||
+    other.data?.[`${table}UpdateOneById`]?.item ||
+    !messageOf(other).includes("Insufficient permissions to edit this record")
+  ) {
+    fail(
+      `2: update of the ungranted row was not refused for lack of a write grant (${messageOf(other) || "no error"})`,
+    );
   }
   const rights = await update(args.jwt, args.key, args.grantedId, `{ rights_mode: "public" }`);
   if (

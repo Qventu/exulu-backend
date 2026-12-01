@@ -11,7 +11,10 @@ page describes what the code does today.
 | `EXULU_COMPANION_KEY` | Shared secret. The companion sends it in the header; the backend compares it in constant time. Never returned or logged. |
 | `EXULU_COMPANION_HOST` | Bare hostname (optionally `:port`) of the companion server. Used only for the status check. |
 
-Both must be set for the status endpoint to report anything. `COMPANION_S3_*`
+Both must be set for the status endpoint to report anything. A malformed
+`EXULU_COMPANION_HOST` (anything other than a bare hostname with an optional
+port, so no scheme, path or userinfo) is also reported as `not_configured`.
+`COMPANION_S3_*`
 is unrelated (Uppy uploads) and not part of this feature.
 
 ## The header
@@ -44,10 +47,21 @@ field names are checked.
 
 ## Only explicit grants
 
-For a companion request, a row is readable or writable only through an `rbac`
-grant to the user, the user's role, or the user's team (`rights: "write"` for
-updates). These give nothing: `rights_mode: public`, `created_by`, `private`,
-a table without RBAC, a super admin flag. A table without RBAC returns no rows.
+For a companion request, `rights_mode: public`, `created_by`, `private`, a super
+admin flag and "table has no RBAC" give nothing. A table without RBAC returns
+no rows. What counts:
+
+- **Reading** needs both an `rbac` row for the user, the user's role or the
+  user's team, and the row's `rights_mode` set to the matching mode (`users`,
+  `roles` or `teams`). The read filter does not look at the `rights` column of
+  the grant.
+- **Updating** needs an `rbac` row with `rights: "write"` for the user, role or
+  team on that row (`hasCompanionWriteGrant` in `src/exulu/companion/write-grant.ts`).
+  The write check does not look at `rights_mode`. Without a grant it fails with
+  "Insufficient permissions to edit this record".
+
+So a row the companion may read and edit needs `rights_mode` set to the matching
+mode and a grant with `rights: "write"`.
 
 An update that contains `rights_mode`, `RBAC` or `created_by` is refused with
 "Access rights of a row cannot be changed through the companion server." It is
@@ -96,7 +110,7 @@ and stops at the first deviation. It prints `OK`, `SKIPPED` or `FAIL` per check
 and never prints the key or a JWT.
 
 Set up first: an external user with a JWT, a context with RBAC, one row granted
-to that user (read and write), one row not granted, optionally one `public` row
+to that user (`rights_mode` set to the matching mode, grant with `rights: "write"`), one row not granted, optionally one `public` row
 without a grant and a super admin JWT.
 
 ```bash
