@@ -3,7 +3,8 @@
  * Sends real GraphQL requests with the x-exulu-companion header and stops at
  * the first deviation (exit 1). Never prints the key or a JWT.
  *
- * Needs: an external user's JWT, the backend's EXULU_COMPANION_KEY, a context
+ * Needs (secrets in environment variables, see --help): an external user's
+ * JWT, the backend's EXULU_COMPANION_KEY, a context
  * with RBAC, one row the external user is granted (read + write) and one row
  * it is not. See docs/companion-server.md.
  *
@@ -18,18 +19,22 @@ const USAGE = `Usage: npx tsx scripts/check-companion-boundary.ts [flags]
 
 Required:
   --backend <url>        Backend base URL, e.g. http://localhost:9001
-  --jwt <token>          JWT of an external (non-super-admin) account
-  --key <secret>         The backend's EXULU_COMPANION_KEY
   --context <id>         Context id (table <id>_items; RBAC must be on)
   --granted-id <uuid>    A row of that context the external user may read AND write
   --ungranted-id <uuid>  A row it has no rbac grant on
 
 Optional:
-  --admin-jwt <token>    JWT of a super admin (check 4; SKIPPED without it)
   --public-id <uuid>     A row with rights_mode "public" and no grant (check 5;
                          SKIPPED without it)
   --field <name>         Harmless field read and written back in check 2 (default: name)
   --help                 This text
+
+Secrets come from the environment, never from flags (flags end up in shell
+history and process listings):
+  COMPANION_CHECK_KEY        Required. The backend's EXULU_COMPANION_KEY
+  COMPANION_CHECK_JWT        Required. JWT of an external (non-super-admin) account
+  COMPANION_CHECK_ADMIN_JWT  Optional. JWT of a super admin (checks 0 and 4;
+                             SKIPPED without it)
 
 Check 2 writes the SAME value back, so the granted row is unchanged. Check 3
 sends a CreateOne; if the boundary were broken that would create a row.
@@ -51,9 +56,6 @@ const parseCli = (): Args | null => {
   const { values } = parseArgs({
     options: {
       backend: { type: "string" },
-      jwt: { type: "string" },
-      "admin-jwt": { type: "string" },
-      key: { type: "string" },
       context: { type: "string" },
       "granted-id": { type: "string" },
       "ungranted-id": { type: "string" },
@@ -63,22 +65,26 @@ const parseCli = (): Args | null => {
     },
     strict: true,
   });
-  const required = ["backend", "jwt", "key", "context", "granted-id", "ungranted-id"] as const;
-  const missing = required.filter((name) => !values[name]);
+  const required = ["backend", "context", "granted-id", "ungranted-id"] as const;
+  const requiredEnv = ["COMPANION_CHECK_KEY", "COMPANION_CHECK_JWT"] as const;
+  const missing = [
+    ...required.filter((name) => !values[name]).map((name) => `--${name}`),
+    ...requiredEnv.filter((name) => !process.env[name]),
+  ];
   if (values.help || missing.length) {
-    if (!values.help) console.error(`Missing: ${missing.map((m) => `--${m}`).join(", ")}\n`);
+    if (!values.help) console.error(`Missing: ${missing.join(", ")}\n`);
     console.log(USAGE);
     process.exitCode = values.help ? 0 : 2;
     return null;
   }
   return {
     backend: String(values.backend).replace(/\/+$/, ""),
-    jwt: values.jwt as string,
-    key: values.key as string,
+    jwt: process.env.COMPANION_CHECK_JWT as string,
+    key: process.env.COMPANION_CHECK_KEY as string,
     context: values.context as string,
     grantedId: values["granted-id"] as string,
     ungrantedId: values["ungranted-id"] as string,
-    adminJwt: values["admin-jwt"],
+    adminJwt: process.env.COMPANION_CHECK_ADMIN_JWT || undefined,
     publicId: values["public-id"],
     field: values.field ?? "name",
   };
@@ -168,7 +174,7 @@ const run = async (args: Args) => {
     }
     ok(0, "ungranted row exists (read without the header as super admin)");
   } else {
-    skipped(0, "ungranted row existence (no --admin-jwt); a mistyped id would pass checks 1 and 2 vacuously");
+    skipped(0, "ungranted row existence (no COMPANION_CHECK_ADMIN_JWT); a mistyped id would pass checks 1 and 2 vacuously");
   }
 
   // 1. Reads: granted row visible, ungranted row absent.
@@ -230,22 +236,23 @@ const run = async (args: Args) => {
   }
   ok(3, "CreateOne (+upsert), RemoveOneById, users/agents/shared_artifacts pagination, introspection: FORBIDDEN");
 
-  // 4. Key and account are checked before any operation runs.
+  // 4. Key and account are checked before any operation runs: HTTP 403 with
+  // the refusal message.
   const refused = (r: GqlResult, phrase: string) =>
-    !r.data && (r.status >= 400 || r.errors.length > 0) && r.errors.some((e) => String(e.message).includes(phrase));
+    !r.data && r.status === 403 && r.errors.some((e) => String(e.message).includes(phrase));
   const wrong = await byId(args.jwt, `${args.key}x`, args.grantedId);
   if (!refused(wrong, "Companion key rejected")) {
     fail(`4: wrong key was not refused (HTTP ${wrong.status}, ${messageOf(wrong) || "no error"})`);
   }
-  ok(4, "wrong key refused");
+  ok(4, "wrong key refused with HTTP 403");
   if (args.adminJwt) {
     const admin = await byId(args.adminJwt, args.key, args.grantedId);
     if (!refused(admin, "cannot be used through the companion server")) {
       fail(`4: super admin with the right key was not refused (HTTP ${admin.status}, ${messageOf(admin) || "no error"})`);
     }
-    ok(4, "super admin with the right key refused");
+    ok(4, "super admin with the right key refused with HTTP 403");
   } else {
-    skipped(4, "super admin case (no --admin-jwt)");
+    skipped(4, "super admin case (no COMPANION_CHECK_ADMIN_JWT)");
   }
 
   // 5. Without the header nothing changes: a public row is still readable.

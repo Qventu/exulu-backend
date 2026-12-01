@@ -1,3 +1,4 @@
+import { GraphQLError } from "graphql";
 import { admitCompanionUser, companionRequestState } from "./request";
 
 const env = { EXULU_COMPANION_KEY: "k".repeat(32) } as NodeJS.ProcessEnv;
@@ -35,6 +36,18 @@ describe("admitCompanionUser", () => {
     expect(() => admitCompanionUser("valid", { ...ext, super_admin: true })).toThrow(
       "This account cannot be used through the companion server.",
     ));
+  test("refusals are GraphQLErrors with FORBIDDEN and HTTP 403", () => {
+    for (const [state, user] of [["invalid", ext], ["valid", staff]] as const) {
+      let thrown: any;
+      try {
+        admitCompanionUser(state, user);
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown).toBeInstanceOf(GraphQLError);
+      expect(thrown.extensions).toEqual({ code: "FORBIDDEN", http: { status: 403 } });
+    }
+  });
   test("valid marks an external user", () =>
     expect(admitCompanionUser("valid", ext)).toEqual({ ...ext, via_companion: true }));
 });

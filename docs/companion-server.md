@@ -24,13 +24,15 @@ is unrelated (Uppy uploads) and not part of this feature.
 - No header: the request behaves exactly as before.
 - Header present and equal to the key: the request is a companion request.
 - Header empty, repeated, wrong, or no key configured: the request is refused
-  while the GraphQL context is created. This is a plain error ("Companion key
-  rejected."), not a `FORBIDDEN` GraphQL error, so the HTTP status and error
-  code differ from the refusals below.
+  while the GraphQL context is created, with "Companion key rejected.", GraphQL
+  code `FORBIDDEN` and HTTP 403.
 
 A valid key alone is not enough. Only external accounts (role `external`) are
 admitted, and super admins are refused even if their role is external ("This
-account cannot be used through the companion server.").
+account cannot be used through the companion server.", also `FORBIDDEN` /
+HTTP 403). Both refusals are `GraphQLError`s thrown from the context function;
+Apollo passes those through unchanged and takes the status from
+`extensions.http`.
 
 ## Allowed operations
 
@@ -144,13 +146,21 @@ Set up first: an external user with a JWT, a context with RBAC, one row granted
 to that user (`rights_mode` set to the matching mode, grant with `rights: "write"`), one row not granted, optionally one `public` row
 without a grant and a super admin JWT.
 
+The key and the JWTs are read from environment variables, not flags, so they
+do not end up in shell history or process listings:
+
 ```bash
+COMPANION_CHECK_KEY="$EXULU_COMPANION_KEY" \
+COMPANION_CHECK_JWT="$EXTERNAL_JWT" \
+COMPANION_CHECK_ADMIN_JWT="$ADMIN_JWT" \
 npx tsx scripts/check-companion-boundary.ts \
   --backend http://localhost:9001 \
-  --jwt "$EXTERNAL_JWT" --admin-jwt "$ADMIN_JWT" --key "$EXULU_COMPANION_KEY" \
   --context <context-id> --granted-id <uuid> --ungranted-id <uuid> \
   --public-id <uuid> [--field name]
 ```
+
+`COMPANION_CHECK_ADMIN_JWT` is optional (checks 0 and 4 are SKIPPED without
+it). Check 4 requires HTTP 403 and the refusal message.
 
 Check 2 writes the same value back, so the granted row is unchanged. Check 3
 sends a create; if the boundary were broken it would create a row.
