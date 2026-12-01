@@ -200,6 +200,7 @@ describe("publicMetaFor", () => {
       filename: "app.html",
       content_type: null,
       is_html: true,
+      kind: null,
     });
   });
 
@@ -223,6 +224,7 @@ describe("publicMetaFor", () => {
 
   test("marks a non-html key as not html", () => {
     expect(publicMetaFor({ ...row, s3key: "a/b.pdf" }).is_html).toBe(false);
+    expect(publicMetaFor({ ...row, kind: "template" } as any).kind).toBe("template");
   });
 });
 
@@ -556,3 +558,68 @@ describe("GET /shared-artifacts/:name/panel (route wiring)", () => {
     expect(authModeCheck).toBeGreaterThan(expiryCheck);
   });
 });
+
+/**
+ * The artifact library's additions to handlers that live directly in
+ * routes.ts (PATCH, /settings, /content) — source-text invariants, for the
+ * reason given above: that factory cannot be mounted without Postgres. The
+ * rules themselves are tested in artifact-library.test.ts.
+ */
+describe("artifact library wiring in routes.ts", () => {
+  const { readFileSync } = require("node:fs") as typeof import("node:fs");
+  const { join } = require("node:path") as typeof import("node:path");
+  const source = readFileSync(join(__dirname, "routes.ts"), "utf8");
+  const handler = (signature: string) => {
+    const start = source.indexOf(signature);
+    expect(start).toBeGreaterThan(-1);
+    const end = source.indexOf("\n  app.", start + 1);
+    return source.slice(start, end === -1 ? undefined : end);
+  };
+
+  test("PATCH validates the library fields before it writes", () => {
+    const patch = handler('app.patch("/shared-artifacts/:name"');
+    const plan = patch.indexOf("planDetails(input, now)");
+    expect(plan).toBeGreaterThan(-1);
+    expect(plan).toBeLessThan(patch.indexOf(".update(patch)"));
+  });
+
+  test("PATCH keeps the replaced file as a version and stringifies both json columns", () => {
+    const patch = handler('app.patch("/shared-artifacts/:name"');
+    const update = patch.indexOf(".update(patch)");
+    for (const needle of [
+      "versionsAfterReplace(row, patch.s3key",
+      "patch.versions = JSON.stringify(versions)",
+      "patch.tags = JSON.stringify(patch.tags)",
+      "patch.updated_by = userIdOf(auth.user.id)",
+    ]) {
+      const at = patch.indexOf(needle);
+      expect(at).toBeGreaterThan(-1);
+      expect(at).toBeLessThan(update);
+    }
+  });
+
+  test("the ownership check on a new key still runs before the version is planned", () => {
+    const patch = handler('app.patch("/shared-artifacts/:name"');
+    expect(patch.indexOf("ownsObjectKey(input.s3key")).toBeLessThan(patch.indexOf("versionsAfterReplace("));
+  });
+
+  test("/settings serves the versions only behind canManageShare", () => {
+    const settings = handler('app.get("/shared-artifacts/:name/settings"');
+    expect(settings.indexOf("canManageShare(row, auth.user)")).toBeLessThan(settings.indexOf("readVersions(row.versions)"));
+  });
+
+  test("/content counts an open only after every gate and the read, and never for a preview", () => {
+    const content = handler('app.get("/shared-artifacts/:name/content"');
+    const count = content.indexOf("opensAfterOpen(row.opens");
+    expect(count).toBeGreaterThan(content.indexOf("verifySharePassword("));
+    expect(count).toBeGreaterThan(content.indexOf("checkRecordAccess("));
+    expect(count).toBeGreaterThan(content.indexOf("getS3ObjectBytes(row.s3key"));
+    expect(content.indexOf("!isPreviewRequest(req.query")).toBeLessThan(count);
+    expect(count).toBeLessThan(content.indexOf("res.send(bytes)"));
+  });
+
+  test("the overview uses the same visibility rule as the generated list", () => {
+    expect(source).toContain("visibleTo: (query, user) => applyAccessControl(sharedArtifactsSchema(), query, user)");
+  });
+});
+

@@ -75,3 +75,51 @@ describe("POST /shared-artifacts — ownership of the shared object", () => {
     expect((await request(app).post("/shared-artifacts").set("x-user", "7").send({ name: "x" })).status).toBe(400);
   });
 });
+
+describe("POST /shared-artifacts — library fields", () => {
+  const own = "bkt/imp/user_7/abc-_EXULU_vorlage.xlsx";
+
+  it("stores title, description, tags, collection and kind, and who created it", async () => {
+    const { app, inserts } = buildApp();
+    const res = await request(app).post("/shared-artifacts").set("x-user", "7").send({
+      ...body(own),
+      title: " Excel-Vorlage ",
+      description: "Die Mappe, die der Export füllt.",
+      tags: ["Pitch", "pitch", "Vorlage"],
+      collection: "Pitch Matrix",
+      kind: "template",
+    });
+    expect(res.status).toBe(201);
+    expect(inserts[0]).toMatchObject({
+      title: "Excel-Vorlage",
+      description: "Die Mappe, die der Export füllt.",
+      collection: "Pitch Matrix",
+      kind: "template",
+      updated_by: 7,
+    });
+    // jsonb is written as a string: a raw array would reach Postgres as an array literal.
+    expect(inserts[0]!.tags).toBe(JSON.stringify(["pitch", "vorlage"]));
+  });
+
+  it("writes none of the fields when none is given", async () => {
+    const { app, inserts } = buildApp();
+    await request(app).post("/shared-artifacts").set("x-user", "7").send(body(own));
+    for (const field of ["title", "description", "tags", "collection", "kind", "archived_at"]) {
+      expect(inserts[0]).not.toHaveProperty(field);
+    }
+  });
+
+  it("answers 400 on an invalid field and writes nothing", async () => {
+    const { app, inserts } = buildApp();
+    const res = await request(app).post("/shared-artifacts").set("x-user", "7").send({ ...body(own), kind: "app" });
+    expect(res.status).toBe(400);
+    expect(inserts).toEqual([]);
+  });
+
+  it("never creates a share archived", async () => {
+    const { app, inserts } = buildApp();
+    await request(app).post("/shared-artifacts").set("x-user", "7").send({ ...body(own), archived: true });
+    expect(inserts[0]).not.toHaveProperty("archived_at");
+  });
+});
+

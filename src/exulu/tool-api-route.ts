@@ -58,6 +58,8 @@ export type ToolApiRouteDeps = {
   config?: ExuluConfig;
   /** The `upload` helper a tool gets in a chat (templates/tools/tool-upload.ts). */
   buildUpload?: (config: ExuluConfig | undefined, user: User) => unknown;
+  /** The `artifacts` helper a tool gets in a chat (templates/tools/tool-artifacts.ts). */
+  buildArtifacts?: (user: User, tool: { id: string; name: string }) => unknown;
   /** Statistics and audit. Awaited; a throw here fails the request (audit may be fail-closed). */
   onCall?: (record: ToolApiCallRecord) => Promise<void>;
 };
@@ -129,6 +131,7 @@ export function registerToolApiRoutes(app: Express, deps: ToolApiRouteDeps): voi
           contexts: Object.fromEntries((deps.contexts ?? []).map((c) => [c.id, c])),
           exuluConfig: deps.config,
           upload: deps.buildUpload?.(deps.config, user),
+          artifacts: deps.buildArtifacts?.(user, { id: tool.id, name: tool.name }),
           toolVariablesConfig: toolConfigDefaults(tool),
           allExuluTools: deps.tools,
           currentTools: [tool],

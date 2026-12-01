@@ -22,6 +22,9 @@ export { recallMemories } from "./exulu/memory/recall";
 export { checkMemoryBase } from "./exulu/memory/memory-base";
 export type { VectorSearchChunkResult } from "./graphql/resolvers/vector-search.ts";
 export { ExuluTool } from "./exulu/tool"
+// What a tool's `artifacts.read(name)` returns and throws (exulu/artifact-reader.ts).
+export { ArtifactReadError } from "./exulu/artifact-reader"
+export type { ArtifactReadResult, ToolArtifacts } from "./exulu/artifact-reader"
 export type {
   ExuluAuthConfig,
   ExuluOauthConfig,

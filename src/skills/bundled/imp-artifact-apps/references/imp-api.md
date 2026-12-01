@@ -117,7 +117,13 @@ query ($session: String!) {
 - Shares: `GET /shared-artifacts/<name>/meta` (public metadata),
   `POST /shared-artifacts` (create), `GET /shared-artifacts/<name>/settings`
   and `PATCH /shared-artifacts/<name>` (creator or admin: name, auth_mode,
-  password, expires_at, rights_mode, rbac, s3key), `DELETE /shared-artifacts/<name>`.
+  password, expires_at, rights_mode, rbac, s3key; also title, description,
+  tags, collection, kind `"template"` or null, archived), `DELETE /shared-artifacts/<name>`.
+  A PATCH with a new `s3key` keeps the replaced file as a version (five files
+  per share); `POST /shared-artifacts/<name>/versions/restore` with
+  `{ "s3key": ... }` brings one back. `GET /shared-artifacts/overview` is the
+  list the Artifacts page shows. Append `?preview=1` to a `/content` request
+  that only renders a thumbnail, so it is not counted as an open.
 
 ## The viewer's user
 

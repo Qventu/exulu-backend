@@ -165,6 +165,23 @@ describe("POST /tools/:id", () => {
     expect(toolConfigDefaults(tool)).toEqual({ limit: 5 });
   });
 
+  it("hands the tool an artifacts helper built for THIS caller and THIS tool", async () => {
+    let seen: any;
+    const artifacts = { read: async () => ({}) };
+    const buildArtifacts = jest.fn(() => artifacts);
+    const tool = makeTool({
+      execute: async (inputs: any) => {
+        seen = inputs;
+        return { result: "ok" };
+      },
+    });
+    await request(app([tool], { buildArtifacts })).post("/tools/echo_tool").send({ text: "hi" });
+    expect(seen.artifacts).toBe(artifacts);
+    // The read is checked against the caller and recorded under the tool: both
+    // must be the real ones, not something a request body could name.
+    expect(buildArtifacts).toHaveBeenCalledWith(USER, { id: tool.id, name: tool.name });
+  });
+
   it("returns the last real value of a generator tool, not interim progress", async () => {
     const tool = makeTool({
       execute: async function* () {
