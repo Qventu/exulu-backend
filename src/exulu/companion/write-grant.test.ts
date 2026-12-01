@@ -31,14 +31,51 @@ function fakeDb(grants: Grant[]) {
 }
 
 const user = { id: 5, team: { id: "t1" }, role: { id: "r1" } } as any;
-const check = (grants: Grant[], u: any = user, entity = "e_items", id = "row1") =>
-  hasCompanionWriteGrant(fakeDb(grants).db, entity, id, u);
+const modeOf: Record<string, string> = { User: "users", Role: "roles", Team: "teams" };
+// Default rights_mode: the one matching the (first) grant's kind.
+const check = (
+  grants: Grant[],
+  u: any = user,
+  entity = "e_items",
+  id = "row1",
+  mode: string = modeOf[grants[0]?.access_type] ?? "teams",
+) => hasCompanionWriteGrant(fakeDb(grants).db, entity, id, u, mode);
 
 describe("hasCompanionWriteGrant", () => {
   it("reads the rbac table", async () => {
     const { db, tables } = fakeDb([]);
-    await hasCompanionWriteGrant(db, "e_items", "row1", user);
+    await hasCompanionWriteGrant(db, "e_items", "row1", user, "teams");
     expect(tables).toEqual(["rbac"]);
+  });
+
+  describe("the grant must match the row's rights_mode (as the read filter)", () => {
+    const team = { access_type: "Team", team_id: "t1" };
+    it("refuses a stale team write grant on a private row", async () => {
+      expect(await check([team], user, "e_items", "row1", "private")).toBe(false);
+    });
+    it("refuses a stale team write grant on a public row", async () => {
+      expect(await check([team], user, "e_items", "row1", "public")).toBe(false);
+    });
+    it("refuses a user write grant on a teams row", async () => {
+      expect(await check([{ access_type: "User", user_id: 5 }], user, "e_items", "row1", "teams")).toBe(false);
+    });
+    it("refuses a role write grant on a users row", async () => {
+      expect(await check([{ access_type: "Role", role_id: "r1" }], user, "e_items", "row1", "users")).toBe(false);
+    });
+    it("refuses a matching mode with a read grant", async () => {
+      expect(await check([{ ...team, rights: "read" }], user, "e_items", "row1", "teams")).toBe(false);
+    });
+    it("refuses an unknown or missing rights_mode", async () => {
+      expect(await check([team], user, "e_items", "row1", null as any)).toBe(false);
+      expect(await check([team], user, "e_items", "row1", "something")).toBe(false);
+    });
+    it.each([
+      ["users", { access_type: "User", user_id: 5 }],
+      ["roles", { access_type: "Role", role_id: "r1" }],
+      ["teams", { access_type: "Team", team_id: "t1" }],
+    ])("accepts the matching mode %s with a write grant", async (mode, g) => {
+      expect(await check([g], user, "e_items", "row1", mode)).toBe(true);
+    });
   });
 
   it.each([

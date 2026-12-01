@@ -146,15 +146,28 @@ describe("UpdateOneById via companion", () => {
     await expect(run(db, { subject: "x" })).rejects.toThrow("Insufficient permissions");
   });
 
-  it("accepts a user grant and a role grant", async () => {
-    for (const g of [
-      { access_type: "User", user_id: 5, rights: "write" },
-      { access_type: "Role", role_id: "r1", rights: "write" },
-    ]) {
-      const { db, updates } = makeDb({ rights_mode: "users" }, [g]);
+  it("accepts a user grant on a users row and a role grant on a roles row", async () => {
+    for (const [mode, g] of [
+      ["users", { access_type: "User", user_id: 5, rights: "write" }],
+      ["roles", { access_type: "Role", role_id: "r1", rights: "write" }],
+    ] as const) {
+      const { db, updates } = makeDb({ rights_mode: mode }, [g]);
       await run(db, { subject: "x" });
       expect(updates).toHaveLength(1);
     }
+  });
+
+  // rbac rows survive a change of rights_mode: a grant whose kind the row's
+  // rights_mode does not name is stale and gives nothing (as for reads).
+  it.each([
+    ["a stale team grant on a private row", "private", teamWrite],
+    ["a stale team grant on a public row", "public", teamWrite],
+    ["a user grant on a teams row", "teams", { access_type: "User", user_id: 5, rights: "write" }],
+    ["a role grant on a teams row", "teams", { access_type: "Role", role_id: "r1", rights: "write" }],
+  ])("refuses %s", async (_n, mode, g) => {
+    const { db, updates } = makeDb({ rights_mode: mode }, [g]);
+    await expect(run(db, { subject: "x" })).rejects.toThrow("Insufficient permissions");
+    expect(updates).toHaveLength(0);
   });
 
   it("gives a user without team and without role nothing from team/role grants", async () => {

@@ -334,12 +334,17 @@ export function createMutations(
     try {
       const { db, user } = context;
       // A request forwarded by the public companion server writes only through
-      // an explicit rbac "write" grant (user, role or team): no public/private/
-      // creator shortcut, no super admin bypass, no "table has no RBAC".
+      // an explicit rbac "write" grant of the kind the row's rights_mode names
+      // (user, role or team): no public/private/creator shortcut, no super
+      // admin bypass, no "table has no RBAC".
       if (user.via_companion === true) {
+        const row =
+          table.RBAC === true
+            ? await db.from(tableNamePlural).select(["rights_mode"]).where({ id }).first()
+            : undefined;
         const grant =
-          table.RBAC === true &&
-          (await hasCompanionWriteGrant(db, table.name.singular, id, user));
+          !!row &&
+          (await hasCompanionWriteGrant(db, table.name.singular, id, user, row.rights_mode));
         if (grant) return true;
         throw new Error("Insufficient permissions to edit this record");
       }

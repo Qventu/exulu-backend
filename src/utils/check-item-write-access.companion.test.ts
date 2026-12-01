@@ -78,15 +78,24 @@ describe("checkItemWriteAccess via companion", () => {
     fakeDb([{ ...teamWrite, team_id: "t2" }]);
     expect(await checkItemWriteAccess(context, records.teams, companion)).toBe(false);
   });
-  it("allows a user grant and a role grant", async () => {
+  it("allows a user grant on a users row and a role grant on a roles row", async () => {
     fakeDb([{ access_type: "User", user_id: 5, rights: "write" }]);
-    expect(await checkItemWriteAccess(context, records.teams, companion)).toBe(true);
+    expect(await checkItemWriteAccess(context, { id: "i1", rights_mode: "users" }, companion)).toBe(true);
     fakeDb([{ access_type: "Role", role_id: "r1", rights: "write" }]);
-    expect(await checkItemWriteAccess(context, records.teams, companion)).toBe(true);
+    expect(await checkItemWriteAccess(context, { id: "i1", rights_mode: "roles" }, companion)).toBe(true);
   });
-  it("honours a grant regardless of rights_mode of the row", async () => {
+  // rbac rows survive a change of rights_mode: a grant whose kind the row's
+  // rights_mode does not name is stale and gives nothing (as for reads).
+  it("refuses a stale team write grant on a private or public row", async () => {
     fakeDb([teamWrite]);
-    expect(await checkItemWriteAccess(context, records.public, companion)).toBe(true);
+    expect(await checkItemWriteAccess(context, records.public, companion)).toBe(false);
+    expect(await checkItemWriteAccess(context, records.privateOther, companion)).toBe(false);
+  });
+  it("refuses a user or role write grant on a teams row", async () => {
+    fakeDb([{ access_type: "User", user_id: 5, rights: "write" }]);
+    expect(await checkItemWriteAccess(context, records.teams, companion)).toBe(false);
+    fakeDb([{ access_type: "Role", role_id: "r1", rights: "write" }]);
+    expect(await checkItemWriteAccess(context, records.teams, companion)).toBe(false);
   });
   it("does not let super_admin or an admin api key bypass", async () => {
     fakeDb([]);

@@ -10,27 +10,39 @@ const idOf = (v: unknown): string | number | undefined => {
 
 /**
  * Whether a request forwarded by the companion server may write a row: only an
- * explicit rbac "write" grant counts, given to the user, to the user's role or
- * to the user's team, on `entity` + the row id. Used by both write gates
- * (GraphQL validateWriteAccess and checkItemWriteAccess) so they cannot drift.
- * Role and team may be an object ({ id }) or a bare id.
+ * explicit rbac "write" grant counts, and only the kind the row's `rights_mode`
+ * names — a User grant for "users", a Role grant for "roles", a Team grant for
+ * "teams" — exactly as the read filter (applyAccessControl) does. rbac rows
+ * survive a change of `rights_mode`, so a grant of another kind is stale and
+ * gives nothing; `public`, `private` and any other mode give nothing at all.
+ * Used by both write gates (GraphQL validateWriteAccess and
+ * checkItemWriteAccess) so they cannot drift. Role and team may be an object
+ * ({ id }) or a bare id.
  */
 export const hasCompanionWriteGrant = async (
   db: Knex,
   entity: string,
   id: string,
   user: User,
+  rightsMode: string | null | undefined,
 ): Promise<boolean> => {
-  const roleId = idOf(user.role);
-  const teamId = idOf(user.team);
+  let grantee: Record<string, unknown>;
+  if (rightsMode === "users") {
+    grantee = { access_type: "User", user_id: user.id };
+  } else if (rightsMode === "roles") {
+    const roleId = idOf(user.role);
+    if (roleId === undefined) return false;
+    grantee = { access_type: "Role", role_id: roleId };
+  } else if (rightsMode === "teams") {
+    const teamId = idOf(user.team);
+    if (teamId === undefined) return false;
+    grantee = { access_type: "Team", team_id: teamId };
+  } else {
+    return false;
+  }
   const grant = await db
     .from("rbac")
-    .where({ entity, target_resource_id: id, rights: "write" })
-    .andWhere(function (this: Knex.QueryBuilder) {
-      this.where({ access_type: "User", user_id: user.id });
-      if (roleId !== undefined) this.orWhere({ access_type: "Role", role_id: roleId });
-      if (teamId !== undefined) this.orWhere({ access_type: "Team", team_id: teamId });
-    })
+    .where({ entity, target_resource_id: id, rights: "write", ...grantee })
     .first();
   return !!grant;
 };

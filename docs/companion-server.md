@@ -55,13 +55,20 @@ no rows. What counts:
   user's team, and the row's `rights_mode` set to the matching mode (`users`,
   `roles` or `teams`). The read filter does not look at the `rights` column of
   the grant.
-- **Updating** needs an `rbac` row with `rights: "write"` for the user, role or
-  team on that row (`hasCompanionWriteGrant` in `src/exulu/companion/write-grant.ts`).
-  The write check does not look at `rights_mode`. Without a grant it fails with
+- **Updating** follows the same rule plus `rights: "write"`: the row's
+  `rights_mode` must name the kind of the grant (a User grant counts only for
+  `users`, a Role grant only for `roles`, a Team grant only for `teams`), and
+  that grant must have `rights: "write"` (`hasCompanionWriteGrant` in
+  `src/exulu/companion/write-grant.ts`). Without one it fails with
   "Insufficient permissions to edit this record".
 
+`rbac` rows survive a change of `rights_mode` (they are replaced only when an
+update carries `RBAC`). A grant whose kind the current `rights_mode` does not
+name is stale: a row switched to `private` or `public` is neither readable nor
+writable through the companion, whatever grants are still stored for it.
+
 So a row the companion may read and edit needs `rights_mode` set to the matching
-mode and a grant with `rights: "write"`.
+mode and a grant of that kind with `rights: "write"`.
 
 An update that contains `rights_mode`, `RBAC` or `created_by` is refused with
 "Access rights of a row cannot be changed through the companion server." It is
