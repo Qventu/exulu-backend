@@ -112,6 +112,14 @@ describe("buildSaveSessionFile", () => {
     expect(buildSaveSessionFile({ ...base, req: { headers: { "x-public-surface": "1" } } })).toBeUndefined();
   });
 
+  it("is available on the public surface for a signed-in guest of an agent that offers files", () => {
+    const req = { headers: { "x-public-surface": "1" } };
+    expect(buildSaveSessionFile({ ...base, req, guestFiles: true })).toBeDefined();
+    // Nobody signed in: the file would have no owner, whatever the agent offers.
+    expect(buildSaveSessionFile({ ...base, req, user: undefined, guestFiles: true })).toBeUndefined();
+    expect(buildSaveSessionFile({ ...base, req, guestFiles: false })).toBeUndefined();
+  });
+
   it("is undefined inside a routine run", () => {
     expect(buildSaveSessionFile({ ...base, inRoutineRun: true })).toBeUndefined();
   });
