@@ -113,6 +113,7 @@ import { hasProjectAccess } from "./project-access.ts";
 import { createPromoteS3, getOriginResolver } from "./project-files-s3.ts";
 import { registerViewerIdentityRoutes } from "./viewer-identity-routes.ts";
 import { registerExternalShareRoute } from "./companion/external-share-route.ts";
+import { registerCompanionStatusRoutes } from "./companion/status-routes.ts";
 import { registerToolApiRoutes } from "./tool-api-route.ts";
 import { getAuditLogger } from "./audit/logger.ts";
 import { emitToolCallAudit } from "./audit/emit-tool-call.ts";
@@ -5772,6 +5773,13 @@ export const createExpressRoutes = async (
   // GET /shared-artifacts/:name/external — companion-only release check; see
   // companion/external-share-route.ts.
   registerExternalShareRoute(app, {
+    getDb: async () => (await postgresClient()).db,
+  });
+
+  // GET /companion/status, /companion/released — super-admin view of the
+  // companion server; see companion/status-routes.ts.
+  registerCompanionStatusRoutes(app, {
+    authenticate: (req) => requestValidators.authenticate(req),
     getDb: async () => (await postgresClient()).db,
   });
 
