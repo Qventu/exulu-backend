@@ -10,8 +10,10 @@ import type { Knex } from "knex";
 import type { User } from "@EXULU_TYPES/models/user";
 
 import {
+  EXTERNAL_SUPER_ADMIN_ONLY,
   getSharedArtifactByName,
   hashSharePassword,
+  mayChangeExternalRelease,
   normalizeS3Key,
   ownsObjectKey,
   slugifyShareName,
@@ -51,6 +53,10 @@ export function registerCreateShareRoute(app: Express, deps: CreateShareRouteDep
       res.status(400).json({ detail: valid.message });
       return;
     }
+    if (!mayChangeExternalRelease(auth.user, req.body.external_access, false)) {
+      res.status(403).json({ detail: EXTERNAL_SUPER_ADMIN_ONLY });
+      return;
+    }
     if (req.body.external_access !== undefined) {
       const teamIds: unknown[] =
         req.body.external_access === true && Array.isArray(req.body.rbac?.teams)
@@ -59,6 +65,7 @@ export function registerCreateShareRoute(app: Express, deps: CreateShareRouteDep
       const externalError = validateExternalAccess({
         external_access: req.body.external_access,
         auth_mode: req.body.auth_mode,
+        rights_mode: req.body.rights_mode ?? "private",
         teams: await teamNamesByIds(db, teamIds),
       });
       if (externalError) {

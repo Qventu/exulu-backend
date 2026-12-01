@@ -225,6 +225,9 @@ import {
   readAgentSlots,
   ownsObjectKey,
   teamNamesByIds,
+  EXTERNAL_SUPER_ADMIN_ONLY,
+  externalAccessCheckApplies,
+  mayChangeExternalRelease,
   externalAccessNeedsTeams,
   validateExternalAccessUpdate,
 } from "./shared-artifacts.ts";
@@ -5602,7 +5605,11 @@ export const createExpressRoutes = async (
       res.status(400).json({ detail: valid.message });
       return;
     }
-    if (input.external_access !== undefined || externalAccessNeedsTeams(input, row)) {
+    if (!mayChangeExternalRelease(auth.user, input.external_access, row.external_access)) {
+      res.status(403).json({ detail: EXTERNAL_SUPER_ADMIN_ONLY });
+      return;
+    }
+    if (externalAccessCheckApplies(input, row)) {
       let teams: { name: string }[] = [];
       if (externalAccessNeedsTeams(input, row)) {
         // Teams granted after this PATCH: the body's rbac replaces the stored

@@ -70,6 +70,13 @@ writable through the companion, whatever grants are still stored for it.
 So a row the companion may read and edit needs `rights_mode` set to the matching
 mode and a grant of that kind with `rights: "write"`.
 
+**Role grants reach every external account.** Every account admitted through
+the companion has the role `external`, including self-registered guests. A row
+granted to the role `external` (`rights_mode: "roles"`) is therefore readable by
+every external account through the companion, and with `rights: "write"`
+writable by every one of them. For release to specific external people, grant
+a team (`rights_mode: "teams"`), as for shares.
+
 An update that contains `rights_mode`, `RBAC`, `created_by` or `id` is refused
 with "Access rights of a row cannot be changed through the companion server." It
 is not silently stripped. An update with `generateEmbeddings: true` is refused
@@ -84,12 +91,23 @@ row is shared with is not visible through the companion.
 
 A share has an `external_access` flag (default `false`).
 
-- It can be `true` only on a `regular` (login) share. Otherwise the API answers
-  400 "External release requires a login share."
-- The team named `external` cannot be granted on a released share.
-- A PATCH that moves a share away from `auth_mode: "regular"` must send
-  `external_access: false` in the same request, or it is refused. Frontend
-  builders: include it.
+- Only a super admin can turn it on (create with `true`, or a PATCH from
+  not-true to `true`). Anyone else gets 403 "Only a super admin can release an
+  artifact externally." Turning it off stays possible for whoever may manage
+  the share (its creator or a super admin).
+- Whenever the RESULTING state of a create or PATCH has `external_access: true`,
+  the share must be:
+  - a `regular` (login) share, otherwise 400 "External release requires a
+    login share.";
+  - `rights_mode: "teams"` with at least one team granted, otherwise 400
+    "External release requires the share to be granted to at least one team.";
+  - without the team named `external` (any case), otherwise 400 (that team
+    holds self-registered guests).
+- This is checked on every PATCH of a released share, also one that only
+  changes `rights_mode` or the rbac lists: a released share PATCHed to
+  `rights_mode: "public"` or to an empty team list is refused. A PATCH that
+  moves a share away from `auth_mode: "regular"` or from team scoping must send
+  `external_access: false` in the same request. Frontend builders: include it.
 
 `GET /shared-artifacts/:name/external` tells the companion whether a share is
 released. It needs a valid companion key and no user. It answers `204` for an
