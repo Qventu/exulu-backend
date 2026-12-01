@@ -112,6 +112,7 @@ import { listFilesWithOrigin, makeLoadAuthedProject } from "./project-file-handl
 import { hasProjectAccess } from "./project-access.ts";
 import { createPromoteS3, getOriginResolver } from "./project-files-s3.ts";
 import { registerViewerIdentityRoutes } from "./viewer-identity-routes.ts";
+import { registerExternalShareRoute } from "./companion/external-share-route.ts";
 import { registerToolApiRoutes } from "./tool-api-route.ts";
 import { getAuditLogger } from "./audit/logger.ts";
 import { emitToolCallAudit } from "./audit/emit-tool-call.ts";
@@ -222,6 +223,9 @@ import {
   planShareUpdate,
   readAgentSlots,
   ownsObjectKey,
+  teamNamesByIds,
+  externalAccessNeedsTeams,
+  validateExternalAccessUpdate,
 } from "./shared-artifacts.ts";
 import { sanitizeFilename } from "./session-files.ts";
 import { planAdoptKeys, planAdoptSizeCheck, MAX_ADOPT_UPLOAD_BYTES } from "./session-file-adopt.ts";
@@ -5562,6 +5566,7 @@ export const createExpressRoutes = async (
       // Coerced, not `?? []`: see readAgentSlots on why a stored non-array is
       // a real possibility and why a reader has to survive one.
       agent_slots: readAgentSlots(row.agent_slots),
+      external_access: row.external_access === true,
       rbac: {
         users: rbac.filter((r) => r.access_type === "User").map((r) => ({ id: r.user_id, rights: r.rights })),
         roles: rbac.filter((r) => r.access_type === "Role").map((r) => ({ id: r.role_id, rights: r.rights })),
@@ -5595,6 +5600,28 @@ export const createExpressRoutes = async (
     if (!valid.ok) {
       res.status(400).json({ detail: valid.message });
       return;
+    }
+    if (input.external_access !== undefined || externalAccessNeedsTeams(input, row)) {
+      let teams: { name: string }[] = [];
+      if (externalAccessNeedsTeams(input, row)) {
+        // Teams granted after this PATCH: the body's rbac replaces the stored
+        // grants (handleRBACUpdate), otherwise the stored ones stay.
+        let teamIds: unknown[];
+        if (input.rbac && typeof input.rbac === "object") {
+          teamIds = Array.isArray(input.rbac.teams) ? input.rbac.teams.map((t: any) => t?.id) : [];
+        } else {
+          const stored: any[] = await db("rbac")
+            .where({ entity: "shared_artifact", target_resource_id: row.id, access_type: "Team" })
+            .select("team_id");
+          teamIds = stored.map((r) => r.team_id);
+        }
+        teams = await teamNamesByIds(db, teamIds);
+      }
+      const externalError = validateExternalAccessUpdate(input, row, teams);
+      if (externalError) {
+        res.status(400).json({ detail: externalError });
+        return;
+      }
     }
     if (input.s3key !== undefined) {
       input.s3key = normalizeS3Key(String(input.s3key), config.fileUploads?.s3Bucket ?? "");
@@ -5643,6 +5670,7 @@ export const createExpressRoutes = async (
       expires_at: updated.expires_at ?? null,
       rights_mode: updated.rights_mode ?? null,
       agent_slots: readAgentSlots(updated.agent_slots),
+      external_access: updated.external_access === true,
     });
   });
 
@@ -5739,6 +5767,12 @@ export const createExpressRoutes = async (
     getDb: async () => (await postgresClient()).db,
     RBACResolver,
     checkRecordAccess,
+  });
+
+  // GET /shared-artifacts/:name/external — companion-only release check; see
+  // companion/external-share-route.ts.
+  registerExternalShareRoute(app, {
+    getDb: async () => (await postgresClient()).db,
   });
 
   // POST /tools/:id — direct calls to tools that set `api: { enabled: true }`.

@@ -1010,6 +1010,9 @@ const sharedArtifactsSchema: ExuluTableDefinition = {
     // to protect. /settings and /panel are unaffected: both read row.agent_slots
     // straight off the knex row, not through the generated GraphQL field.
     { name: "agent_slots", type: "json", hidden: true },
+    // Released for the public companion server. Only meaningful for
+    // auth_mode "regular" (validateExternalAccess). Not reported by /meta.
+    { name: "external_access", type: "boolean", default: false },
     // `grant_viewer_identity`, `identity_granted_by` and `identity_granted_at`
     // were here. The viewer-identity capability is no longer a per-row grant:
     // `auth_mode: "regular"` carries it, because such an artifact only renders

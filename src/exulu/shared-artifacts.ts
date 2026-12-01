@@ -10,6 +10,7 @@ export type CreateShareInput = {
   password?: string;
   expires_at?: string | null;
   content_type?: string | null;
+  external_access?: unknown;
 };
 
 /** Strip a leading bucket segment so we always store/serve the bare object key. */
@@ -80,6 +81,7 @@ export type UpdateShareInput = {
   rights_mode?: string;
   rbac?: unknown;
   agent_slots?: unknown;
+  external_access?: unknown;
 };
 
 /** One agent bound to a named slot on an artifact's panel. */
@@ -156,6 +158,65 @@ export const readAgentSlots = (value: unknown): AgentSlot[] => {
         })()
       : value;
   return Array.isArray(parsed) ? (parsed as AgentSlot[]) : [];
+};
+
+export const EXTERNAL_LOGIN_ONLY = "External release requires a login share.";
+export const EXTERNAL_TEAM_NAME = "external";
+
+/**
+ * Validates the `external_access` flag against the (resulting) auth mode and
+ * the teams granted on the share. Returns an error text or null. `false` and
+ * `undefined` are always valid. The team named `external` holds self-registered
+ * guests, so granting it on an externally released share would hand the share
+ * to anyone who signs up.
+ */
+export const validateExternalAccess = (input: {
+  external_access?: unknown;
+  auth_mode: string;
+  teams?: { name: string }[];
+}): string | null => {
+  const flag = input.external_access;
+  if (flag === undefined) return null;
+  if (typeof flag !== "boolean") return "external_access must be a boolean.";
+  if (!flag) return null;
+  if (input.auth_mode !== "regular") return EXTERNAL_LOGIN_ONLY;
+  if ((input.teams ?? []).some((t) => String(t.name).trim().toLowerCase() === EXTERNAL_TEAM_NAME)) {
+    return `The team "${EXTERNAL_TEAM_NAME}" holds self-registered guests and cannot be used for external release.`;
+  }
+  return null;
+};
+
+/** Names of the teams with the given ids (one small lookup by id). */
+export const teamNamesByIds = async (db: Knex, ids: unknown[]): Promise<{ name: string }[]> => {
+  const clean = ids.filter((id) => id !== undefined && id !== null);
+  if (!clean.length) return [];
+  const rows: { name: string }[] = await db("teams").whereIn("id", clean as any[]).select("name");
+  return rows;
+};
+
+/**
+ * PATCH helpers. The flag that results from body and row is checked against
+ * the resulting auth mode, so a flagged row moved off "regular" is refused
+ * unless the same body clears the flag. `externalAccessNeedsTeams` says
+ * whether the team-name check can matter, so the caller queries teams only then.
+ */
+export const externalAccessNeedsTeams = (
+  input: UpdateShareInput,
+  row: { auth_mode: string; external_access?: boolean | null },
+): boolean => {
+  const mode = input.auth_mode ?? row.auth_mode;
+  const effective = input.external_access !== undefined ? input.external_access : row.external_access === true;
+  return effective === true && mode === "regular";
+};
+
+export const validateExternalAccessUpdate = (
+  input: UpdateShareInput,
+  row: { auth_mode: string; external_access?: boolean | null },
+  teams: { name: string }[],
+): string | null => {
+  const mode = input.auth_mode ?? row.auth_mode;
+  const effective = input.external_access !== undefined ? input.external_access : row.external_access === true;
+  return validateExternalAccess({ external_access: effective, auth_mode: mode, teams });
 };
 
 export type ShareRowForUpdate = {
@@ -270,6 +331,8 @@ export const planShareUpdate = (
     const slotsResult = validateAgentSlots(input.agent_slots);
     if (slotsResult.ok) patch.agent_slots = slotsResult.slots;
   }
+  // Type and mode compatibility are checked by validateExternalAccessUpdate.
+  if (typeof input.external_access === "boolean") patch.external_access = input.external_access;
   return patch;
 };
 

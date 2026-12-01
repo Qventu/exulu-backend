@@ -15,7 +15,9 @@ import {
   normalizeS3Key,
   ownsObjectKey,
   slugifyShareName,
+  teamNamesByIds,
   validateCreateInput,
+  validateExternalAccess,
 } from "./shared-artifacts";
 
 export type CreateShareRouteDeps = {
@@ -48,6 +50,21 @@ export function registerCreateShareRoute(app: Express, deps: CreateShareRouteDep
     if (!valid.ok) {
       res.status(400).json({ detail: valid.message });
       return;
+    }
+    if (req.body.external_access !== undefined) {
+      const teamIds: unknown[] =
+        req.body.external_access === true && Array.isArray(req.body.rbac?.teams)
+          ? req.body.rbac.teams.map((t: any) => t?.id)
+          : [];
+      const externalError = validateExternalAccess({
+        external_access: req.body.external_access,
+        auth_mode: req.body.auth_mode,
+        teams: await teamNamesByIds(db, teamIds),
+      });
+      if (externalError) {
+        res.status(400).json({ detail: externalError });
+        return;
+      }
     }
     const s3key = normalizeS3Key(req.body.s3key, deps.bucket);
     // The content route serves whatever the row points at, so the share is the
@@ -85,6 +102,7 @@ export function registerCreateShareRoute(app: Express, deps: CreateShareRouteDep
         password_hash,
         expires_at: req.body.expires_at ?? null,
         content_type: req.body.content_type ?? null,
+        external_access: req.body.external_access === true,
         rights_mode,
         created_by: auth.user.id,
       })

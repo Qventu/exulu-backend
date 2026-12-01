@@ -17,6 +17,9 @@ import {
   publicMetaFor,
   getSharedArtifactByName,
   validateAgentSlots,
+  validateExternalAccess,
+  validateExternalAccessUpdate,
+  externalAccessNeedsTeams,
   readAgentSlots,
   type AgentSlot,
 } from "./shared-artifacts";
@@ -554,5 +557,53 @@ describe("GET /shared-artifacts/:name/panel (route wiring)", () => {
     expect(notFoundCheck).toBeGreaterThan(-1);
     expect(expiryCheck).toBeGreaterThan(notFoundCheck);
     expect(authModeCheck).toBeGreaterThan(expiryCheck);
+  });
+});
+
+describe("validateExternalAccess", () => {
+  test("null when absent, false, or a valid regular share", () => {
+    expect(validateExternalAccess({ auth_mode: "password" })).toBeNull();
+    expect(validateExternalAccess({ external_access: false, auth_mode: "public" })).toBeNull();
+    expect(validateExternalAccess({ external_access: true, auth_mode: "regular", teams: [{ name: "sales" }] })).toBeNull();
+  });
+  test("rejects a non-boolean", () => {
+    expect(validateExternalAccess({ external_access: "yes", auth_mode: "regular" })).toMatch(/boolean/);
+  });
+  test("rejects true on a non-login share", () => {
+    expect(validateExternalAccess({ external_access: true, auth_mode: "password" })).toBe("External release requires a login share.");
+    expect(validateExternalAccess({ external_access: true, auth_mode: "public" })).toBe("External release requires a login share.");
+  });
+  test("rejects the team named external", () => {
+    expect(validateExternalAccess({ external_access: true, auth_mode: "regular", teams: [{ name: "external" }] })).toBe(
+      'The team "external" holds self-registered guests and cannot be used for external release.',
+    );
+  });
+});
+
+describe("external_access on update", () => {
+  const row = { auth_mode: "regular", external_access: true };
+  test("moving a flagged share off regular is refused unless the body clears the flag", () => {
+    expect(validateExternalAccessUpdate({ auth_mode: "public" }, row, [])).toBe("External release requires a login share.");
+    expect(validateExternalAccessUpdate({ auth_mode: "public", external_access: false }, row, [])).toBeNull();
+  });
+  test("an unflagged non-regular row is unaffected", () => {
+    expect(validateExternalAccessUpdate({ auth_mode: "public" }, { auth_mode: "regular", external_access: false }, [])).toBeNull();
+  });
+  test("needsTeams only for a released regular result", () => {
+    expect(externalAccessNeedsTeams({}, row)).toBe(true);
+    expect(externalAccessNeedsTeams({ external_access: false }, row)).toBe(false);
+    expect(externalAccessNeedsTeams({}, { auth_mode: "regular", external_access: false })).toBe(false);
+  });
+  test("planShareUpdate writes the flag only when given", () => {
+    const r = { name: "a", auth_mode: "regular", password_hash: null, rights_mode: "private", created_by: 1 };
+    expect(planShareUpdate({ external_access: true }, r, null, new Date())).toMatchObject({ external_access: true });
+    expect(planShareUpdate({}, r, null, new Date())).not.toHaveProperty("external_access");
+  });
+});
+
+describe("publicMetaFor", () => {
+  test("never reports external_access", () => {
+    const meta = publicMetaFor({ auth_mode: "regular", s3key: "a/b.html", external_access: true } as any);
+    expect(meta).not.toHaveProperty("external_access");
   });
 });
