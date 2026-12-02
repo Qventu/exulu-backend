@@ -120,6 +120,19 @@ import { emitToolCallAudit } from "./audit/emit-tool-call.ts";
 import { extractClientInfo } from "./audit/client-info.ts";
 import { buildToolUpload } from "@SRC/templates/tools/tool-upload.ts";
 import { registerCreateShareRoute } from "./shared-artifact-create-route.ts";
+import { loadUserNames, registerArtifactLibraryRoutes } from "./artifact-library-routes.ts";
+import {
+  detailsOf,
+  isPreviewRequest,
+  opensAfterOpen,
+  personRef,
+  planDetails,
+  readVersions,
+  userIdOf,
+  versionFilename,
+  versionsAfterReplace,
+} from "./artifact-library.ts";
+import { buildToolArtifactsFor } from "@SRC/templates/tools/tool-artifacts.ts";
 import { registerClaimCheckRoutes } from "@EE/claim-check/routes";
 import { claimCheckRateLimiter } from "@EE/claim-check/rate-limit";
 import { runClaimCheck } from "@EE/claim-check/run";
@@ -234,6 +247,7 @@ import {
 import { sanitizeFilename } from "./session-files.ts";
 import { planAdoptKeys, planAdoptSizeCheck, MAX_ADOPT_UPLOAD_BYTES } from "./session-file-adopt.ts";
 import { publicAgentView, evaluateGuestChatAccess } from "./public-agents.ts";
+import { agentAllowsGuestFiles, guestFileTooLarge, guestUploadRefusal } from "./guest-session-files.ts";
 import {
   extractClientIp,
   guestMessageTooLong,
@@ -4860,6 +4874,23 @@ export const createExpressRoutes = async (
   ) => {
     const authed = await loadAuthedSession(req, res, sessionId, rights);
     if (!authed) return null;
+    // An external account is a guest of a published agent. It reaches these
+    // routes with its own token, so the page hiding the files panel is not a
+    // boundary: the session's agent has to offer files to its guests.
+    if (isExternalUser(authed.user)) {
+      const agentId = (authed.session as any)?.agent;
+      const agentRow = agentId
+        ? await authed.db
+            .from("agents")
+            .where({ id: agentId })
+            .select("guest_access", "guest_auth_mode", "sandbox_enabled", "active")
+            .first()
+        : null;
+      if (!agentAllowsGuestFiles(agentRow)) {
+        res.status(403).json({ detail: "Files are not available for this conversation." });
+        return null;
+      }
+    }
     // Legacy sessions may lack a user column value; fall back to the caller
     // (which is what every write path used before the owner-prefix fix).
     const ownerId = authed.session.user ?? authed.user.id;
@@ -4985,6 +5016,19 @@ export const createExpressRoutes = async (
         return;
       }
 
+      // Guests get a bounded folder: the presigned PUT below cannot carry a
+      // size limit, so the count and the total are checked before signing and
+      // the size of each object once it has arrived (sync-to-sandbox).
+      if (isExternalUser(authed.user)) {
+        const refusal = guestUploadRefusal(
+          await listS3ObjectsByPrefix(authed.userSessionPrefix, config),
+        );
+        if (refusal) {
+          res.status(413).json({ detail: refusal });
+          return;
+        }
+      }
+
       const fullKey = `${authed.fullSessionPrefix}${safeName}`;
       const uploadUrl = await getS3SignedUploadUrl(fullKey, contentType, config);
 
@@ -5020,6 +5064,18 @@ export const createExpressRoutes = async (
       if (!key.startsWith(authed.fullSessionPrefix)) {
         res.status(403).json({ detail: "Key does not belong to this session." });
         return;
+      }
+
+      // A guest's oversized upload is removed rather than handed to the agent.
+      if (isExternalUser(authed.user)) {
+        const uploaded = (await listS3ObjectsByPrefix(authed.userSessionPrefix, config)).find(
+          (object) => object.key === key,
+        );
+        if (guestFileTooLarge(uploaded?.size)) {
+          await deleteS3Object(key, config);
+          res.status(413).json({ detail: "This file is too large." });
+          return;
+        }
       }
 
       try {
@@ -5559,6 +5615,11 @@ export const createExpressRoutes = async (
     const rbac: any[] = await db("rbac")
       .where({ entity: "shared_artifact", target_resource_id: row.id })
       .select("*");
+    const versions = readVersions(row.versions);
+    const versionUsers = await loadUserNames(
+      db,
+      versions.map((v) => v.replaced_by).filter((id): id is number => id !== null),
+    );
     res.json({
       name: row.name,
       auth_mode: row.auth_mode,
@@ -5571,6 +5632,15 @@ export const createExpressRoutes = async (
       // a real possibility and why a reader has to survive one.
       agent_slots: readAgentSlots(row.agent_slots),
       external_access: row.external_access === true,
+      ...detailsOf(row),
+      // Older files, newest first; at most MAX_OLDER_VERSIONS (artifact-library.ts).
+      versions: versions.map((v) => ({
+        s3key: v.s3key,
+        filename: versionFilename(v),
+        content_type: v.content_type,
+        replaced_at: v.replaced_at,
+        replaced_by: personRef(v.replaced_by, versionUsers),
+      })),
       rbac: {
         users: rbac.filter((r) => r.access_type === "User").map((r) => ({ id: r.user_id, rights: r.rights })),
         roles: rbac.filter((r) => r.access_type === "Role").map((r) => ({ id: r.role_id, rights: r.rights })),
@@ -5631,6 +5701,12 @@ export const createExpressRoutes = async (
         return;
       }
     }
+    // Title, description, tags, collection, kind, archive (artifact-library.ts).
+    const details = planDetails(input, now);
+    if (!details.ok) {
+      res.status(400).json({ detail: details.message });
+      return;
+    }
     if (input.s3key !== undefined) {
       input.s3key = normalizeS3Key(String(input.s3key), config.fileUploads?.s3Bucket ?? "");
       if (!ownsObjectKey(input.s3key, auth.user, config.fileUploads?.s3prefix)) {
@@ -5653,6 +5729,16 @@ export const createExpressRoutes = async (
     // planShareUpdate: that stays a pure domain-patch builder, with no
     // knowledge of how a column is encoded.
     if (patch.agent_slots !== undefined) patch.agent_slots = JSON.stringify(patch.agent_slots);
+    Object.assign(patch, details.patch);
+    if (patch.tags !== undefined) patch.tags = JSON.stringify(patch.tags);
+    // Replacing the file keeps the one it replaces as a version. Decided here
+    // and not in the client: every way of re-pointing a share goes through
+    // this route, so no caller can forget it.
+    if (typeof patch.s3key === "string") {
+      const versions = versionsAfterReplace(row, patch.s3key, userIdOf(auth.user.id), now);
+      if (versions) patch.versions = JSON.stringify(versions);
+    }
+    patch.updated_by = userIdOf(auth.user.id);
     if (typeof patch.name === "string" && patch.name !== row.name) {
       const taken = await getSharedArtifactByName(db, patch.name);
       if (taken) {
@@ -5679,6 +5765,8 @@ export const createExpressRoutes = async (
       rights_mode: updated.rights_mode ?? null,
       agent_slots: readAgentSlots(updated.agent_slots),
       external_access: updated.external_access === true,
+      ...detailsOf(updated),
+      version_count: readVersions(updated.versions).length,
     });
   });
 
@@ -5749,6 +5837,15 @@ export const createExpressRoutes = async (
     handleRBACUpdate,
   });
 
+  // The list for the Artifacts screen and the version history. Contract and
+  // reasoning in artifact-library-routes.ts; tested in its .test.ts.
+  registerArtifactLibraryRoutes(app, {
+    authenticate: (req) => requestValidators.authenticate(req),
+    getDb: async () => (await postgresClient()).db,
+    visibleTo: (query, user) => applyAccessControl(sharedArtifactsSchema(), query, user),
+    getBytes: (s3key) => getS3ObjectBytes(s3key, config),
+  });
+
   // Resolve the gate. internal-key only; never returns the hash or bytes.
   // Resolve the gate. Public (the share name is the capability) — returns only
   // low-sensitivity metadata (auth_mode/filename/expiry), never the password
@@ -5798,6 +5895,7 @@ export const createExpressRoutes = async (
     contexts,
     config,
     buildUpload: (cfg, user) => buildToolUpload(cfg, user),
+    buildArtifacts: (user, tool) => buildToolArtifactsFor(config, user, tool),
     onCall: async ({ tool, user, req, toolCallId, input, output, status, error, durationMs }) => {
       await updateStatistic({
         name: "count",
@@ -5931,6 +6029,22 @@ export const createExpressRoutes = async (
       return;
     }
 
+    // An open, for "last opened" and "opens in 30 days" in the Artifacts
+    // screen — unless the request says it is a preview (a thumbnail in a
+    // list must not make an artifact look used). After every gate and after
+    // the bytes were found, so a refused or broken request counts nothing;
+    // and never in the way of the response.
+    if (!isPreviewRequest(req.query as Record<string, unknown>)) {
+      const openedAt = new Date();
+      try {
+        await db("shared_artifacts")
+          .where({ id: row.id })
+          .update({ last_opened_at: openedAt, opens: JSON.stringify(opensAfterOpen(row.opens, openedAt)) });
+      } catch (e) {
+        console.error("[EXULU] could not count artifact open", row.name, e);
+      }
+    }
+
     const headers = contentHeadersFor(
       row.s3key,
       row.content_type,
@@ -6022,6 +6136,8 @@ export const createExpressRoutes = async (
         // bytes are served by /public-agents/:id/animation/:kind.
         "animation_idle",
         "animation_responding",
+        // Presence of the guest files feature, never the sandbox itself.
+        "sandbox_enabled",
       );
     const views = await Promise.all(
       rows.map(async (row) =>

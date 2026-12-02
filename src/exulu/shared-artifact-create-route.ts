@@ -21,6 +21,7 @@ import {
   validateCreateInput,
   validateExternalAccess,
 } from "./shared-artifacts";
+import { planDetails, userIdOf } from "./artifact-library";
 
 export type CreateShareRouteDeps = {
   authenticate: (
@@ -73,6 +74,13 @@ export function registerCreateShareRoute(app: Express, deps: CreateShareRouteDep
         return;
       }
     }
+    // Title, description, tags, collection, kind (artifact-library.ts). A new
+    // share is never born archived, so `archived` is not read here.
+    const details = planDetails({ ...req.body, archived: undefined }, now);
+    if (!details.ok) {
+      res.status(400).json({ detail: details.message });
+      return;
+    }
     const s3key = normalizeS3Key(req.body.s3key, deps.bucket);
     // The content route serves whatever the row points at, so the share is the
     // read capability: only the caller's own uploads may be shared (as the PATCH
@@ -112,6 +120,10 @@ export function registerCreateShareRoute(app: Express, deps: CreateShareRouteDep
         external_access: req.body.external_access === true,
         rights_mode,
         created_by: auth.user.id,
+        ...details.patch,
+        // jsonb: stringified at the db boundary, see the PATCH route on agent_slots.
+        ...(details.patch.tags !== undefined ? { tags: JSON.stringify(details.patch.tags) } : {}),
+        updated_by: userIdOf(auth.user.id),
       })
       .returning("*");
 

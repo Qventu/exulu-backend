@@ -1,4 +1,5 @@
 import { verifySharePassword } from "./shared-artifacts";
+import { guestFilesEnabled } from "./guest-session-files";
 
 export type GuestAuthMode = "public" | "password" | "regular";
 
@@ -24,6 +25,12 @@ export interface PublicAgentView {
    */
   guest_has_idle_animation: boolean;
   guest_has_responding_animation: boolean;
+  /**
+   * Signed-in guests may upload files to, and download files from, their
+   * conversation: the agent has a file sandbox and its guests sign in. A flag
+   * only; the session-files routes enforce the same rule on their own.
+   */
+  guest_files_enabled: boolean;
 }
 
 const LOCALE_KEY = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/;
@@ -70,6 +77,7 @@ export const publicAgentView = (
     guest_cover_image?: string | null;
     animation_idle?: string | null;
     animation_responding?: string | null;
+    sandbox_enabled?: boolean | null;
   },
   slug: string,
 ): PublicAgentView => ({
@@ -84,6 +92,7 @@ export const publicAgentView = (
   guest_has_cover: !!row.guest_cover_image,
   guest_has_idle_animation: !!row.animation_idle,
   guest_has_responding_animation: !!row.animation_responding,
+  guest_files_enabled: guestFilesEnabled(row),
 });
 
 export type GuestGate =

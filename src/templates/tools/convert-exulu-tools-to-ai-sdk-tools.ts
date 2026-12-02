@@ -2,6 +2,7 @@ import { ExuluTool } from "@SRC/exulu/tool";
 import type { ExuluContext } from "@SRC/exulu/context";
 import { updateStatistic } from "@SRC/exulu/statistics";
 import type { ExuluAgentToolConfig } from "@EXULU_TYPES/models/exulu-agent-tool-config";
+import { buildToolArtifactsFor } from "./tool-artifacts";
 import { postgresClient } from "@SRC/postgres/client";
 import CryptoJS from "crypto-js";
 import type { User } from "@EXULU_TYPES/models/user";
@@ -41,6 +42,7 @@ import { createSessionSandbox } from "@EE/invoke-skills/create-sandbox";
 import { resolveSessionProject, type ResolvedSessionProject } from "@SRC/exulu/resolve-session-project";
 import type { RoutineHandleInternal } from "@SRC/exulu/routines/routine-handle";
 import { buildSaveSessionFile } from "@SRC/exulu/session-file-write";
+import { agentAllowsGuestFiles } from "@SRC/exulu/guest-session-files";
 import { createRoutineStatusTool } from "./routine-status-tool";
 import { buildToolUpload } from "./tool-upload";
 import { truncateToolOutput } from "@SRC/utils/truncate-tool-output";
@@ -682,6 +684,8 @@ export const convertExuluToolsToAiSdkTools = async (
                 user,
                 contexts: contextsMap,
                 upload,
+                // Reads a shared artifact by name as the calling user and records the use (exulu/artifact-reader.ts).
+                artifacts: buildToolArtifactsFor(exuluConfig, user, { id: cur.id, name: cur.name }),
                 // Writes a file into this session's folder (undefined without a session, uploads, a signed-in user, or outside routines/public surface).
                 saveSessionFile: buildSaveSessionFile({
                   sessionID,
@@ -690,6 +694,7 @@ export const convertExuluToolsToAiSdkTools = async (
                   req,
                   exuluConfig,
                   inRoutineRun: inRoutineRun ?? Boolean(routineHandleFactory),
+                  guestFiles: agentAllowsGuestFiles(agent as any),
                 }),
                 exuluConfig,
                 toolVariablesConfig: toolVariablesConfigData,

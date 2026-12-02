@@ -346,6 +346,13 @@ const agentsSchema: ExuluTableDefinition = {
       type: "text",
     },
     {
+      // Language the agent answers in. null/"off" = nothing is added to the
+      // prompt; "auto" = the language of the user's message; a locale ("en")
+      // = always that language. See response-language.ts. Auto-ALTERed on boot.
+      name: "response_language",
+      type: "text",
+    },
+    {
       name: "guest_access",
       type: "boolean",
       default: false,
@@ -1013,6 +1020,30 @@ const sharedArtifactsSchema: ExuluTableDefinition = {
     // Released for the public companion server. Only meaningful for
     // auth_mode "regular" (validateExternalAccess). Not reported by /meta.
     { name: "external_access", type: "boolean", default: false },
+    // Artifact library (2026-12): how a share presents itself and is found in
+    // the Artifacts screen. All optional, all additive — a database that never
+    // ran init-db for them reads them as absent, and every reader coerces.
+    //
+    // Readable through the generic GraphQL list like `name` is (and therefore
+    // by every signed-in user for public/password shares, see agent_slots
+    // above): none of them carries more than the share's own label.
+    { name: "title", type: "text", required: false }, // display name; UI falls back to `name`
+    { name: "description", type: "text", required: false },
+    { name: "tags", type: "json", required: false }, // string[], normalised by artifact-library.ts
+    { name: "collection", type: "text", required: false }, // the ONE collection it sits in
+    // Explicit kind; null = derive from the file. Today only "template": a file
+    // a tool reads, which people replace rather than open.
+    { name: "kind", type: "text", required: false },
+    { name: "archived_at", type: "date", required: false }, // set = archived, never a delete
+    { name: "last_opened_at", type: "date", required: false }, // content served to a viewer
+    { name: "updated_by", type: "number", required: false }, // who last changed row or file
+    // Hidden like agent_slots, and for its reason: `versions` holds object keys
+    // of files that are no longer the share's content, `used_by` names tools,
+    // `opens` is per-day usage. Served by /settings and /overview, which apply
+    // their own checks.
+    { name: "versions", type: "json", hidden: true }, // older files, newest first, see artifact-library.ts
+    { name: "used_by", type: "json", hidden: true }, // tools that read it, recorded on read
+    { name: "opens", type: "json", hidden: true }, // { "YYYY-MM-DD": count }, pruned on write
     // `grant_viewer_identity`, `identity_granted_by` and `identity_granted_at`
     // were here. The viewer-identity capability is no longer a per-row grant:
     // `auth_mode: "regular"` carries it, because such an artifact only renders

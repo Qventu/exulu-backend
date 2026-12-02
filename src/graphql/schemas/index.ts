@@ -642,6 +642,12 @@ type StatisticsResult {
   group: String!
   count: Int!
 }
+
+type ChunkSourceDocument {
+  url: String!
+  filename: String!
+  page: Int
+}
 `;
 }
 
@@ -767,6 +773,7 @@ export function createSDL(
       typeDefs += `
       ${tableNamePlural}VectorSearch(limit: Int, query: String!, method: VectorMethodEnum!, itemFilters: [Filter${tableNameSingularUpperCaseFirst}], cutoffs: SearchCutoffs, expand: SearchExpand, entityFilter: ${tableNameSingular}EntityFilterInput): ${tableNameSingular}VectorSearchResult
       ${tableNameSingular}ChunkById(id: ID!): ${tableNameSingular}VectorSearchChunk
+      ${tableNameSingular}ChunkSourceDocument(id: ID!): ChunkSourceDocument
       ${tableNameSingular}StaleEntityCount: Int
       ${tableNameSingular}EntityModel: ${tableNameSingular}EntityModelInfo
       ${tableNameSingular}EntitiesForItem(item: ID!): [${tableNameSingular}ItemEntity!]
@@ -1070,7 +1077,7 @@ type PageInfo {
   hasNextPage: Boolean!
 }
 `;
-    Object.assign(resolvers.Query, createQueries(table, tools, contexts));
+    Object.assign(resolvers.Query, createQueries(table, tools, contexts, config));
     Object.assign(
       resolvers.Mutation,
       createMutations(table, contexts, tools, config),

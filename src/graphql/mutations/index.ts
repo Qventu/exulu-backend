@@ -2,6 +2,7 @@ import type { ExuluTableDefinition } from "@EXULU_TYPES/exulu-table-definition";
 import type { ExuluContext } from "@SRC/exulu/context";
 import { getChunksTableName, getTableName } from "@SRC/exulu/context";
 import { prepareItemWrite } from "@SRC/exulu/item-write";
+import { assertItemFileKeysReadable } from "@SRC/exulu/item-file-keys";
 import { resolveEntityModel, setEntityModelSetting } from "@SRC/exulu/entities";
 import { updateStatistic } from "@SRC/exulu/statistics";
 import type { ExuluTool } from "@SRC/exulu/tool";
@@ -605,6 +606,21 @@ export function createMutations(
         throw new Error("You are not authorized to create users");
       }
 
+      if (table.type === "items") {
+        await assertItemFileKeysReadable({
+          input,
+          user: context.user,
+          s3prefix: config?.fileUploads?.s3prefix,
+          // An upsert may land on an existing row, whose stored keys stay valid.
+          loadExisting: async () => {
+            if (!args.upsert) return null;
+            if (input.id) return db.from(tableNamePlural).where({ id: input.id }).first();
+            if (input.external_id) return db.from(tableNamePlural).where({ external_id: input.external_id }).first();
+            return null;
+          },
+        });
+      }
+
       if (table.name.singular === "user" && input.email) {
         input.email = String(input.email).trim().toLowerCase();
       }
@@ -759,6 +775,14 @@ export function createMutations(
         throw new Error("Record not found");
       }
       await validateWriteAccess(item.id, context);
+      if (table.type === "items") {
+        await assertItemFileKeysReadable({
+          input,
+          user: context.user,
+          s3prefix: config?.fileUploads?.s3prefix,
+          loadExisting: () => db.from(tableNamePlural).where({ id: item.id }).first(),
+        });
+      }
 
       // The same chokepoint UpdateOneById routes through
       // (src/exulu/item-write.ts) -- a third write path with its own rules
@@ -890,6 +914,14 @@ export function createMutations(
 
       // For access-controlled tables, validate write access
       await validateWriteAccess(id, context);
+      if (table.type === "items") {
+        await assertItemFileKeysReadable({
+          input,
+          user: context.user,
+          s3prefix: config?.fileUploads?.s3prefix,
+          loadExisting: () => db.from(tableNamePlural).where({ id }).first(),
+        });
+      }
 
       // Handle RBAC input
       const rbacData = input.RBAC;

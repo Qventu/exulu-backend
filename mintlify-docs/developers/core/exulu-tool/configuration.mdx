@@ -347,6 +347,27 @@ Both `authType` arms validate their configuration when the `ExuluTool` is constr
 - **OAuth**: missing or blank `authorizationUrl`, `tokenUrl`, `clientId`, `clientSecret`; `scopes` not an array; `provider` with leading/trailing whitespace; missing `BACKEND` env var.
 - **User credentials**: blank or whitespace `provider`; empty `fields` array; duplicate field names; field `name` with leading/trailing whitespace; field `type` other than `"text"` or `"password"`; missing `BACKEND` env var.
 
+## Reading a shared artifact
+
+Every `execute` receives an `artifacts` helper next to `user`, `contexts` and `upload`. `artifacts.read(name)` returns the current file of a [shared artifact](/user-guide/chat/artifacts-and-sharing#the-artifacts-page) by its name.
+
+Use it for files that belong to the customer and change without a deployment: the Excel workbook an export fills, a Word template, a price list. The customer replaces the file on the Artifacts page; the next call reads the new one.
+
+```typescript
+execute: async ({ itemId, user, contexts, artifacts }) => {
+  const template = await artifacts.read("report-template");
+  // template.bytes: Uint8Array, template.filename, template.contentType
+  const file = fill(template.bytes, await load(contexts, itemId, user));
+  return { result: JSON.stringify({ base64: Buffer.from(file).toString("base64") }) };
+};
+```
+
+- **Access is the caller's.** A login-required artifact is read only if the calling user may open it; a public one by anyone; a password-protected one only by someone who may manage it. A tool is not a way around an artifact's sharing settings.
+- **The read is recorded.** The artifact shows the tool under **Used by** on the Artifacts page. Nothing has to be registered for that.
+- **Errors are typed.** `read` throws an `ArtifactReadError` with `code` `"not_found"`, `"expired"`, `"forbidden"` or `"missing_file"`. Turn it into a message the user can act on, for example "the template is missing, upload it under Artifacts".
+
+The helper is the same in a chat and on [`POST /tools/<id>`](#direct-api-access).
+
 ## Direct API access
 
 <ParamField path="api" type="{ enabled?: boolean }" default="{ enabled: false }">
