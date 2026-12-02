@@ -32,6 +32,11 @@ export type User = {
    * the "show user budget in chat" setting is on. Not a Postgres column.
    */
   budget?: UserBudgetView | null;
+  /**
+   * Set per request (not a Postgres column) when the request was forwarded by
+   * the companion server with a valid key.
+   */
+  via_companion?: boolean;
 };
 
 export type UserBudgetView = {

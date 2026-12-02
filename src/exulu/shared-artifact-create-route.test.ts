@@ -4,7 +4,7 @@
  * project file or another user's file. Supertest, no Postgres.
  */
 import express from "express";
-import request from "supertest";
+import request from "./companion/test-server";
 
 import { registerCreateShareRoute, type CreateShareRouteDeps } from "./shared-artifact-create-route";
 
@@ -12,6 +12,9 @@ function buildApp(over: Partial<CreateShareRouteDeps> = {}) {
   const inserts: Record<string, unknown>[] = [];
   const db = (_table: string) => ({
     where: (_cond: any) => ({ first: async () => undefined }),
+    whereIn: (_col: string, ids: any[]) => ({
+      select: async () => ids.map((id) => ({ name: id === 9 ? "external" : "sales" })),
+    }),
     insert: (row: Record<string, unknown>) => {
       inserts.push(row);
       return { returning: async () => [{ id: 1, ...row }] };
@@ -73,6 +76,71 @@ describe("POST /shared-artifacts — ownership of the shared object", () => {
     const { app } = buildApp();
     expect((await request(app).post("/shared-artifacts").send(body("bkt/imp/user_7/a.html"))).status).toBe(401);
     expect((await request(app).post("/shared-artifacts").set("x-user", "7").send({ name: "x" })).status).toBe(400);
+  });
+});
+
+describe("POST /shared-artifacts — external_access", () => {
+  const ok = "bkt/imp/user_7/a.html";
+  it("refuses true on a password share with 400 and writes nothing", async () => {
+    const { app, inserts } = buildApp();
+    const res = await request(app).post("/shared-artifacts").set("x-user", "7").set("x-super", "1")
+      .send({ s3key: ok, name: "s", auth_mode: "password", password: "pw", external_access: true });
+    expect(res.status).toBe(400);
+    expect(res.body.detail).toBe("External release requires a login share.");
+    expect(inserts).toEqual([]);
+  });
+  const release = (teams: any[], extra: Record<string, unknown> = {}) => ({
+    s3key: ok,
+    name: "s",
+    auth_mode: "regular",
+    rights_mode: "teams",
+    external_access: true,
+    rbac: { teams },
+    ...extra,
+  });
+  it("refuses a creator who is not a super admin with 403 and writes nothing", async () => {
+    const { app, inserts } = buildApp();
+    const res = await request(app).post("/shared-artifacts").set("x-user", "7")
+      .send(release([{ id: 1, rights: "read" }]));
+    expect(res.status).toBe(403);
+    expect(res.body.detail).toBe("Only a super admin can release an artifact externally.");
+    expect(inserts).toEqual([]);
+  });
+  it("lets a creator who is not a super admin create with external_access: false", async () => {
+    const { app, inserts } = buildApp();
+    const res = await request(app).post("/shared-artifacts").set("x-user", "7")
+      .send({ s3key: ok, name: "s", auth_mode: "regular", external_access: false });
+    expect(res.status).toBe(201);
+    expect(inserts[0]).toMatchObject({ external_access: false });
+  });
+  it("refuses the team named external", async () => {
+    const { app, inserts } = buildApp();
+    const res = await request(app).post("/shared-artifacts").set("x-user", "7").set("x-super", "1")
+      .send(release([{ id: 1, rights: "read" }, { id: 9, rights: "read" }]));
+    expect(res.status).toBe(400);
+    expect(inserts).toEqual([]);
+  });
+  it.each([
+    ["rights_mode is not teams", release([{ id: 1, rights: "read" }], { rights_mode: "public" })],
+    ["rights_mode is omitted (private)", release([{ id: 1, rights: "read" }], { rights_mode: undefined })],
+    ["no team is granted", release([])],
+    ["rbac is missing", release([], { rbac: undefined })],
+  ])("refuses a release when %s", async (_n, b) => {
+    const { app, inserts } = buildApp();
+    const res = await request(app).post("/shared-artifacts").set("x-user", "7").set("x-super", "1").send(b);
+    expect(res.status).toBe(400);
+    expect(res.body.detail).toBe("External release requires the share to be granted to at least one team.");
+    expect(inserts).toEqual([]);
+  });
+  it("stores the flag on a released login share, and false when omitted", async () => {
+    const a = buildApp();
+    const r1 = await request(a.app).post("/shared-artifacts").set("x-user", "7").set("x-super", "1")
+      .send(release([{ id: 1, rights: "read" }]));
+    expect(r1.status).toBe(201);
+    expect(a.inserts[0]).toMatchObject({ external_access: true });
+    const b = buildApp();
+    await request(b.app).post("/shared-artifacts").set("x-user", "7").send(body(ok));
+    expect(b.inserts[0]).toMatchObject({ external_access: false });
   });
 });
 

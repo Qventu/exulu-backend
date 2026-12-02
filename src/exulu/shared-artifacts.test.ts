@@ -17,6 +17,11 @@ import {
   publicMetaFor,
   getSharedArtifactByName,
   validateAgentSlots,
+  validateExternalAccess,
+  validateExternalAccessUpdate,
+  externalAccessNeedsTeams,
+  externalAccessCheckApplies,
+  mayChangeExternalRelease,
   readAgentSlots,
   type AgentSlot,
 } from "./shared-artifacts";
@@ -556,6 +561,105 @@ describe("GET /shared-artifacts/:name/panel (route wiring)", () => {
     expect(notFoundCheck).toBeGreaterThan(-1);
     expect(expiryCheck).toBeGreaterThan(notFoundCheck);
     expect(authModeCheck).toBeGreaterThan(expiryCheck);
+  });
+});
+
+describe("validateExternalAccess", () => {
+  const released = { external_access: true, auth_mode: "regular", rights_mode: "teams" };
+  test("null when absent, false, or a valid regular share", () => {
+    expect(validateExternalAccess({ auth_mode: "password" })).toBeNull();
+    expect(validateExternalAccess({ external_access: false, auth_mode: "public" })).toBeNull();
+    expect(validateExternalAccess({ ...released, teams: [{ name: "sales" }] })).toBeNull();
+  });
+  test("rejects a non-boolean", () => {
+    expect(validateExternalAccess({ external_access: "yes", auth_mode: "regular" })).toMatch(/boolean/);
+  });
+  test("rejects true on a non-login share", () => {
+    expect(validateExternalAccess({ external_access: true, auth_mode: "password" })).toBe("External release requires a login share.");
+    expect(validateExternalAccess({ external_access: true, auth_mode: "public" })).toBe("External release requires a login share.");
+  });
+  test("rejects the team named external, case-insensitively", () => {
+    for (const name of ["external", "External", " EXTERNAL "]) {
+      expect(validateExternalAccess({ ...released, teams: [{ name: "sales" }, { name }] })).toBe(
+        'The team "external" holds self-registered guests and cannot be used for external release.',
+      );
+    }
+  });
+  test("requires rights_mode teams and at least one team", () => {
+    const text = "External release requires the share to be granted to at least one team.";
+    for (const rights_mode of ["public", "private", "users", "roles", undefined]) {
+      expect(validateExternalAccess({ ...released, rights_mode, teams: [{ name: "sales" }] })).toBe(text);
+    }
+    expect(validateExternalAccess({ ...released, teams: [] })).toBe(text);
+    expect(validateExternalAccess({ ...released })).toBe(text);
+  });
+});
+
+describe("mayChangeExternalRelease", () => {
+  const creator = { id: 7, super_admin: false };
+  const admin = { id: 1, super_admin: true };
+  test("only a super admin may set the flag from not-true to true", () => {
+    expect(mayChangeExternalRelease(creator, true, false)).toBe(false);
+    expect(mayChangeExternalRelease(creator, true, undefined)).toBe(false);
+    expect(mayChangeExternalRelease(creator, true, null)).toBe(false);
+    expect(mayChangeExternalRelease(admin, true, false)).toBe(true);
+  });
+  test("clearing, keeping, or not touching the flag is not restricted", () => {
+    expect(mayChangeExternalRelease(creator, false, true)).toBe(true);
+    expect(mayChangeExternalRelease(creator, undefined, true)).toBe(true);
+    expect(mayChangeExternalRelease(creator, true, true)).toBe(true);
+    expect(mayChangeExternalRelease(creator, undefined, false)).toBe(true);
+    expect(mayChangeExternalRelease(creator, "yes", false)).toBe(true); // a 400, not a 403
+  });
+});
+
+describe("external_access on update", () => {
+  const row = { auth_mode: "regular", external_access: true, rights_mode: "teams" };
+  const sales = [{ name: "sales" }];
+  const needsTeam = "External release requires the share to be granted to at least one team.";
+  test("moving a flagged share off regular is refused unless the body clears the flag", () => {
+    expect(validateExternalAccessUpdate({ auth_mode: "public" }, row, [])).toBe("External release requires a login share.");
+    expect(validateExternalAccessUpdate({ auth_mode: "public", external_access: false }, row, [])).toBeNull();
+  });
+  test("an unflagged non-regular row is unaffected", () => {
+    expect(validateExternalAccessUpdate({ auth_mode: "public" }, { auth_mode: "regular", external_access: false }, [])).toBeNull();
+  });
+  test("evaluates the resulting state of a released share", () => {
+    expect(validateExternalAccessUpdate({ name: "x" }, row, sales)).toBeNull();
+    expect(validateExternalAccessUpdate({ rights_mode: "public" }, row, sales)).toBe(needsTeam);
+    expect(validateExternalAccessUpdate({ rights_mode: "users" }, row, sales)).toBe(needsTeam);
+    expect(validateExternalAccessUpdate({ rbac: { teams: [] } }, row, [])).toBe(needsTeam);
+    expect(validateExternalAccessUpdate({ name: "x" }, { ...row, rights_mode: "private" }, sales)).toBe(needsTeam);
+    expect(validateExternalAccessUpdate({ rights_mode: "public", external_access: false }, row, [])).toBeNull();
+  });
+  test("releasing an unreleased share needs the resulting rights_mode teams", () => {
+    const off = { auth_mode: "regular", external_access: false, rights_mode: "private" };
+    expect(validateExternalAccessUpdate({ external_access: true }, off, sales)).toBe(needsTeam);
+    expect(validateExternalAccessUpdate({ external_access: true, rights_mode: "teams" }, off, sales)).toBeNull();
+  });
+  test("the check applies whenever the body names the flag or the row is released", () => {
+    expect(externalAccessCheckApplies({}, row)).toBe(true);
+    expect(externalAccessCheckApplies({ auth_mode: "public" }, row)).toBe(true);
+    expect(externalAccessCheckApplies({ external_access: false }, { ...row, external_access: false })).toBe(true);
+    expect(externalAccessCheckApplies({ name: "x" }, { ...row, external_access: false })).toBe(false);
+    expect(externalAccessCheckApplies({ name: "x" }, { ...row, external_access: null })).toBe(false);
+  });
+  test("needsTeams only for a released regular result", () => {
+    expect(externalAccessNeedsTeams({}, row)).toBe(true);
+    expect(externalAccessNeedsTeams({ external_access: false }, row)).toBe(false);
+    expect(externalAccessNeedsTeams({}, { auth_mode: "regular", external_access: false })).toBe(false);
+  });
+  test("planShareUpdate writes the flag only when given", () => {
+    const r = { name: "a", auth_mode: "regular", password_hash: null, rights_mode: "private", created_by: 1 };
+    expect(planShareUpdate({ external_access: true }, r, null, new Date())).toMatchObject({ external_access: true });
+    expect(planShareUpdate({}, r, null, new Date())).not.toHaveProperty("external_access");
+  });
+});
+
+describe("publicMetaFor", () => {
+  test("never reports external_access", () => {
+    const meta = publicMetaFor({ auth_mode: "regular", s3key: "a/b.html", external_access: true } as any);
+    expect(meta).not.toHaveProperty("external_access");
   });
 });
 

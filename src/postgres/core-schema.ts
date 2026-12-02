@@ -1017,6 +1017,9 @@ const sharedArtifactsSchema: ExuluTableDefinition = {
     // to protect. /settings and /panel are unaffected: both read row.agent_slots
     // straight off the knex row, not through the generated GraphQL field.
     { name: "agent_slots", type: "json", hidden: true },
+    // Released for the public companion server. Only meaningful for
+    // auth_mode "regular" (validateExternalAccess). Not reported by /meta.
+    { name: "external_access", type: "boolean", default: false },
     // Artifact library (2026-12): how a share presents itself and is found in
     // the Artifacts screen. All optional, all additive — a database that never
     // ran init-db for them reads them as absent, and every reader coerces.
