@@ -8,16 +8,47 @@ const KEY = "k".repeat(32);
 const FUTURE = new Date(Date.now() + 86_400_000).toISOString();
 const PAST = new Date(Date.now() - 86_400_000).toISOString();
 
+const base = { auth_mode: "regular", external_access: true, rights_mode: "teams", expires_at: null };
 const rows: Record<string, any> = {
-  released: { name: "released", auth_mode: "regular", external_access: true, expires_at: null },
-  unflagged: { name: "unflagged", auth_mode: "regular", external_access: false, expires_at: null },
-  expired: { name: "expired", auth_mode: "regular", external_access: true, expires_at: PAST },
-  future: { name: "future", auth_mode: "regular", external_access: true, expires_at: FUTURE },
-  pw: { name: "pw", auth_mode: "password", external_access: true, expires_at: null },
+  released: { ...base, id: "s-released", name: "released" },
+  unflagged: { ...base, id: "s-unflagged", name: "unflagged", external_access: false },
+  expired: { ...base, id: "s-expired", name: "expired", expires_at: PAST },
+  future: { ...base, id: "s-future", name: "future", expires_at: FUTURE },
+  pw: { ...base, id: "s-pw", name: "pw", auth_mode: "password" },
+  pub: { ...base, id: "s-pub", name: "pub", rights_mode: "public" },
+  noteam: { ...base, id: "s-noteam", name: "noteam" },
+  useronly: { ...base, id: "s-useronly", name: "useronly" },
+  guests: { ...base, id: "s-guests", name: "guests" },
 };
+const grants: Record<string, { access_type: string; team_id?: string; user_id?: number }[]> = {
+  "s-released": [{ access_type: "Team", team_id: "t-sales" }],
+  "s-future": [{ access_type: "Team", team_id: "t-sales" }],
+  "s-pub": [{ access_type: "Team", team_id: "t-sales" }],
+  "s-useronly": [{ access_type: "User", user_id: 1 }],
+  "s-guests": [
+    { access_type: "Team", team_id: "t-sales" },
+    { access_type: "Team", team_id: "t-ext" },
+  ],
+};
+const teams: Record<string, string> = { "t-sales": "Sales", "t-ext": "External " };
 
 const app = () => {
-  const db = (_t: string) => ({ where: (c: any) => ({ first: async () => rows[c.name] }) });
+  const db = (t: string) => {
+    if (t === "rbac")
+      return {
+        where: (c: any) => ({
+          select: async () =>
+            (grants[c.target_resource_id] ?? []).filter((g) => g.access_type === c.access_type),
+        }),
+      };
+    if (t === "teams")
+      return {
+        whereIn: (_col: string, ids: string[]) => ({
+          select: async () => ids.filter((i) => teams[i]).map((i) => ({ name: teams[i] })),
+        }),
+      };
+    return { where: (c: any) => ({ first: async () => rows[c.name] }) };
+  };
   const a = express();
   registerExternalShareRoute(a, { getDb: async () => db as any, env: { EXULU_COMPANION_KEY: KEY } as any });
   return a;
@@ -31,7 +62,7 @@ describe("GET /shared-artifacts/:name/external", () => {
 
   const unknown = async () => (await request(app()).get("/shared-artifacts/nope/external").set(COMPANION_HEADER, KEY)).body;
 
-  it.each(["unflagged", "expired", "pw", "nope"])("404 identical to an unknown name for %s", async (name) => {
+  it.each(["unflagged", "expired", "pw", "pub", "noteam", "useronly", "guests", "nope"])("404 identical to an unknown name for %s", async (name) => {
     const res = await request(app()).get(`/shared-artifacts/${name}/external`).set(COMPANION_HEADER, KEY);
     expect(res.status).toBe(404);
     expect(res.body).toEqual(await unknown());

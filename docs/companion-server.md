@@ -112,9 +112,12 @@ A share has an `external_access` flag (default `false`).
   `external_access: false` in the same request. Frontend builders: include it.
 
 `GET /shared-artifacts/:name/external` tells the companion whether a share is
-released. It needs a valid companion key and no user. It answers `204` for an
-unexpired, `regular`, released share and `404` for every other case, including
-a missing or wrong key.
+released. It needs a valid companion key and no user. It answers `204` only for
+an unexpired, `regular`, released share whose stored `rights_mode` is `teams`,
+with at least one Team grant and none of those teams named `external`
+(case-insensitive, trimmed). The generic GraphQL mutations on `shared_artifacts`
+do not enforce that rule, so it is re-checked on every read. Every other case
+answers `404`, including a missing or wrong key or a failed lookup.
 
 ## Status endpoints
 
