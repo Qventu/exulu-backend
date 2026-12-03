@@ -32,7 +32,7 @@ import type { User } from "@EXULU_TYPES/models/user";
 
 import type { ExuluConfig } from "./app";
 import type { ExuluContext } from "./context";
-import { isInterimToolStatus } from "./document-cache/progress";
+import { isInterimToolStatus, isToolProgress } from "./document-cache/progress";
 import type { ExuluTool } from "./tool";
 
 export const TOOL_API_ROUTE_PATH = "/tools/:id";
@@ -142,7 +142,7 @@ export function registerToolApiRoutes(app: Express, deps: ToolApiRouteDeps): voi
         // Same rule as in a chat: interim progress objects are not the result,
         // the last real value is.
         for await (const value of response) {
-          if (!isInterimToolStatus(value)) output = value;
+          if (!isInterimToolStatus(value) && !isToolProgress(value)) output = value;
         }
       } else {
         output = response;

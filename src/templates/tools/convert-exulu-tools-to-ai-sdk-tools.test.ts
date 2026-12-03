@@ -582,6 +582,17 @@ describe("interim reading status from a generator tool", () => {
     expect(out).toEqual([reading(1), reading(2), finalResult]);
   });
 
+  it("treats generic progress objects as interim: passed through, never guarded, never the result", async () => {
+    const step = (n: number) => ({ status: "progress", label: "Lines", done: n, total: 2 });
+    async function* g() { yield step(1); yield finalResult; yield step(2); }
+    const out = await run(() => g());
+    expect(out.slice(0, 2)).toEqual([step(1), finalResult]);
+    expect(out[out.length - 1]).toBe(finalResult);
+    expect(guardMock).toHaveBeenCalledTimes(1);
+    expect(guardMock.mock.calls[0][0]).toBe(finalResult);
+    expect(auditMock.mock.calls[0][1].output).toBe(finalResult);
+  });
+
   it("keeps the final value as the last yield even if the tool ends on an interim object", async () => {
     async function* trailing() { yield reading(1); yield finalResult; yield reading(2); }
     const out = await run(() => trailing());

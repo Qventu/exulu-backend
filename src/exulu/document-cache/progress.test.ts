@@ -1,4 +1,4 @@
-import { isInterimToolStatus, throttleProgress } from "./progress";
+import { isInterimToolStatus, isToolProgress, throttleProgress, toolProgress } from "./progress";
 
 describe("throttleProgress", () => {
   it("passes the first event, drops those within the interval, lets a final one through", () => {
@@ -47,5 +47,20 @@ describe("isInterimToolStatus", () => {
     expect(isInterimToolStatus(undefined)).toBe(false);
     expect(isInterimToolStatus(null)).toBe(false);
     expect(isInterimToolStatus("reading")).toBe(false);
+  });
+});
+
+describe("toolProgress", () => {
+  it("builds the generic progress object and recognises only that exact shape", () => {
+    expect(toolProgress("Reading lines", 40, 217)).toEqual({ status: "progress", label: "Reading lines", done: 40, total: 217 });
+    expect(toolProgress()).toEqual({ status: "progress" });
+    expect(isToolProgress(toolProgress("Step"))).toBe(true);
+    expect(isToolProgress(toolProgress(undefined, 0, 0))).toBe(true);
+    expect(isToolProgress({ status: "progress", result: "done" })).toBe(false);
+    expect(isToolProgress({ status: "progress", done: "3" })).toBe(false);
+    expect(isToolProgress({ status: "progress", done: -1 })).toBe(false);
+    expect(isToolProgress({ status: "reading" })).toBe(false);
+    expect(isToolProgress(null)).toBe(false);
+    expect(isToolProgress("progress")).toBe(false);
   });
 });

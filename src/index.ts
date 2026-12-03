@@ -25,6 +25,8 @@ export { ExuluTool } from "./exulu/tool"
 // What a tool's `artifacts.read(name)` returns and throws (exulu/artifact-reader.ts).
 export { ArtifactReadError } from "./exulu/artifact-reader"
 export type { ArtifactReadResult, ToolArtifacts } from "./exulu/artifact-reader"
+export { toolProgress, isToolProgress } from "./exulu/document-cache/progress"
+export type { ToolProgress } from "./exulu/document-cache/progress"
 export type {
   ExuluAuthConfig,
   ExuluOauthConfig,
