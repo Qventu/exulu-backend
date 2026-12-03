@@ -37,6 +37,7 @@ import { sanitizeToolName } from "@SRC/utils/sanitize-tool-name.ts";
 import type { ExuluConfig } from "@SRC/exulu/app/index.ts";
 import { updateStatistic } from "@SRC/exulu/statistics";
 import { saveChat, getAgentMessages, generateStream } from "@SRC/exulu/generate-stream";
+import { recordMemoryUsage } from "@SRC/exulu/memory/usage";
 import { exuluApp } from "@SRC/exulu/app/singleton";
 import { handleEmailIntake } from "@SRC/exulu/email-inbound/intake";
 import { createChannelWorkerEnv, runChannelMessageJob } from "@SRC/exulu/channels/worker";
@@ -1978,6 +1979,21 @@ export const processUiMessagesFlow = async ({
               },
               onFinish: async ({ messages }) => {
                 const metadata = messages[messages.length - 1]?.metadata as any;
+                // Usage tracking, as on the chat route (routes.ts): one row per
+                // memory recalled into this step's answer. Without it routine
+                // runs never showed which memories they used.
+                if (agent.memory && messages[messages.length - 1]?.id) {
+                  const { db: usageDb } = await postgresClient();
+                  await recordMemoryUsage({
+                    db: usageDb,
+                    recall: result.recall,
+                    contextId: agent.memory,
+                    agentId: agent.id,
+                    session: sessionId ?? null,
+                    messageId: messages[messages.length - 1]!.id,
+                    userId: typeof user?.id === "number" ? user.id : null,
+                  });
+                }
                 console.log("[EXULU] Stream finished with messages:", messages);
                 console.log("[EXULU] Stream metadata", metadata);
                 await Promise.all([
