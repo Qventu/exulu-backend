@@ -4,7 +4,7 @@ export type PrepareStepFn = (opts: {
   stepNumber: number;
   messages?: unknown[];
   /** Prior steps' results — the AI SDK provides toolCalls per step. */
-  steps?: Array<{ toolCalls?: Array<{ toolName?: string }> }>;
+  steps?: Array<{ toolCalls?: Array<{ toolName?: string; input?: unknown }> }>;
 }) => Promise<Record<string, unknown> | undefined> | Record<string, unknown> | undefined;
 
 const KEEP_RECENT_TOOL_MESSAGES = 2;

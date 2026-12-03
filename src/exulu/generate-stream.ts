@@ -46,6 +46,7 @@ import type { ExuluStatisticParams } from "@EXULU_TYPES/statistics.ts";
 import { updateStatistic } from "./statistics.ts";
 import { STATISTICS_TYPE_ENUM, type STATISTICS_TYPE } from "@EXULU_TYPES/enums/statistics.ts";
 import { recallMemories } from "./memory/recall";
+import { memoryRecallStep } from "./memory/recall-step";
 import { isPublicSurface } from "./public-surface";
 import { previousUserTexts } from "./memory/recall-query";
 import { responseLanguageInstruction } from "./response-language";
@@ -606,7 +607,7 @@ export const generateSync = async ({
             // Stop after the image_generation tool fires — the widget IS the
             // assistant's response, no follow-up text turn is wanted (same
             // reasoning as question_ask: the UI artifact is the message).
-            prepareStep: composePrepareSteps(contextGuard(contextWindow), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
+            prepareStep: composePrepareSteps(contextGuard(contextWindow), memoryRecallStep(memoryRecall, system), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
             stopWhen: [stepCountIs(turnBudget), hasToolCall("image_generation")]
         });
         console.log("[EXULU] Output: " + JSON.stringify(output, null, 2));
@@ -693,7 +694,7 @@ export const generateSync = async ({
             }),
             maxRetries: 2,
             tools: tools,
-            prepareStep: composePrepareSteps(contextGuard(contextWindow), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
+            prepareStep: composePrepareSteps(contextGuard(contextWindow), memoryRecallStep(memoryRecall, system), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
             stopWhen: [stepCountIs(turnBudget), hasToolCall("image_generation")],
         });
 
@@ -1197,7 +1198,7 @@ ${skillsList}
         // Log only — throwing here crashed the process (see stream-error.ts).
         onError: onChatStreamError,
         // todo allow configuring the step budget per skill
-        prepareStep: composePrepareSteps(contextGuard(contextWindow), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
+        prepareStep: composePrepareSteps(contextGuard(contextWindow), memoryRecallStep(memoryRecall, system), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
         stopWhen: [stepCountIs(turnBudget), hasToolCall("image_generation")],
     });
 
