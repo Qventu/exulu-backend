@@ -1,6 +1,6 @@
 import { officeToText } from "@SRC/utils/office-text";
 import type { ExuluConfig } from "./app";
-import { pdfPageCount } from "@SRC/templates/tools/document-render-helpers";
+import { convertOfficeToPdf, isPresentationFormat, pdfPageCount } from "@SRC/templates/tools/document-render-helpers";
 import type { ProgressFn } from "./document-cache/progress";
 import type { DocumentProcessorConfig, ProcessedDocument } from "@EE/python/documents/processing/doc_processor.ts";
 import { processWideLimiters, type ProviderLimiters } from "@EE/python/documents/processing/limits.ts";
@@ -91,6 +91,7 @@ export type ExtractDocumentInput = {
   process?: DocumentProcess;
   officeParse?: (bytes: Buffer) => Promise<string>;
   countPages?: (bytes: Buffer) => Promise<number>;
+  toPdf?: (bytes: Buffer, ext: string) => Promise<Buffer>;
 };
 
 type DocumentProcess = (input: {
@@ -132,7 +133,20 @@ const defaultOfficeParse = (bytes: Buffer): Promise<string> => officeToText(byte
 
 export async function extractDocument(input: ExtractDocumentInput): Promise<ExtractedDocument> {
   const config = input.exuluConfig?.attachments?.documentProcessor;
+  const original = input;
   if (config) {
+    // A presentation becomes a PDF here already, not only inside the processor:
+    // the page cap below must count its slides before any OCR is paid for.
+    const ext = input.filename.slice(input.filename.lastIndexOf(".")).toLowerCase();
+    if (isPresentationFormat(ext)) {
+      try {
+        const pdf = await (input.toPdf ?? convertOfficeToPdf)(input.bytes, ext);
+        input = { ...input, bytes: pdf, filename: `${input.filename.slice(0, -ext.length)}.pdf` };
+      } catch (error) {
+        // No PDF: the processor will try on its own and the text-layer fallback below still applies.
+        console.warn(`[EXULU] Could not render ${input.filename} to PDF:`, error instanceof Error ? error.message : String(error));
+      }
+    }
     if (input.filename.toLowerCase().endsWith(".pdf")) {
       const forTool = input.maxPages !== undefined;
       const maxPages = input.maxPages ?? attachmentMaxPages();
@@ -147,7 +161,7 @@ export async function extractDocument(input: ExtractDocumentInput): Promise<Extr
         console.warn(`[EXULU] ${input.filename} has ${pageCount} pages, over the ${forTool ? "document" : "attachment"} cap of ${maxPages}; not read.`);
         return {
           pages: [],
-          text: (forTool ? tooLongForToolNotice : tooLongNotice)(input.filename, pageCount, maxPages),
+          text: (forTool ? tooLongForToolNotice : tooLongNotice)(original.filename, pageCount, maxPages),
           engine: "document-processor",
           tooLong: { pageCount, maxPages },
         };
@@ -183,7 +197,8 @@ export async function extractDocument(input: ExtractDocumentInput): Promise<Extr
       );
     }
   }
-  const text = (await (input.officeParse ?? defaultOfficeParse)(input.bytes)).trim();
+  // The fallback reads the file as uploaded, not the rendered PDF: officeparser gets speaker notes from a deck.
+  const text = (await (input.officeParse ?? defaultOfficeParse)(original.bytes)).trim();
   return { pages: [{ page: 1, text }], text, engine: "officeparser" };
 }
 
