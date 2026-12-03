@@ -71,6 +71,56 @@ describe("extractDocument", () => {
   });
 });
 
+describe("presentations", () => {
+  const deck = Buffer.from("PK fake pptx");
+  const pdf = Buffer.from("%PDF-1.4 rendered deck");
+
+  it("renders a deck to PDF and hands the PDF to the processor", async () => {
+    const process = jest.fn().mockResolvedValue([{ page: 1, content: "Folie 1", headings: [] }, { page: 2, content: "Folie 2", headings: [] }]);
+    const toPdf = jest.fn().mockResolvedValue(pdf);
+
+    const result = await extractDocument({ bytes: deck, filename: "Pitch.Final.PPTX", exuluConfig: withProcessor, process, toPdf, countPages: twoPages, officeParse: jest.fn() });
+
+    expect(toPdf).toHaveBeenCalledWith(deck, ".pptx");
+    expect(process.mock.calls[0][0].file).toBe(pdf);
+    expect(process.mock.calls[0][0].name).toBe("Pitch.Final.pdf");
+    expect(result.engine).toBe("document-processor");
+    expect(result.pages).toHaveLength(2);
+  });
+
+  it("applies the page cap to the slides and names the uploaded file in the notice", async () => {
+    const process = jest.fn();
+    const result = await extractDocument({ bytes: deck, filename: "Riesig.pptx", exuluConfig: withProcessor, process, toPdf: async () => pdf, countPages: async () => 51 });
+
+    expect(process).not.toHaveBeenCalled();
+    expect(result.tooLong).toEqual({ pageCount: 51, maxPages: 50 });
+    expect(result.text).toContain('"Riesig.pptx"');
+  });
+
+  it("falls back to the text of the uploaded deck when rendering and the processor both fail", async () => {
+    const process = jest.fn().mockRejectedValue(new Error("Unsupported file type"));
+    const officeParse = jest.fn().mockResolvedValue("Folientext mit Notizen");
+    const result = await extractDocument({ bytes: deck, filename: "a.odp", exuluConfig: withProcessor, process, officeParse, toPdf: async () => { throw new Error("soffice missing"); } });
+
+    expect(process.mock.calls[0][0].name).toBe("a.odp");
+    expect(officeParse).toHaveBeenCalledWith(deck);
+    expect(result).toMatchObject({ engine: "officeparser", text: "Folientext mit Notizen" });
+  });
+
+  it("does not render anything without a processor", async () => {
+    const toPdf = jest.fn();
+    const result = await extractDocument({ bytes: deck, filename: "a.pptx", toPdf, officeParse: async () => "nur Text" });
+    expect(toPdf).not.toHaveBeenCalled();
+    expect(result.engine).toBe("officeparser");
+  });
+
+  it("after a render, the fallback still reads the uploaded deck, not the PDF", async () => {
+    const officeParse = jest.fn().mockResolvedValue("Notizen");
+    await extractDocument({ bytes: deck, filename: "a.pptx", exuluConfig: withProcessor, process: jest.fn().mockResolvedValue([]), officeParse, toPdf: async () => pdf, countPages: twoPages });
+    expect(officeParse).toHaveBeenCalledWith(deck);
+  });
+});
+
 describe("validateAttachmentsConfig", () => {
   const licensed = { "advanced-document-processing": true };
 

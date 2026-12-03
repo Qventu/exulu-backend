@@ -18,6 +18,7 @@ import type { ResolveOcrInput } from '@SRC/exulu/resolve-ocr';
 import { resolveModel } from '@SRC/exulu/resolve-model';
 import type { ProgressFn } from '@SRC/exulu/document-cache/progress';
 import { ocrConcurrency, type ProviderLimiters } from './limits';
+import { convertOfficeToPdf } from '@SRC/templates/tools/document-render-helpers';
 
 export type DocumentProcessorConfig = {
   vlm?: {
@@ -796,6 +797,20 @@ async function processDocument(
       result = await processImage(buffer, paths, config, verbose, tolerateVisionFailures, onProgress, limiters);
       break;
 
+    // A presentation is rendered to PDF and then read like any PDF, with whatever
+    // processor is configured. The caller does not choose a parser by file type:
+    // slides keep their pictures, charts and screenshots through OCR and the vision pass.
+    case 'pptx':
+    case 'ppt':
+    case 'pptm':
+    case 'odp': {
+      const pdf = await convertOfficeToPdf(buffer, `.${stripped}`);
+      const pdfPath = path.join(tempDir, 'converted.pdf');
+      await fs.promises.writeFile(pdfPath, pdf);
+      result = await processPdf(pdf, { ...paths, source: pdfPath }, config, verbose, tolerateVisionFailures, onProgress, limiters);
+      break;
+    }
+
     // Todo other file types with docx and officeparser
     default:
       throw new Error(`[EXULU] Unsupported file type: ${fileType}`);
@@ -1182,13 +1197,13 @@ export async function documentProcessor({
     let supportedTypes: string[] = [];
     switch (config?.processor.name) {
       case "officeparser":
-        supportedTypes = ['docx', 'pptx', 'xlsx', 'odt', 'odp', 'ods', 'pdf', 'rtf', 'csv', 'md', 'html'];
+        supportedTypes = ['docx', 'pptx', 'ppt', 'pptm', 'xlsx', 'odt', 'odp', 'ods', 'pdf', 'rtf', 'csv', 'md', 'html'];
         break;
       case "liteparse":
         supportedTypes = ['pdf', 'doc', 'docx', 'docm', 'odt', 'rtf', 'ppt', 'pptx', 'pptm', 'odp', 'xls', 'xlsx', 'xlsm', 'ods', 'csv', 'tsv'];
         break;
       case "mistral":
-        supportedTypes = ['pdf', 'docx', 'doc', 'txt', 'md', 'jpg', 'jpeg', 'png', 'gif', 'webp'];
+        supportedTypes = ['pdf', 'docx', 'doc', 'pptx', 'ppt', 'pptm', 'odp', 'txt', 'md', 'jpg', 'jpeg', 'png', 'gif', 'webp'];
         break;
     }
 

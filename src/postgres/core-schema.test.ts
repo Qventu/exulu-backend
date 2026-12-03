@@ -38,6 +38,13 @@ describe("shared_artifacts schema", () => {
   });
 });
 
+describe("shared_artifacts external_access", () => {
+  test("is a boolean defaulting to false, not hidden-required", () => {
+    const f = coreSchemas.get().sharedArtifactsSchema().fields.find((x) => x.name === "external_access");
+    expect(f).toMatchObject({ type: "boolean", default: false });
+  });
+});
+
 describe("transcription_jobs schema (live recording columns)", () => {
   test("declares chunk_count (default 0) and last_chunk_at", () => {
     const schema = coreSchemas.get().transcriptionJobsSchema();

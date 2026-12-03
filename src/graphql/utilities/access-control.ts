@@ -56,10 +56,20 @@ export const applyAccessControl = (
     return query.whereRaw("1 = 0");
   }
 
+  // A request forwarded by the public companion server reads a row only through
+  // an explicit rbac grant (user, role or team). `rights_mode = 'public'`,
+  // `created_by` and "table has no RBAC" grant nothing here, and neither does a
+  // super admin flag: the companion boundary must not depend on who the
+  // forwarded user happens to be.
+  const viaCompanion = user?.via_companion === true;
+  if (viaCompanion && table.RBAC !== true) {
+    return query.whereRaw("1 = 0");
+  }
+
   // If a user is super admin, they can see everything, except if
   // the table is agent_sessions, in which case we always enforce
   // the regular rbac rules set for the session (defaults to private).
-  if (table.name.plural !== "agent_sessions" && user?.super_admin === true) {
+  if (!viaCompanion && table.name.plural !== "agent_sessions" && user?.super_admin === true) {
     return query; // todo roadmap - scoping api users to specific resources
   }
 
@@ -112,7 +122,7 @@ export const applyAccessControl = (
     return query;
   }
 
-  if (user?.super_admin) {
+  if (!viaCompanion && user?.super_admin) {
     return query;
   }
 
@@ -123,9 +133,13 @@ export const applyAccessControl = (
     // New RBAC system
     query = query.where(function (this: any) {
       // Public records
-      this.where(`${prefix}rights_mode`, "public");
+      if (!viaCompanion) {
+        this.where(`${prefix}rights_mode`, "public");
+      }
       if (user) {
-        this.orWhere(`${prefix}created_by`, user.id);
+        if (!viaCompanion) {
+          this.orWhere(`${prefix}created_by`, user.id);
+        }
 
         // Records shared with users via RBAC table
         this.orWhere(function (this: any) {

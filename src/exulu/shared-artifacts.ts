@@ -10,6 +10,7 @@ export type CreateShareInput = {
   password?: string;
   expires_at?: string | null;
   content_type?: string | null;
+  external_access?: unknown;
 };
 
 /** Strip a leading bucket segment so we always store/serve the bare object key. */
@@ -80,6 +81,7 @@ export type UpdateShareInput = {
   rights_mode?: string;
   rbac?: unknown;
   agent_slots?: unknown;
+  external_access?: unknown;
 };
 
 /** One agent bound to a named slot on an artifact's panel. */
@@ -156,6 +158,107 @@ export const readAgentSlots = (value: unknown): AgentSlot[] => {
         })()
       : value;
   return Array.isArray(parsed) ? (parsed as AgentSlot[]) : [];
+};
+
+export const EXTERNAL_LOGIN_ONLY = "External release requires a login share.";
+export const EXTERNAL_NEEDS_TEAM =
+  "External release requires the share to be granted to at least one team.";
+export const EXTERNAL_SUPER_ADMIN_ONLY = "Only a super admin can release an artifact externally.";
+export const EXTERNAL_TEAM_NAME = "external";
+
+/**
+ * Validates the `external_access` flag against the RESULTING state of the
+ * share: its auth mode, its rights_mode and the teams granted on it. Returns an
+ * error text or null. `false` and `undefined` are always valid. A released
+ * share must be a login share scoped to at least one team. The team named
+ * `external` holds self-registered guests, so granting it on an externally
+ * released share would hand the share to anyone who signs up.
+ */
+export const validateExternalAccess = (input: {
+  external_access?: unknown;
+  auth_mode: string;
+  rights_mode?: string | null;
+  teams?: { name: string }[];
+}): string | null => {
+  const flag = input.external_access;
+  if (flag === undefined) return null;
+  if (typeof flag !== "boolean") return "external_access must be a boolean.";
+  if (!flag) return null;
+  if (input.auth_mode !== "regular") return EXTERNAL_LOGIN_ONLY;
+  const teams = input.teams ?? [];
+  if (input.rights_mode !== "teams" || teams.length === 0) return EXTERNAL_NEEDS_TEAM;
+  if (teams.some((t) => String(t.name).trim().toLowerCase() === EXTERNAL_TEAM_NAME)) {
+    return `The team "${EXTERNAL_TEAM_NAME}" holds self-registered guests and cannot be used for external release.`;
+  }
+  return null;
+};
+
+/**
+ * Only a super admin may turn `external_access` on (create, or PATCH from
+ * not-true to true). Turning it off, keeping it, or not touching it is left to
+ * whoever may manage the share. A non-boolean is not a 403 but a 400 from
+ * validateExternalAccess.
+ */
+export const mayChangeExternalRelease = (
+  user: { super_admin?: boolean | null },
+  requested: unknown,
+  current: unknown,
+): boolean => requested !== true || current === true || user.super_admin === true;
+
+/** Names of the teams with the given ids (one small lookup by id). */
+export const teamNamesByIds = async (db: Knex, ids: unknown[]): Promise<{ name: string }[]> => {
+  const clean = ids.filter((id) => id !== undefined && id !== null);
+  if (!clean.length) return [];
+  const rows: { name: string }[] = await db("teams").whereIn("id", clean as any[]).select("name");
+  return rows;
+};
+
+/**
+ * PATCH helpers. The flag that results from body and row is checked against
+ * the resulting auth mode, rights_mode and teams, so a released row moved off
+ * "regular", off `rights_mode: "teams"` or to no team is refused unless the
+ * same body clears the flag. `externalAccessCheckApplies` says whether the
+ * check runs at all (the body names the flag, or the row is released);
+ * `externalAccessNeedsTeams` says whether the teams matter, so the caller
+ * queries them only then.
+ */
+export const externalAccessCheckApplies = (
+  input: UpdateShareInput,
+  row: { external_access?: boolean | null },
+): boolean => input.external_access !== undefined || row.external_access === true;
+
+export const externalAccessNeedsTeams = (
+  input: UpdateShareInput,
+  row: { auth_mode: string; external_access?: boolean | null },
+): boolean => {
+  const mode = input.auth_mode ?? row.auth_mode;
+  const effective = input.external_access !== undefined ? input.external_access : row.external_access === true;
+  return effective === true && mode === "regular";
+};
+
+export const validateExternalAccessUpdate = (
+  input: UpdateShareInput,
+  row: { auth_mode: string; external_access?: boolean | null; rights_mode?: string | null },
+  teams: { name: string }[],
+): string | null => {
+  const mode = input.auth_mode ?? row.auth_mode;
+  const effective = input.external_access !== undefined ? input.external_access : row.external_access === true;
+  return validateExternalAccess({
+    external_access: effective,
+    auth_mode: mode,
+    rights_mode: resultingRightsMode(input, row),
+    teams,
+  });
+};
+
+/** The rights_mode a PATCH leaves on the row (as planShareUpdate writes it). */
+const resultingRightsMode = (
+  input: UpdateShareInput,
+  row: { auth_mode: string; rights_mode?: string | null },
+): string => {
+  const mode = input.auth_mode ?? row.auth_mode;
+  if (mode !== "regular") return "public";
+  return input.rights_mode ?? (row.auth_mode === "regular" ? (row.rights_mode ?? "private") : "private");
 };
 
 export type ShareRowForUpdate = {
@@ -260,16 +363,13 @@ export const planShareUpdate = (
   if (input.content_type !== undefined) patch.content_type = input.content_type;
   patch.password_hash = mode === "password" ? (newPasswordHash ?? row.password_hash) : null;
   if (input.expires_at !== undefined) patch.expires_at = input.expires_at;
-  if (mode === "regular") {
-    patch.rights_mode =
-      input.rights_mode ?? (row.auth_mode === "regular" ? (row.rights_mode ?? "private") : "private");
-  } else {
-    patch.rights_mode = "public";
-  }
+  patch.rights_mode = resultingRightsMode(input, row);
   if (input.agent_slots !== undefined) {
     const slotsResult = validateAgentSlots(input.agent_slots);
     if (slotsResult.ok) patch.agent_slots = slotsResult.slots;
   }
+  // Type and mode compatibility are checked by validateExternalAccessUpdate.
+  if (typeof input.external_access === "boolean") patch.external_access = input.external_access;
   return patch;
 };
 

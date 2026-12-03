@@ -35,6 +35,7 @@ import { resolveAvailableQueues } from "@SRC/graphql/available-queues";
 import { getRequestedFields } from "@SRC/graphql/resolvers/utils";
 import { applyAccessControl, hasAgentsReadAccess, hasAgentsWriteAccess } from "@SRC/graphql/utilities/access-control";
 import { RBACResolver } from "../../../ee/rbac-resolver.ts";
+import { resolveRbacField } from "./rbac-field";
 import { createQueries } from "@SRC/graphql/resolvers";
 import { convertContextToTableDefinition } from "@SRC/graphql/utilities/convert-context-to-table-definition";
 import { getJobsByQueueName } from "../resolvers/job-queues";
@@ -1088,13 +1089,8 @@ type PageInfo {
       if (!resolvers[rbacResolverName]) {
         resolvers[rbacResolverName] = {};
       }
-      resolvers[rbacResolverName].RBAC = async (parent: any, args: any, context: any) => {
-        const { db } = context;
-        const resourceId = parent.id;
-        const entityName = table.name.singular;
-        const rights_mode = parent.rights_mode;
-        return RBACResolver(db, entityName, resourceId, rights_mode);
-      };
+      resolvers[rbacResolverName].RBAC = async (parent: any, args: any, context: any) =>
+        resolveRbacField(table, parent, context);
     }
   }
 

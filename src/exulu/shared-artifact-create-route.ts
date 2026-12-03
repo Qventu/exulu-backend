@@ -10,12 +10,16 @@ import type { Knex } from "knex";
 import type { User } from "@EXULU_TYPES/models/user";
 
 import {
+  EXTERNAL_SUPER_ADMIN_ONLY,
   getSharedArtifactByName,
   hashSharePassword,
+  mayChangeExternalRelease,
   normalizeS3Key,
   ownsObjectKey,
   slugifyShareName,
+  teamNamesByIds,
   validateCreateInput,
+  validateExternalAccess,
 } from "./shared-artifacts";
 import { planDetails, userIdOf } from "./artifact-library";
 
@@ -49,6 +53,26 @@ export function registerCreateShareRoute(app: Express, deps: CreateShareRouteDep
     if (!valid.ok) {
       res.status(400).json({ detail: valid.message });
       return;
+    }
+    if (!mayChangeExternalRelease(auth.user, req.body.external_access, false)) {
+      res.status(403).json({ detail: EXTERNAL_SUPER_ADMIN_ONLY });
+      return;
+    }
+    if (req.body.external_access !== undefined) {
+      const teamIds: unknown[] =
+        req.body.external_access === true && Array.isArray(req.body.rbac?.teams)
+          ? req.body.rbac.teams.map((t: any) => t?.id)
+          : [];
+      const externalError = validateExternalAccess({
+        external_access: req.body.external_access,
+        auth_mode: req.body.auth_mode,
+        rights_mode: req.body.rights_mode ?? "private",
+        teams: await teamNamesByIds(db, teamIds),
+      });
+      if (externalError) {
+        res.status(400).json({ detail: externalError });
+        return;
+      }
     }
     // Title, description, tags, collection, kind (artifact-library.ts). A new
     // share is never born archived, so `archived` is not read here.
@@ -93,6 +117,7 @@ export function registerCreateShareRoute(app: Express, deps: CreateShareRouteDep
         password_hash,
         expires_at: req.body.expires_at ?? null,
         content_type: req.body.content_type ?? null,
+        external_access: req.body.external_access === true,
         rights_mode,
         created_by: auth.user.id,
         ...details.patch,

@@ -65,6 +65,45 @@ export async function convertLegacyOfficeToModern(bytes: Buffer, ext: string): P
 }
 
 /**
+ * Presentations are read as rendered pages, not as extracted text: a slide's
+ * content sits in pictures, charts and screenshots as often as in text boxes.
+ * The document processor therefore turns them into a PDF first and sends that
+ * through the same OCR and vision passes as any other PDF.
+ */
+const PRESENTATION_EXTENSIONS = new Set([".pptx", ".ppt", ".pptm", ".odp"]);
+
+export function isPresentationFormat(ext: string): boolean {
+  return PRESENTATION_EXTENSIONS.has(ext.toLowerCase());
+}
+
+/** Render an Office document to PDF via headless LibreOffice, one page per slide for presentations. */
+export async function convertOfficeToPdf(bytes: Buffer, ext: string): Promise<Buffer> {
+  const dir = await mkdtemp(join(tmpdir(), "exulu-office2pdf-"));
+  try {
+    // LibreOffice picks its import filter from the extension.
+    const inputPath = join(dir, `input${ext.toLowerCase()}`);
+    await writeFile(inputPath, bytes);
+    try {
+      await execFileAsync(
+        "soffice",
+        // Own profile directory: two conversions at once otherwise fight over the user profile lock.
+        [`-env:UserInstallation=file://${join(dir, "profile")}`, "--headless", "--convert-to", "pdf", inputPath, "--outdir", dir],
+        { timeout: 180_000, maxBuffer: MAX_STDOUT_BYTES },
+      );
+    } catch (err: unknown) {
+      throw new Error(`LibreOffice could not convert the "${ext}" file to PDF: ` + (err instanceof Error ? err.message : String(err)));
+    }
+    const outputPath = join(dir, "input.pdf");
+    if (!existsSync(outputPath)) {
+      throw new Error(`LibreOffice produced no PDF for the "${ext}" file`);
+    }
+    return await readFile(outputPath);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/**
  * Extract the text layer of a PDF via poppler's pdftotext.
  * Returns raw stdout: pages separated by form-feed (\f) characters,
  * -layout preserves column/table alignment.

@@ -1,5 +1,6 @@
 import { postgresClient } from "@SRC/postgres/client";
 import { getTableName } from "@SRC/exulu/table-names";
+import { hasCompanionWriteGrant } from "@SRC/exulu/companion/write-grant";
 import type { User } from "@EXULU_TYPES/models/user";
 
 /**
@@ -17,6 +18,15 @@ export const checkItemWriteAccess = async (
 ): Promise<boolean> => {
   if (!user) {
     return false;
+  }
+  // A request forwarded by the public companion server writes only through an
+  // explicit rbac "write" grant of the kind the row's rights_mode names (user,
+  // role or team). Neither `public`, `private`, the creator, a super admin flag
+  // nor an admin API key counts: the companion boundary must not depend on who
+  // the forwarded user happens to be.
+  if (user.via_companion === true) {
+    const { db } = await postgresClient();
+    return hasCompanionWriteGrant(db, getTableName(context.id), record.id, user, record.rights_mode);
   }
   if (user.super_admin === true) {
     return true;

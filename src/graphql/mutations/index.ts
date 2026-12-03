@@ -51,6 +51,7 @@ import {
 import { parseSettingsInput } from "./transcripts-settings-input";
 import { markSessionSeenForViewer } from "./mark-session-seen";
 import { canWritePublicSkill } from "@SRC/skills/skill-access";
+import { hasCompanionWriteGrant } from "@SRC/exulu/companion/write-grant";
 
 // Same allow-list as utils/check-item-write-access.ts — the modes a client
 // may explicitly set on create.
@@ -333,6 +334,21 @@ export function createMutations(
   const validateWriteAccess = async (id: string, context: any) => {
     try {
       const { db, user } = context;
+      // A request forwarded by the public companion server writes only through
+      // an explicit rbac "write" grant of the kind the row's rights_mode names
+      // (user, role or team): no public/private/creator shortcut, no super
+      // admin bypass, no "table has no RBAC".
+      if (user.via_companion === true) {
+        const row =
+          table.RBAC === true
+            ? await db.from(tableNamePlural).select(["rights_mode"]).where({ id }).first()
+            : undefined;
+        const grant =
+          !!row &&
+          (await hasCompanionWriteGrant(db, table.name.singular, id, user, row.rights_mode));
+        if (grant) return true;
+        throw new Error("Insufficient permissions to edit this record");
+      }
       if (user.super_admin === true) {
         return true; // todo roadmap - scoping api users to specific resources
       }
@@ -878,6 +894,21 @@ export function createMutations(
     [`${tableNamePlural}UpdateOneById`]: async (_, args, context, info) => {
       const { db, req } = context;
       let { id, input } = args;
+
+      // The companion server may edit content, never who may see or change a
+      // row, nor its id. Refused loudly (not stripped) and before anything is
+      // written.
+      if (
+        context.user?.via_companion === true &&
+        ["rights_mode", "RBAC", "created_by", "id"].some((key) =>
+          Object.prototype.hasOwnProperty.call(input ?? {}, key),
+        )
+      ) {
+        throw new Error("Access rights of a row cannot be changed through the companion server.");
+      }
+      if (context.user?.via_companion === true && args.generateEmbeddings === true) {
+        throw new Error("Embedding generation cannot be requested through the companion server.");
+      }
 
       await validateCreateOrRemoveSuperAdminPermission(tableNamePlural, input, req);
 
