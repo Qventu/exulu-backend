@@ -15,8 +15,8 @@ import { getRequestedFields } from "./utils";
 import { Knex as KnexType } from "knex";
 import type { User } from "@EXULU_TYPES/models/user";
 import { applySorting } from "./apply-sorting";
-import { assertAllowedField } from "./field-allow-list";
 import { applyFiltersGrouped } from "./apply-filters";
+import { buildStatisticsQuery, mapStatisticsRows } from "./statistics";
 import { exuluApp } from "@SRC/exulu/app/singleton";
 import type { ExuluAgent } from "@EXULU_TYPES/models/agent";
 import { checkRecordAccess } from "@SRC/utils/check-record-access";
@@ -331,53 +331,14 @@ export function createQueries(
     },
     // Add generic statistics query for all tables
     [`${tableNamePlural}Statistics`]: async (_, args, context) => {
-      const { filters = [], groupBy, limit = 10 } = args;
-      const { db } = context;
-
-      let query = db(tableNamePlural);
-      query = applyFiltersGrouped(query, filters, table);
-      query = applyAccessControl(table, query, context.user);
-
-      query = query.limit(limit);
-
-      // Group by the specified field and count
-      if (groupBy) {
-        assertAllowedField(table, groupBy, "group");
-        query = query.select(groupBy).groupBy(groupBy);
-
-        // if table is tracking, then instead of counting we sum the total column
-        if (tableNamePlural === "tracking") {
-          query = query.sum("total as count");
-        } else {
-          query = query.count("* as count");
-        }
-        const results = await query;
-        return results.map((r) => ({
-          group: r[groupBy],
-          count: r.count ? Number(r.count) : 0,
-        }));
-      } else {
-        // Just return total count
-        // if table is tracking, then instead of counting we sum the total column
-        if (tableNamePlural === "tracking") {
-          query = query.sum("total as count");
-          const [{ count }] = await query.sum("total as count");
-          return [
-            {
-              group: "total",
-              count: count ? Number(count) : 0,
-            },
-          ];
-        } else {
-          const [{ count }] = await query.count("* as count");
-          return [
-            {
-              group: "total",
-              count: count ? Number(count) : 0,
-            },
-          ];
-        }
-      }
+      const query = buildStatisticsQuery(
+        context.db,
+        table,
+        tableNamePlural,
+        args,
+        context.user,
+      );
+      return mapStatisticsRows(await query, args);
     },
   };
   if (table.type === "items") {

@@ -12,6 +12,7 @@ const table: ExuluTableDefinition = {
   fields: [
     { name: "chunks_count", type: "number" },
     { name: "name", type: "text" },
+    { name: "amount", type: "decimal" },
   ],
 } as ExuluTableDefinition;
 
@@ -79,5 +80,25 @@ describe("applyFiltersGrouped", () => {
     expect(sql).toContain('"name" = \'a\'');
     expect(sql).toContain('or ');
     expect(sql.startsWith('select * from "products_items" where (')).toBe(true);
+  });
+});
+
+describe("decimal filters", () => {
+  it("compiles gt and lt to plain comparisons", () => {
+    const sql = applyFiltersGrouped(
+      knex("products_items"),
+      [{ amount: { gt: "100", lt: "200.5" } }],
+      table,
+    ).toString();
+    expect(sql).toContain(`"amount" > '100'`);
+    expect(sql).toContain(`"amount" < '200.5'`);
+  });
+});
+
+describe("decimal lte zero", () => {
+  it.each([["0"], [0]])("compiles lte %p to a plain comparison without the null quirk", (value) => {
+    const sql = applyFiltersGrouped(knex("products_items"), [{ amount: { lte: value } }], table).toString();
+    expect(sql).toMatch(/"amount" <= '?0'?/);
+    expect(sql.toLowerCase()).not.toContain("is null");
   });
 });

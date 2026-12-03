@@ -30,7 +30,7 @@ import { createAgenticRetrievalTool } from "@EE/agentic-retrieval/pipeline/index
 import { createKbEditorPickerTool } from "@SRC/templates/tools/context-write-tools";
 import { createCreateProjectPickerTool } from "@SRC/templates/tools/create-project-tool";
 import { createSkillAuthorPickerTool } from "@SRC/templates/tools/skill-author-tools";
-import { GraphQLDate } from "@SRC/graphql/types";
+import { GraphQLDate, GraphQLDecimal } from "@SRC/graphql/types";
 import { resolveAvailableQueues } from "@SRC/graphql/available-queues";
 import { getRequestedFields } from "@SRC/graphql/resolvers/utils";
 import { applyAccessControl, hasAgentsReadAccess, hasAgentsWriteAccess } from "@SRC/graphql/utilities/access-control";
@@ -250,6 +250,8 @@ export function createExuluContextsFilterTypeDefs(table: ExuluTableDefinition): 
   input FilterOperatorDate {
     lte: Date
     gte: Date
+    lt: Date
+    gt: Date
     and: [FilterOperatorDate]
     or: [FilterOperatorDate]
   }
@@ -259,9 +261,23 @@ export function createExuluContextsFilterTypeDefs(table: ExuluTableDefinition): 
     ne: Float
     lte: Float
     gte: Float
+    lt: Float
+    gt: Float
     in: [Float]
     and: [FilterOperatorFloat]
     or: [FilterOperatorFloat]
+  }
+
+  input FilterOperatorDecimal {
+    eq: Decimal
+    ne: Decimal
+    lte: Decimal
+    gte: Decimal
+    lt: Decimal
+    gt: Decimal
+    in: [Decimal]
+    and: [FilterOperatorDecimal]
+    or: [FilterOperatorDecimal]
   }
   
   input FilterOperatorBoolean {
@@ -638,9 +654,15 @@ enum JobStateEnum {
   ${JOB_STATUS_ENUM.cancelled}
 }
 
+enum StatisticsMode {
+  count
+  sum
+  average
+}
+
 type StatisticsResult {
   group: String!
-  count: Int!
+  value: String
 }
 
 type ChunkSourceDocument {
@@ -687,6 +709,7 @@ export function createSDL(
   let typeDefs = `
     scalar JSON
     scalar Date
+    scalar Decimal
 
     type RBACData {
       type: String!
@@ -742,6 +765,7 @@ export function createSDL(
   const resolvers = {
     JSON: GraphQLJSON,
     Date: GraphQLDate,
+    Decimal: GraphQLDecimal,
     Query: {},
     Mutation: {},
   };
@@ -767,7 +791,7 @@ export function createSDL(
       ${tableNameSingular}ByIds(ids: [ID!]!): [${tableNameSingular}]!
       ${tableNamePlural}Pagination(limit: Int, page: Int, filters: [Filter${tableNameSingularUpperCaseFirst}], sort: SortBy): ${tableNameSingularUpperCaseFirst}PaginationResult
       ${tableNameSingular}One(filters: [Filter${tableNameSingularUpperCaseFirst}], sort: SortBy): ${tableNameSingular}
-      ${tableNamePlural}Statistics(filters: [Filter${tableNameSingularUpperCaseFirst}], groupBy: String, limit: Int): [StatisticsResult]!
+      ${tableNamePlural}Statistics(filters: [Filter${tableNameSingularUpperCaseFirst}], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
     `;
     if (table.type === "items") {
       typeDefs += `

@@ -89,21 +89,25 @@ At runtime the entry expands into concrete tools per selected knowledge base, na
 | `update_<context>_item` | Changes an existing item, found by its `id` or `external_id`; only the fields passed change, the others keep their values. Needs **Update**. |
 | `get_<context>_item` | Reads one item by its `id` or `external_id` and returns its fields as JSON. |
 | `find_<context>_items` | Returns the items matching a structured filter, as a JSON array. |
+| `statistics_<context>_items` | Counts items, or sums or averages a `number` or `decimal` field, optionally grouped by one field, with the same `where` filter as `find`. Returns up to 1000 groups by default (10,000 at most) and says when more existed. |
 
-A knowledge base the agent may write is a knowledge base it may read: the two read tools arrive with the first write switch, have no configuration of their own, and — unlike the write tools — **never ask for approval**, because they change nothing. Skip approval does not apply to them. Before they existed, an agent could only read an item back by calling update with a patch that changed nothing, which asked the user to approve a write for a read.
+A knowledge base the agent may write is a knowledge base it may read: the three read tools arrive with the first write switch, have no configuration of their own, and — unlike the write tools — **never ask for approval**, because they change nothing. Skip approval does not apply to them. Before they existed, an agent could only read an item back by calling update with a patch that changed nothing, which asked the user to approve a write for a read.
 
 Both read tools take an optional **`fields`** array that narrows the output to the fields it names — `id` always comes back, whether you name it or not. Omitted, `get` returns everything readable on the item, and `find` returns `id`, `updatedAt`, `name`, `description`, `tags`, `external_id` and the context's own non-file fields; `createdAt`, `rights_mode` and `archived` come back from `find` only when asked for by name. `find` also takes **`limit`**: 20 by default, 50 at most — a larger number is clamped, not refused. Neither tool ever exposes a `hidden` field: not in the output, not in `fields`, not as a filter.
 
 #### Filtering with `find`
 
-`where` maps a field name to one object of operators, and several fields are combined with AND. Six operators are available:
+`where` maps a field name to one object of operators, and several fields are combined with AND. The statistics tool takes the same `where`. Eight operators are available:
 
 | Operator | Matches |
 | --- | --- |
 | `eq`, `ne` | equal to / not equal to the value |
 | `in` | any value from a list |
-| `contains` | a substring for text and enum fields, containment for `json` — not available on number, boolean, date or uuid fields |
-| `gte`, `lte` | at least / at most — numbers and dates (`lte` with `0` also matches items where the field is empty) |
+| `contains` | a substring for text and enum fields, containment for `json` — not available on number, decimal, boolean, date or uuid fields |
+| `gte`, `lte` | at least / at most — not available on json or uuid fields (on a `number` or `date` field, `lte` with `0` also matches items where the field is empty; on a `decimal` field it does not) |
+| `gt`, `lt` | greater than / less than — number, decimal and date fields only |
+
+A `decimal` value is a plain number such as `"1234.56"`: an optional `-`, digits, and a `.` with at most 4 decimals. A value with thousands separators, a decimal comma or an exponent (`"1.000,50"`, `"1e3"`) is refused, naming the field.
 
 ```json
 {

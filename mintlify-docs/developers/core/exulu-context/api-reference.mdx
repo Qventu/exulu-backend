@@ -354,6 +354,38 @@ const guides = await context.getItems({
 });
 ```
 
+### statistics()
+
+Counts items, or sums or averages a `number` or `decimal` field, optionally grouped by one field. The GraphQL `{context}_itemsStatistics` query and the generated `statistics_<ctx>_items` agent tool both run on it.
+
+```typescript
+statistics(
+  args: {
+    filters?: any[];
+    groupBy?: string;
+    limit?: number;                       // default 10, clamped to 10000
+    mode?: "count" | "sum" | "average";   // default "count"
+    field?: string;                       // required for sum and average
+  },
+  user?: User,
+  role?: string,
+): Promise<{ group: string; value: string | null }[]>
+```
+
+`value` is a string in every mode: an integer string for `count`, a decimal string rounded to 4 decimals for `sum` and `average`, and `null` for an average over no rows. Without `groupBy` the result is one row with `group: "total"`. Filters and access control are the same in every mode. An invalid `mode`, `field`, `groupBy` or `limit` throws `StatisticsArgsError` (a `groupBy` that is not an allowed field with the message `Cannot group by "..."`). A field marked `hidden` in `groupBy` or `field` is refused with a `StatisticsArgsError`, so a write-only value cannot be derived from the result. `StatisticsArgsError`, `StatisticsArgs`, `StatisticsRow` and `StatisticsMode` are exported from the package.
+
+Omitting `user` applies no access control, as with `getItems`. `group` is a string: a date `groupBy` returns epoch milliseconds (for example `"1730419200000"`), and a decimal `groupBy` returns the padded database form (for example `"1234.5600"`).
+
+`sum` and `average` results are canonical decimal strings (`"1234.56"`, `"12.5"`). `getItems()` and `getItem()` are the one exception: they return a decimal in the padded database form (for example `"1234.5600"`). Pass such a value through `parseDecimal` (exported from the package) to get the canonical form, and never compare amounts by string equality.
+
+```typescript
+const rows = await context.statistics(
+  { mode: "sum", field: "amount", groupBy: "category", filters: [{ booked: { gte: "2026-11-01", lt: "2026-12-01" } }] },
+  user,
+);
+// [{ group: "travel", value: "1234.56" }]
+```
+
 ### deleteAll()
 
 Deletes every item, every chunk, and — when the entity layer is on — every entity in the context.

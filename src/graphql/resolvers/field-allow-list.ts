@@ -26,12 +26,12 @@ export function groupableFields(table: ExuluTableDefinition): Set<string> {
  *
  * @param table   - The ExuluTableDefinition for the table being queried.
  * @param fieldName - The raw user-supplied field name (no table prefix).
- * @param label   - Human-readable label for the error message ("group" | "sort").
+ * @param label   - Human-readable label for the error message ("group" | "sort" | "aggregate").
  */
 export function assertAllowedField(
   table: ExuluTableDefinition,
   fieldName: string,
-  label: "group" | "sort",
+  label: "group" | "sort" | "aggregate",
 ): void {
   const allowed = groupableFields(table);
   if (!allowed.has(fieldName)) {

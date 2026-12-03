@@ -29,8 +29,16 @@ import type { VectorMethod } from "@EXULU_TYPES/models/vector-methods";
 import { vectorSearch, type VectorSearchChunkResult } from "@SRC/graphql/resolvers/vector-search";
 import { convertContextToTableDefinition } from "@SRC/graphql/utilities/convert-context-to-table-definition";
 import { applyFiltersGrouped } from "@SRC/graphql/resolvers/apply-filters";
+import {
+  buildStatisticsQuery,
+  mapStatisticsRows,
+  StatisticsArgsError,
+  type StatisticsArgs,
+  type StatisticsRow,
+} from "@SRC/graphql/resolvers/statistics";
 import { applyAccessControl } from "@SRC/graphql/utilities/access-control";
 import { mapType } from "@SRC/utils/map-types";
+import { normalizeDecimalFields, normalizeProcessorResult } from "./normalize-decimal-fields";
 import { bullmqDecorator } from "@EE/queues/decorator";
 import type { ExuluEntitiesConfig, EntityFilter, EntityInsights } from "./entities/types";
 import {
@@ -354,6 +362,8 @@ export class ExuluContext {
     // fts is a generated column (tsvector GENERATED ALWAYS AS ... STORED)
     // and Postgres rejects any explicit update to it.
     delete processorResult.fts;
+    // A processor's decimal value is refused, never rounded by Postgres.
+    normalizeProcessorResult(this.fields, processorResult);
 
     // Update the item in the db with the processor result
     await db
@@ -709,6 +719,8 @@ export class ExuluContext {
       throw new Error(createValidation.message);
     }
 
+    normalizeDecimalFields(this.fields, item);
+
     // Check for each field if it is a json field, and if
     // so, check if it is an object or array and convert
     // it to a string.
@@ -787,7 +799,7 @@ export class ExuluContext {
             .from(getTableName(this.id))
             .where({ id: results[0].id })
             .update({
-              ...processorResult,
+              ...normalizeProcessorResult(this.fields, processorResult),
             });
 
           if (processor.config?.generateEmbeddings) {
@@ -871,6 +883,8 @@ export class ExuluContext {
     // `record` (the pre-update row) per the existing comment there.
     const values = prepared.values as Item;
 
+    normalizeDecimalFields(this.fields, values);
+
     // Check for each field if it is a json field, and if
     // so, check if it is an object or array and convert
     // it to a string.
@@ -947,7 +961,7 @@ export class ExuluContext {
             .from(getTableName(this.id))
             .where({ id: record.id })
             .update({
-              ...processorResult,
+              ...normalizeProcessorResult(this.fields, processorResult),
             });
 
           if (processor.config?.generateEmbeddings) {
@@ -1097,6 +1111,50 @@ export class ExuluContext {
     }
     const items = await query;
     return items;
+  };
+
+  /**
+   * Count, sum or average over this context's items, optionally grouped by one
+   * field. Same filters and access control as the GraphQL `<ctx>_itemsStatistics`
+   * query; `user`/`role` are applied exactly as in getItems.
+   */
+  public statistics = async (
+    args: StatisticsArgs,
+    user?: User,
+    role?: string,
+  ): Promise<StatisticsRow[]> => {
+    // convertContextToTableDefinition drops `hidden`, so the builder's column
+    // allow-list would accept a write-only field. Refuse it here, where the
+    // context's own field definitions are known.
+    const isHidden = (name: string | undefined): boolean =>
+      name !== undefined &&
+      (this.fields ?? []).some(
+        (field) => field.hidden === true && (field.name === name || sanitizeName(field.name) === name),
+      );
+    if (isHidden(args.groupBy)) {
+      throw new StatisticsArgsError(`Cannot group by "${args.groupBy}".`);
+    }
+    if (isHidden(args.field)) {
+      throw new StatisticsArgsError(`Cannot aggregate by "${args.field}".`);
+    }
+    const { db } = await postgresClient();
+    const tableDefinition = convertContextToTableDefinition(this);
+    // No user: no access control, as in getItems (the builder always applies it,
+    // so an unrestricted caller is expressed as a super admin). Otherwise fold a
+    // bare role id into user.role.id so the "roles" rights_mode branch works.
+    const acUser: User = user
+      ? role && (!user.role || user.role.id !== role)
+        ? ({ ...user, role: { ...(user.role ?? ({} as any)), id: role } } as User)
+        : user
+      : ({ super_admin: true } as User);
+    const query = buildStatisticsQuery(
+      db,
+      tableDefinition,
+      tableDefinition.name.plural,
+      args,
+      acUser,
+    );
+    return mapStatisticsRows(await query, args);
   };
 
   public embeddings = {

@@ -183,3 +183,8 @@ export { ExuluRecall } from "./exulu/recall/public";
 // the built one reaches the fit and the backfill through these.
 export { backfillCoordinates, fitContextProjection, listFittableContexts } from "./exulu/projection/fit";
 export { PROJECTION_VERSION } from "./exulu/projection/constants";
+
+// Decimal fields and context statistics.
+export { parseDecimal } from "./utils/decimal";
+export { StatisticsArgsError } from "./graphql/resolvers/statistics";
+export type { StatisticsArgs, StatisticsRow, StatisticsMode } from "./graphql/resolvers/statistics";

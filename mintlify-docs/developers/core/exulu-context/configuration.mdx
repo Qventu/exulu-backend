@@ -75,7 +75,7 @@ type ExuluContextFieldDefinition = {
 </ParamField>
 
 <ParamField path="fields[].type" type="ExuluFieldTypes" required>
-  One of `text`, `longText`, `shortText`, `number`, `boolean`, `code`, `json`, `enum`, `markdown`, `file`, `date`, `uuid`. See the type table below for the Postgres column each maps to.
+  One of `text`, `longText`, `shortText`, `number`, `decimal`, `boolean`, `code`, `json`, `enum`, `markdown`, `file`, `date`, `uuid`. See the type table below for the Postgres column each maps to.
 </ParamField>
 
 <ParamField path="fields[].editable" type="boolean">
@@ -132,11 +132,41 @@ fields: [
 | `text`, `longText`, `code`, `markdown`, `enum` | `TEXT` |
 | `shortText` | `VARCHAR(100)` |
 | `number` | `FLOAT` |
+| `decimal` | `NUMERIC(20,4)` |
 | `boolean` | `BOOLEAN` (defaults to `false`) |
 | `json` | `JSONB` |
 | `date` | `TIMESTAMP` |
 | `uuid` | `UUID` |
 | `file` | `TEXT` — stored as `<name>_s3key` holding the S3 object key |
+
+### Decimal fields
+
+Use `decimal` for money and other values where rounding errors are not acceptable. `number` is a floating point column and can drift (`0.1 + 0.2`); `decimal` is stored exactly as `numeric(20,4)`.
+
+- Values travel as strings in their canonical form, for example `"1234.56"` or `"12.5"`: in GraphQL (scalar `Decimal`), in the agent tools and in API responses.
+- The one exception: `ExuluContext.getItems()` and `getItem()` return a decimal in the padded database form, for example `"1234.5600"`. Pass it through `parseDecimal` (exported from the package) to get the canonical form. Never compare amounts by string equality.
+- A value has an optional `-`, digits, and an optional `.` followed by 1 to 4 digits. Values with more than 4 decimals, or more than 16 integer digits, are rejected. They are never rounded.
+- Write tools and the GraphQL input accept a string or a number. A number is converted to its string form; prefer strings for amounts.
+- Filters offer `eq`, `ne`, `in`, `gte`, `lte`, `gt` and `lt`.
+- CSV import accepts a decimal comma (`1234,56`).
+- `decimal` fields can be summed and averaged with the statistics query and tool; see [Conventions](/api-reference/graphql/conventions#worked-example-statistics).
+- Changing an existing `number` field to `decimal` does not change its column: init never alters a column's type, and logs a warning naming the column instead. Until you run `ALTER TABLE "<table>" ALTER COLUMN "<column>" TYPE numeric(20,4);` yourself, the values are not exact.
+
+```typescript
+{ name: "amount", type: "decimal" }
+```
+
+## Generated agent tools
+
+For each context an agent can read, three tools are generated: `get_<ctx>_item`, `find_<ctx>_items` and `statistics_<ctx>_items`. None of them needs approval.
+
+`statistics_<ctx>_items` counts items, or sums or averages a `number` or `decimal` field, optionally grouped by one field. It takes `mode` (`count`, `sum` or `average`), `field`, `where` (the same filter object as the find tool), `group_by` and `limit`.
+
+```json
+{ "mode": "sum", "field": "amount", "group_by": "category", "where": { "booked": { "gte": "2026-11-01", "lt": "2026-12-01" } } }
+```
+
+The result is `Statistics for N group(s): [{"group":"travel","value":"1234.56"}]`. `value` is a string in every mode. The tool returns up to 1000 groups by default (maximum 10,000) and says so when the result was cut off. It applies the same access control as the find tool and refuses a `hidden` field in `group_by` or `field`. To split by a second field, call it once per value with a filter; for a period, filter a date field with `gte` and `lt`.
 
 ## Embedder
 
