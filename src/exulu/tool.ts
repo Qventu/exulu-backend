@@ -3,7 +3,7 @@ import type { Tool } from "ai";
 import { tool } from "ai";
 import { z } from "zod";
 import type { ExuluConfig } from "./app";
-import type { ReadingStatus } from "./document-cache/progress";
+import type { ReadingStatus, ToolProgress } from "./document-cache/progress";
 import type { User } from "@EXULU_TYPES/models/user";
 import { sanitizeName } from "@SRC/utils/sanitize-name";
 import { randomUUID } from "node:crypto";
@@ -146,6 +146,9 @@ export class ExuluTool {
           // Interim "reading document" progress: the AI SDK shows it as a preliminary
           // result; the last yielded value is the real one.
           | ReadingStatus
+          // Generic interim progress (`yield toolProgress("Step", done, total)`): shown as a
+          // progress bar on the tool card, never sent to the model.
+          | ToolProgress
         >;
   }) {
     // Guard for JS consumers (no compile-time check) and for any cast that

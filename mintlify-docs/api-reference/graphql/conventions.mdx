@@ -17,7 +17,7 @@ Operations are named from the entity's **singular** and **plural** table names. 
 | `{singular}ByIds` | `(ids: [ID!]!): [{singular}]!` | Batch fetch by IDs |
 | `{singular}One` | `(filters: [Filter{Singular}], sort: SortBy): {singular}` | First record matching filters |
 | `{plural}Pagination` | `(limit: Int, page: Int, filters: [Filter{Singular}], sort: SortBy): {Singular}PaginationResult` | Paginated list |
-| `{plural}Statistics` | `(filters: [Filter{Singular}], groupBy: String, limit: Int): [StatisticsResult]!` | Aggregate counts |
+| `{plural}Statistics` | `(filters: [Filter{Singular}], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!` | Count, sum or average, optionally grouped |
 
 For the `agent` entity, the generated fields are (verbatim from the core SDL):
 
@@ -26,7 +26,7 @@ For the `agent` entity, the generated fields are (verbatim from the core SDL):
   agentByIds(ids: [ID!]!): [agent]!
   agentsPagination(limit: Int, page: Int, filters: [FilterAgent], sort: SortBy): AgentPaginationResult
   agentOne(filters: [FilterAgent], sort: SortBy): agent
-  agentsStatistics(filters: [FilterAgent], groupBy: String, limit: Int): [StatisticsResult]!
+  agentsStatistics(filters: [FilterAgent], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
 ```
 
 <Note>
@@ -86,17 +86,29 @@ type PageInfo {
 
 ### Worked example: statistics
 
-`{plural}Statistics` counts records, optionally grouped by a field. Without `groupBy` it returns a single row with `group: "total"`:
+`{plural}Statistics` calculates one number per group, optionally grouped by one field. Without `groupBy` it returns a single row with `group: "total"`. `mode` selects the calculation:
+
+| `mode` | `field` | `value` |
+| --- | --- | --- |
+| `count` (default) | not allowed | Number of matching records |
+| `sum` | required, a `number` or `decimal` field | Sum of the field over the group |
+| `average` | required, a `number` or `decimal` field | Average of the field over the group; `null` when no record matches |
+
+Every mode applies the same `filters` and the same access control. Sums and averages are rounded to 4 decimals. To cover a period, filter a date field with `gte` and `lt`. There is no date bucketing, and no minimum or maximum. To split by a second field, run one filtered query per value.
 
 <Note>
-`groupBy` must name a defined, non-hidden field (or one of the always-allowed synthetic fields `id`, `createdAt`, `updatedAt`). Passing a hidden field name or an unknown column name causes the resolver to throw: `Cannot group by "{field}".` — no rows are returned.
+`groupBy` must name a defined field (or one of the always-allowed synthetic fields `id`, `createdAt`, `updatedAt`). An unknown column name causes the resolver to throw: `Cannot group by "{field}".` — no rows are returned. An invalid `mode`/`field` combination is rejected with an error message.
 </Note>
+
+<Warning>
+`value` is always a string, in every mode (the count arrives as an integer string such as `"14"`). The previous `count: Int!` field was renamed to `value` and is now a string; wrap it in `Number()` where you need arithmetic. Keep `decimal` sums as strings if you need exact values.
+</Warning>
 
 ```graphql
 query {
   agentsStatistics(groupBy: "category", limit: 10) {
     group
-    count
+    value
   }
 }
 ```
@@ -105,17 +117,43 @@ query {
 {
   "data": {
     "agentsStatistics": [
-      { "group": "assistants", "count": 14 },
-      { "group": "automation", "count": 6 }
+      { "group": "assistants", "value": "14" },
+      { "group": "automation", "value": "6" }
     ]
   }
 }
 ```
 
+Summing a `decimal` field for one month, grouped by another field (here a context with `amount` and `booked` fields):
+
 ```graphql
+query {
+  transactions_itemsStatistics(
+    mode: sum
+    field: "amount"
+    groupBy: "category"
+    filters: [{ booked: { gte: "2026-11-01", lt: "2026-12-01" } }]
+  ) {
+    group
+    value
+  }
+}
+```
+
+```json
+{ "data": { "transactions_itemsStatistics": [ { "group": "travel", "value": "1234.56" } ] } }
+```
+
+```graphql
+enum StatisticsMode {
+  count
+  sum
+  average
+}
+
 type StatisticsResult {
   group: String!
-  count: Int!
+  value: String
 }
 ```
 
@@ -273,8 +311,9 @@ input FilterOperatorstatusEnum {
 | Column type | Operator input | Operators |
 | --- | --- | --- |
 | String | `FilterOperatorString` | `eq`, `ne`, `in`, `contains`, `and`, `or` |
-| Date | `FilterOperatorDate` | `lte`, `gte`, `and`, `or` |
-| Float | `FilterOperatorFloat` | `eq`, `ne`, `lte`, `gte`, `in`, `and`, `or` |
+| Date | `FilterOperatorDate` | `lte`, `gte`, `lt`, `gt`, `and`, `or` |
+| Float | `FilterOperatorFloat` | `eq`, `ne`, `lte`, `gte`, `lt`, `gt`, `in`, `and`, `or` |
+| Decimal | `FilterOperatorDecimal` | `eq`, `ne`, `lte`, `gte`, `lt`, `gt`, `in`, `and`, `or` (values are `Decimal` strings such as `"1234.56"`) |
 | Boolean | `FilterOperatorBoolean` | `eq`, `ne`, `in`, `and`, `or` |
 | JSON | `FilterOperatorJSON` | `eq`, `ne`, `in`, `contains` (PostgreSQL containment) |
 | Enum | `FilterOperator{name}Enum` | `eq`, `ne`, `in`, `and`, `or` |

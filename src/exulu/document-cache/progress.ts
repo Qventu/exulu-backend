@@ -30,6 +30,40 @@ export function isInterimToolStatus(value: unknown): value is ReadingStatus {
 }
 
 /**
+ * Generic interim progress any tool may yield from a generator `execute` while it works. The chat shows it as a
+ * progress bar on the tool card (a real bar with `done` and `total`, an indeterminate one without) with `label` as
+ * the current step. Never model-facing and never the result: the last value that is not progress is the result.
+ */
+export type ToolProgress = {
+  status: "progress";
+  label?: string;
+  done?: number;
+  total?: number;
+};
+
+const TOOL_PROGRESS_KEYS = new Set(["status", "label", "done", "total"]);
+const isCount = (v: unknown): boolean => v === undefined || (typeof v === "number" && Number.isFinite(v) && v >= 0);
+
+/** Full-shape check: only these keys, so a real output that merely has `status: "progress"` plus data is a result. */
+export function isToolProgress(value: unknown): value is ToolProgress {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  if (v.status !== "progress") return false;
+  if (!Object.keys(v).every((k) => TOOL_PROGRESS_KEYS.has(k))) return false;
+  return (v.label === undefined || typeof v.label === "string") && isCount(v.done) && isCount(v.total);
+}
+
+/** `yield toolProgress("Reading lines", 40, 217)` inside a generator `execute`. */
+export function toolProgress(label?: string, done?: number, total?: number): ToolProgress {
+  return {
+    status: "progress",
+    ...(label !== undefined ? { label } : {}),
+    ...(done !== undefined ? { done } : {}),
+    ...(total !== undefined ? { total } : {}),
+  };
+}
+
+/**
  * At most one call per `ms`; the first call of each phase and a final one
  * (pagesDone === pagesTotal) always pass.
  */

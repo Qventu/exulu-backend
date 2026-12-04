@@ -14,6 +14,9 @@ export const mapExuluFieldTypesToGraphqlTypes = (field: any) => {
     case "number":
       type = "Float";
       break;
+    case "decimal":
+      type = "Decimal";
+      break;
     case "boolean":
       type = "Boolean";
       break;

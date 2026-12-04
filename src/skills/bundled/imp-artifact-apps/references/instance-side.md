@@ -64,6 +64,7 @@ export const tendersContext = new ExuluContext({
 ```
 
 - Field types: `text`, `shortText` (100 chars), `longText`, `number`,
+  `decimal` (exact, `numeric(20,4)`, a string like `"12.5"` in GraphQL; use for money),
   `boolean`, `date`, `json`, `enum` (+ `enumValues`), `markdown`, `code`,
   `file`, `uuid`. Core columns exist on every context and must not be declared:
   `id`, `name`, `description`, `tags`, `created_by`, `rights_mode`, `createdAt`,

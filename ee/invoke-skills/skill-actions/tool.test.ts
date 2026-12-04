@@ -425,21 +425,30 @@ describe("deriveConnectedContextIds", () => {
     ],
     ["no agentic search, no project, no editor → empty", { contextIds: ALL, editorContextIds: [] }, []],
     [
-      "editor context with both read tools disabled → excluded",
+      "editor context with all three read tools disabled → excluded",
+      {
+        contextIds: ALL,
+        editorContextIds: ["pitches", "rows"],
+        disabledToolIds: new Set(["get_pitches_item", "find_pitches_items", "statistics_pitches_items"]),
+      },
+      ["rows"],
+    ],
+    [
+      "editor context with get and find disabled but statistics enabled → included",
       {
         contextIds: ALL,
         editorContextIds: ["pitches", "rows"],
         disabledToolIds: new Set(["get_pitches_item", "find_pitches_items"]),
       },
-      ["rows"],
+      ["pitches", "rows"],
     ],
     [
-      "editor context with both read tools disabled is still included when the search reaches it",
+      "editor context with all three read tools disabled is still included when the search reaches it",
       {
         contextIds: ALL,
         memoryContextId: "mem",
         editorContextIds: ["pitches"],
-        disabledToolIds: new Set(["get_pitches_item", "find_pitches_items"]),
+        disabledToolIds: new Set(["get_pitches_item", "find_pitches_items", "statistics_pitches_items"]),
         agenticSearch: {},
       },
       ["docs", "pitches", "rows"],

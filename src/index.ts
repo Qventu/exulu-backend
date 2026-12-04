@@ -25,6 +25,8 @@ export { ExuluTool } from "./exulu/tool"
 // What a tool's `artifacts.read(name)` returns and throws (exulu/artifact-reader.ts).
 export { ArtifactReadError } from "./exulu/artifact-reader"
 export type { ArtifactReadResult, ToolArtifacts } from "./exulu/artifact-reader"
+export { toolProgress, isToolProgress } from "./exulu/document-cache/progress"
+export type { ToolProgress } from "./exulu/document-cache/progress"
 export type {
   ExuluAuthConfig,
   ExuluOauthConfig,
@@ -181,3 +183,8 @@ export { ExuluRecall } from "./exulu/recall/public";
 // the built one reaches the fit and the backfill through these.
 export { backfillCoordinates, fitContextProjection, listFittableContexts } from "./exulu/projection/fit";
 export { PROJECTION_VERSION } from "./exulu/projection/constants";
+
+// Decimal fields and context statistics.
+export { parseDecimal } from "./utils/decimal";
+export { StatisticsArgsError } from "./graphql/resolvers/statistics";
+export type { StatisticsArgs, StatisticsRow, StatisticsMode } from "./graphql/resolvers/statistics";

@@ -37,9 +37,25 @@ query ($limit: Int, $page: Int) {
 query ($id: ID!) { tenders_itemsById(id: $id) { id name cockpit } }
 ```
 
+Statistics: `<ctx>_itemsStatistics(filters, groupBy, limit, mode, field)`
+returns `[{ group value }]`. `mode` is `count` (default), `sum` or `average`;
+`sum` and `average` need `field`, a `number` or `decimal` field. `value` is a
+string in every mode, and `limit` defaults to 10 (max 10000). A period is a
+`gte`/`lt` filter on a date field; a split by a second field is one filtered
+query per value.
+
+```graphql
+query { tenders_itemsStatistics(mode: sum, field: "amount", groupBy: "status",
+  filters: [{ deadline: { gte: "2026-11-01", lt: "2026-12-01" } }]) { group value } }
+```
+
+Migration: `count` was renamed to `value` and is now a string; wrap it in
+`Number()` where you need arithmetic.
+
 - Several entries in `filters` are ANDed. Inside one field: `and: [...]`, `or: [...]`.
-- Operators by field type — String: `eq ne in contains`; Float: `eq ne lte gte in`;
-  Date: `lte gte`; Boolean: `eq ne in`; JSON: `eq ne in contains`; enum fields:
+- Operators by field type — String: `eq ne in contains`; Float: `eq ne lt lte gt gte in`;
+  Decimal (values are strings): `eq ne in lte gte lt gt`;
+  Date: `lt lte gt gte`; Boolean: `eq ne in`; JSON: `eq ne in contains`; enum fields:
   `eq ne in`. There is no `like`/`ilike`; `contains` is the substring match.
 - `sort.field` must be a real column (`createdAt`/`updatedAt` and the
   context's own fields; not `created_at`).

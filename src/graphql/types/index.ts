@@ -1,4 +1,5 @@
-import { GraphQLScalarType, Kind } from "graphql";
+import { GraphQLError, GraphQLScalarType, Kind } from "graphql";
+import { parseDecimal } from "@SRC/utils/decimal";
 
 /**
  * Base operator type with comparison operations
@@ -34,6 +35,10 @@ type NumberOperator = BaseOperator<number> & {
   lte?: number;
   /** Greater than or equal to */
   gte?: number;
+  /** Less than */
+  lt?: number;
+  /** Greater than */
+  gt?: number;
 };
 
 /**
@@ -44,6 +49,10 @@ type DateOperator = BaseOperator<Date | string> & {
   lte?: Date | string;
   /** Greater than or equal to */
   gte?: Date | string;
+  /** Less than */
+  lt?: Date | string;
+  /** Greater than */
+  gt?: Date | string;
 };
 
 /**
@@ -123,5 +132,32 @@ export const GraphQLDate = new GraphQLScalarType({
       return new Date(parseInt(ast.value, 10));
     }
     return null;
+  },
+});
+
+const toDecimal = (value: unknown): string => {
+  const parsed = parseDecimal(value);
+  if (!parsed.ok) {
+    throw new GraphQLError(`Invalid Decimal value: ${parsed.reason}`);
+  }
+  return parsed.value;
+};
+
+// Exact decimal (numeric(20,4)). Always a canonical string outside the database; never rounded.
+export const GraphQLDecimal = new GraphQLScalarType({
+  name: "Decimal",
+  description: "Exact decimal with at most 16 integer digits and 4 decimals, transported as a string",
+  serialize(value) {
+    if (value === null || value === undefined) return null;
+    return toDecimal(value);
+  },
+  parseValue(value) {
+    return toDecimal(value);
+  },
+  parseLiteral(ast) {
+    if (ast.kind === Kind.STRING || ast.kind === Kind.INT || ast.kind === Kind.FLOAT) {
+      return toDecimal(ast.value);
+    }
+    throw new GraphQLError(`Invalid Decimal value: not_a_number`);
   },
 });

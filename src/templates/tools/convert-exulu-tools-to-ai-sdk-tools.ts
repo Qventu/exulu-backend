@@ -54,10 +54,12 @@ import { createViewDocumentPageTool } from "./view-document-page-tool";
 import { deriveContextBudget } from "@SRC/exulu/context-budget";
 import { getAuditLogger } from "@SRC/exulu/audit/logger";
 import { emitToolCallAudit } from "@SRC/exulu/audit/emit-tool-call";
-import { isInterimToolStatus } from "@SRC/exulu/document-cache/progress";
+import { isInterimToolStatus, isToolProgress } from "@SRC/exulu/document-cache/progress";
 
 /** Full-shape check, so a real tool output that merely has `status: "reading"` is not mistaken for progress. */
 const isReadingProgress = (value: unknown): boolean => {
+  // Generic progress any tool may yield (`toolProgress(...)`).
+  if (isToolProgress(value)) return true;
   if (!isInterimToolStatus(value)) return false;
   const v = value as unknown as Record<string, unknown>;
   return typeof v.filename === "string" && typeof v.pagesDone === "number" && typeof v.pagesTotal === "number";

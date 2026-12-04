@@ -582,6 +582,17 @@ describe("interim reading status from a generator tool", () => {
     expect(out).toEqual([reading(1), reading(2), finalResult]);
   });
 
+  it("treats generic progress objects as interim: passed through, never guarded, never the result", async () => {
+    const step = (n: number) => ({ status: "progress", label: "Lines", done: n, total: 2 });
+    async function* g() { yield step(1); yield finalResult; yield step(2); }
+    const out = await run(() => g());
+    expect(out.slice(0, 2)).toEqual([step(1), finalResult]);
+    expect(out[out.length - 1]).toBe(finalResult);
+    expect(guardMock).toHaveBeenCalledTimes(1);
+    expect(guardMock.mock.calls[0][0]).toBe(finalResult);
+    expect(auditMock.mock.calls[0][1].output).toBe(finalResult);
+  });
+
   it("keeps the final value as the last yield even if the tool ends on an interim object", async () => {
     async function* trailing() { yield reading(1); yield finalResult; yield reading(2); }
     const out = await run(() => trailing());
@@ -833,7 +844,24 @@ actions:
     expect([...createMock.mock.calls[0][0].connectedContextIds]).toEqual(["docs"]);
   });
 
-  it("connected contexts: an editor context whose read tools are disabled this turn does not count", async () => {
+  it("connected contexts: an editor context whose three read tools are disabled this turn does not count", async () => {
+    await skillFiles("a", { "actions.yaml": ACTIONS });
+    const editorTools = [
+      {
+        id: "knowledge_base_editor",
+        type: "function",
+        config: [{ name: "knowledge_bases", type: "json", variable: JSON.stringify({ docs: { update: true } }) }],
+      },
+    ];
+    await convert({
+      agent: agentWith({ tools: editorTools }),
+      configs: editorTools,
+      disabledTools: ["get_docs_item", "find_docs_items", "statistics_docs_items"],
+    });
+    expect([...createMock.mock.calls[0][0].connectedContextIds]).toEqual([]);
+  });
+
+  it("connected contexts: an editor context whose statistics tool is still enabled counts", async () => {
     await skillFiles("a", { "actions.yaml": ACTIONS });
     const editorTools = [
       {
@@ -847,7 +875,7 @@ actions:
       configs: editorTools,
       disabledTools: ["get_docs_item", "find_docs_items"],
     });
-    expect([...createMock.mock.calls[0][0].connectedContextIds]).toEqual([]);
+    expect([...createMock.mock.calls[0][0].connectedContextIds]).toEqual(["docs"]);
   });
 
   it("connected contexts: the agent's search minus disabled knowledge bases and memory", async () => {

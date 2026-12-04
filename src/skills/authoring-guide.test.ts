@@ -85,13 +85,14 @@ test("the items default-field sentence matches the code's find defaults", () => 
 
 test("the operator restrictions are pinned to the source", () => {
   const source = readFileSync(join(__dirname, "../templates/tools/context-read-tools.ts"), "utf8");
-  expect(source).toContain('CONTAINS_UNSUPPORTED_TYPES = new Set(["number", "boolean", "date", "uuid"])');
+  expect(source).toContain('CONTAINS_UNSUPPORTED_TYPES = new Set(["number", "decimal", "boolean", "date", "uuid"])');
   expect(source).toContain('RANGE_UNSUPPORTED_TYPES = new Set(["json", "uuid"])');
   const fn = /const operatorsForField = [\s\S]*?\n  \}\);/.exec(source)![0];
   expect(fn).toContain('operator === "contains"');
   expect(fn).toContain('operator === "gte" || operator === "lte"');
-  expect(fn.match(/operator ===/g)).toHaveLength(3); // no further restricted operator
-  expect(SKILL_AUTHORING_GUIDE).toContain("`contains` is refused on number, boolean, date and uuid fields, `gte` and `lte` on json and uuid fields");
+  expect(fn).toContain('operator === "gt" || operator === "lt"');
+  expect(fn.match(/operator ===/g)).toHaveLength(5); // no further restricted operator
+  expect(SKILL_AUTHORING_GUIDE).toContain("`contains` is refused on number, decimal, boolean, date and uuid fields, `gte` and `lte` on json and uuid fields (so not on `id`), `gt` and `lt` on every type except number, decimal and date");
 });
 
 test("the guide says actions come from the saved version, and the registration never reads them from disk", () => {

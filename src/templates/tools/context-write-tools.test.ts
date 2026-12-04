@@ -476,6 +476,8 @@ describe("collectKbWriteTools", () => {
       "find_products_items",
       "get_faq_item",
       "get_products_item",
+      "statistics_faq_items",
+      "statistics_products_items",
       "update_products_item",
     ]);
   });
@@ -489,12 +491,14 @@ describe("collectKbWriteTools", () => {
       "create_products_item",
       "find_products_items",
       "get_products_item",
+      "statistics_products_items",
       "update_products_item",
     ]);
     const updateOnly = collectKbWriteTools(agentWith({ products: { create: false, update: true } }), [makeContext()]);
     expect(updateOnly.map((t) => t.id).sort()).toEqual([
       "find_products_items",
       "get_products_item",
+      "statistics_products_items",
       "update_products_item",
     ]);
   });
@@ -518,6 +522,7 @@ describe("collectKbWriteTools", () => {
       update_products_item: true,
       get_products_item: false,
       find_products_items: false,
+      statistics_products_items: false,
     });
   });
 });
@@ -532,8 +537,8 @@ describe("createKbEditorPickerTool", () => {
     expect(picker.config.map((c) => c.type)).toEqual(["json", "boolean"]);
   });
 
-  it("tells the editor that the entry expands into create, update, get and find tools", () => {
-    expect(createKbEditorPickerTool().description).toContain("create, update, get and find");
+  it("tells the editor that the entry expands into create, update, get, find and statistics tools", () => {
+    expect(createKbEditorPickerTool().description).toContain("create, update, get, find and statistics");
   });
 });
 
@@ -641,5 +646,22 @@ describe("the public agent surface gets guest treatment", () => {
     expect(context.getItem).not.toHaveBeenCalled();
     expect(context.updateItem).not.toHaveBeenCalled();
     expect(result.result).toContain("authenticat");
+  });
+});
+
+describe("decimal fields", () => {
+  const decimalContext = () =>
+    makeContext({ fields: [...BASE_FIELDS, { name: "amount", type: "decimal" }] });
+
+  it("accepts a decimal as a string or a number, rejects a boolean, and documents the format", () => {
+    const [createTool] = createContextWriteTools(decimalContext(), { create: true, update: false }, false);
+    const schema = createTool.inputSchema as z.ZodObject<any>;
+    const base = { name: "Widget", price: 1 };
+    expect(schema.safeParse({ ...base, amount: "12.50" }).success).toBe(true);
+    expect(schema.safeParse({ ...base, amount: 12.5 }).success).toBe(true);
+    expect(schema.safeParse({ ...base, amount: true }).success).toBe(false);
+    expect(schema.shape.amount.unwrap().description).toBe(
+      'The amount of the item, as a decimal number with at most 4 decimals, e.g. "1234.56".',
+    );
   });
 });
