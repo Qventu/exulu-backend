@@ -52,6 +52,7 @@ import { parseSettingsInput } from "./transcripts-settings-input";
 import { markSessionSeenForViewer } from "./mark-session-seen";
 import { canWritePublicSkill } from "@SRC/skills/skill-access";
 import { hasCompanionWriteGrant } from "@SRC/exulu/companion/write-grant";
+import { isOwnUserSelfServiceWrite } from "../utilities/user-self-service";
 
 // Same allow-list as utils/check-item-write-access.ts — the modes a client
 // may explicitly set on create.
@@ -331,7 +332,14 @@ export function createMutations(
 ) {
   const tableNamePlural = table.name.plural.toLowerCase();
   const tableNameSingular = table.name.singular.toLowerCase();
-  const validateWriteAccess = async (id: string, context: any) => {
+  // `selfService` is passed by the two update mutations only: the keys of the
+  // input as the client sent it and, for UpdateOne, the filter the row was
+  // found with.
+  const validateWriteAccess = async (
+    id: string,
+    context: any,
+    selfService?: { inputKeys: string[]; where?: unknown },
+  ) => {
     try {
       const { db, user } = context;
       // A request forwarded by the public companion server writes only through
@@ -353,8 +361,21 @@ export function createMutations(
         return true; // todo roadmap - scoping api users to specific resources
       }
 
+      // A person saving their own favourites or personal system prompt does
+      // not need `users: write` — see USER_SELF_SERVICE_FIELDS. Everything
+      // else on the users table stays behind the entity-type gate below.
+      const ownSelfServiceWrite =
+        !!selfService &&
+        isOwnUserSelfServiceWrite({
+          tableNamePlural: table.name.plural,
+          user,
+          rowId: id,
+          ...selfService,
+        });
+
       if (
         !user.super_admin &&
+        !ownSelfServiceWrite &&
         (table.name.plural === "agents" ||
           table.name.plural === "workflow_templates" ||
           table.name.plural === "variables" ||
@@ -731,6 +752,8 @@ export function createMutations(
     [`${tableNamePlural}UpdateOne`]: async (_, args, context, info) => {
       const { db, req } = context;
       let { where, input } = args;
+      // As sent by the client, before RBAC / created_by are stripped below.
+      const inputKeys = Object.keys(input ?? {});
 
       await validateCreateOrRemoveSuperAdminPermission(tableNamePlural, input, req);
 
@@ -774,7 +797,7 @@ export function createMutations(
       if (!item) {
         throw new Error("Record not found");
       }
-      await validateWriteAccess(item.id, context);
+      await validateWriteAccess(item.id, context, { inputKeys, where: where ?? null });
       if (table.type === "items") {
         await assertItemFileKeysReadable({
           input,
@@ -913,7 +936,7 @@ export function createMutations(
       await validateCreateOrRemoveSuperAdminPermission(tableNamePlural, input, req);
 
       // For access-controlled tables, validate write access
-      await validateWriteAccess(id, context);
+      await validateWriteAccess(id, context, { inputKeys: Object.keys(input ?? {}) });
       if (table.type === "items") {
         await assertItemFileKeysReadable({
           input,
