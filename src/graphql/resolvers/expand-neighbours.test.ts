@@ -47,6 +47,8 @@ describe("mergeNeighbours — fetched rows are attached to their result item and
     const a1 = merged.find((c) => c.chunk_id === "a1")!;
     const b6 = merged.find((c) => c.chunk_id === "b6")!;
     expect(a1.item_fields).toEqual({ price: 0, in_stock: false });
+    // A copy, not the hit's own object: changing one never changes the other.
+    expect(a1.item_fields).not.toBe(results[0].item_fields);
     expect("item_fields" in b6).toBe(false);
   });
 });

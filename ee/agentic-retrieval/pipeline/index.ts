@@ -6,7 +6,7 @@ import { ExuluTool } from "@SRC/exulu/tool";
 import { checkLicense } from "@EE/entitlements";
 import { resolveReranker } from "@SRC/exulu/resolve-reranker";
 import { resolveModel } from "@SRC/exulu/resolve-model";
-import { includedSearchFields, truncateItemFields } from "@SRC/exulu/search-fields";
+import { includedSearchFields, withTruncatedItemFields } from "@SRC/exulu/search-fields";
 import { exuluApp } from "@SRC/exulu/app/singleton";
 import { parsePipelineConfig, effectiveKbSettings } from "./config";
 import { resolveProjectScope, type ProjectScope } from "./project-scope";
@@ -71,31 +71,27 @@ function stripSourceReferences(chunk: ChunkWithScore): Partial<ChunkWithScore> {
  * Serialize the cumulative output for yielding. Full chunk content lives ONLY in the
  * top-level `chunks` (what the chat UI cites and the calling agent reads); the per-step
  * chunk copies keep ids/names/metadata for counts and traceability but drop
- * `chunk_content` — serializing the same content twice roughly doubled the tool payload
- * and, across a few calls, overflowed the calling agent's context window.
+ * `chunk_content` and `item_fields` — serializing the same content twice roughly doubled
+ * the tool payload and, across a few calls, overflowed the calling agent's context window.
  *
  * When hideSources is true, also strips source reference fields (item_id, item_name, etc.)
- * from all chunks at both the top-level and per-step level.
+ * from all chunks at both the top-level and per-step level. `item_fields` are content the
+ * admin chose to show, not a source reference, so the top-level chunks keep them (long
+ * strings cut); the chunk objects are never mutated.
  */
 function serializeOutput(result: AgenticRetrievalOutput, hideSources: boolean = false): string {
-  // item_fields are content the admin chose to show, not a source reference, so they
-  // survive hideSources. Long strings are cut here; the chunk objects are never mutated.
-  const withCutFields = <T extends Partial<ChunkWithScore>>(chunk: T): T =>
-    chunk.item_fields ? { ...chunk, item_fields: truncateItemFields(chunk.item_fields) } : chunk;
   return JSON.stringify({
     ...result,
-    chunks: (hideSources ? result.chunks.map(stripSourceReferences) : result.chunks).map(withCutFields),
+    chunks: (hideSources ? result.chunks.map(stripSourceReferences) : result.chunks).map(withTruncatedItemFields),
     steps: result.steps.map((step) =>
       step.chunks.length === 0
         ? step
         : {
             ...step,
             chunks: step.chunks.map((c) =>
-              withCutFields(
-                hideSources
-                  ? { ...stripSourceReferences(c), chunk_content: undefined }
-                  : { ...c, chunk_content: undefined },
-              ),
+              hideSources
+                ? { ...stripSourceReferences(c), chunk_content: undefined, item_fields: undefined }
+                : { ...c, chunk_content: undefined, item_fields: undefined },
             ),
           },
     ),
@@ -244,7 +240,7 @@ export function createAgenticRetrievalTool(opts: {
       },
       {
         name: "show_sources_to_external_users",
-        description: "When disabled, hides source references (item names, IDs, chunk info) from external users and anonymous guests. Sources are stripped from the tool output and the system prompt guidance for citation is omitted.",
+        description: "When disabled, hides source references (item names, IDs, chunk info) from external users and anonymous guests. Sources are stripped from the tool output and the system prompt guidance for citation is omitted. Included item fields (search.include) are content, not source references, and are still returned.",
         type: "boolean",
         default: true,
       },

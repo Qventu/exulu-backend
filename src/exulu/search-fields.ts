@@ -1,4 +1,5 @@
 import { sanitizeName } from "@SRC/utils/sanitize-name";
+import { parseDecimal } from "@SRC/utils/decimal";
 import type { ExuluContextFieldDefinition } from "./context";
 
 /** Field types whose value may be returned with search results (`search.include`). */
@@ -38,10 +39,14 @@ export function assertSearchIncludeAllowed(
   }
 }
 
-/** Fields flagged with `search.include`, in declaration order. */
+/**
+ * Fields flagged with `search.include`, in declaration order. A hidden field or a field of a
+ * type outside SEARCH_INCLUDE_TYPES is skipped even when flagged: the constructor refuses
+ * them, and a fields array changed after construction must still never expose them.
+ */
 export function includedSearchFields(fields: ExuluContextFieldDefinition[]): IncludedField[] {
   return (fields ?? [])
-    .filter(isIncluded)
+    .filter((field) => isIncluded(field) && field.hidden !== true && SEARCH_INCLUDE_TYPES.has(field.type))
     .map((field, index) => ({
       name: field.name,
       column: sanitizeName(field.name),
@@ -50,12 +55,27 @@ export function includedSearchFields(fields: ExuluContextFieldDefinition[]): Inc
     }));
 }
 
-const quoteIdent = (id: string) => `"${id.replace(/"/g, '""')}"`;
+export type ItemFieldSelect = { sql: string; bindings: string[] };
 
-/** Raw SQL select fragments: `items."<column>" as "item_field__<n>"`. */
-export function itemFieldSelects(included: IncludedField[], itemsAlias = "items"): string[] {
-  return included.map((f) => `${itemsAlias}.${quoteIdent(f.column)} as ${quoteIdent(f.alias)}`);
+/**
+ * One select per included field, `items.<column> as item_field__<n>`, as identifier
+ * bindings for `db.raw(sql, bindings)`: knex quotes each identifier. A `?` in a column name
+ * is escaped, because knex turns every unescaped `?` of the final statement into a
+ * positional parameter, quoted identifiers included.
+ */
+export function itemFieldSelects(included: IncludedField[], itemsAlias = "items"): ItemFieldSelect[] {
+  return included.map((f) => ({
+    sql: "??.?? as ??",
+    bindings: [itemsAlias, f.column.replace(/\?/g, "\\?"), f.alias],
+  }));
 }
+
+// Postgres returns numeric(20,4) zero-padded ("12.5000"); item tools and the API return the
+// canonical decimal string. A value that does not parse is passed through unchanged.
+const canonicalDecimal = (value: unknown): unknown => {
+  const parsed = parseDecimal(value);
+  return parsed.ok ? parsed.value : value;
+};
 
 /** Maps the aliased columns of a result row to `{ [field name]: value }`. */
 export function mapItemFields(
@@ -67,9 +87,17 @@ export function mapItemFields(
   for (const f of included) {
     const value = row[f.alias];
     if (value === null || value === undefined || value === "") continue;
-    out[f.name] = value instanceof Date ? value.toISOString() : value;
+    out[f.name] = value instanceof Date ? value.toISOString() : f.type === "decimal" ? canonicalDecimal(value) : value;
   }
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * The chunk with its `item_fields` cut by `truncateItemFields`; the same object when it has
+ * none, so output without item fields is unchanged.
+ */
+export function withTruncatedItemFields<T extends { item_fields?: Record<string, unknown> }>(chunk: T): T {
+  return chunk?.item_fields ? { ...chunk, item_fields: truncateItemFields(chunk.item_fields) } : chunk;
 }
 
 /** Cuts long string values to `max` characters plus an ellipsis. Returns a new object. */

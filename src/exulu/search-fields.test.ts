@@ -4,10 +4,12 @@ import {
   itemFieldSelects,
   mapItemFields,
   truncateItemFields,
+  withTruncatedItemFields,
   SEARCH_INCLUDE_TYPES,
   ITEM_FIELD_ALIAS_PREFIX,
 } from "./search-fields";
 import { ExuluContext } from "./context";
+import Knex from "knex";
 
 const inc = { include: true };
 
@@ -68,25 +70,52 @@ describe("includedSearchFields", () => {
   });
 });
 
-describe("itemFieldSelects", () => {
-  it("builds quoted fragments", () => {
-    const included = includedSearchFields([
+describe("includedSearchFields — defence in depth", () => {
+  it("skips a hidden field and a field of a type that may not be included, even when flagged", () => {
+    // The constructor refuses these; a fields array mutated after construction must
+    // still never expose them.
+    const out = includedSearchFields([
+      { name: "secret", type: "text", hidden: true, search: inc },
+      { name: "blob", type: "json", search: inc },
+      { name: "file", type: "file", search: inc },
       { name: "price", type: "number", search: inc },
+    ] as any);
+    expect(out).toEqual([{ name: "price", column: "price", type: "number", alias: "item_field__0" }]);
+  });
+});
+
+describe("itemFieldSelects", () => {
+  const knex = Knex({ client: "pg" });
+  const compile = (included: ReturnType<typeof includedSearchFields>, itemsAlias?: string) =>
+    itemFieldSelects(included, itemsAlias).map((s) => knex.raw(s.sql, s.bindings).toSQL().toNative().sql);
+
+  it("returns identifier-bound fragments per field", () => {
+    const included = includedSearchFields([{ name: "price", type: "number", search: inc }]);
+    expect(itemFieldSelects(included)).toEqual([
+      { sql: "??.?? as ??", bindings: ["items", "price", "item_field__0"] },
+    ]);
+    expect(itemFieldSelects(included, "i")[0]!.bindings[0]).toBe("i");
+    expect(itemFieldSelects([])).toEqual([]);
+  });
+
+  it("compiles reserved words and a question mark to quoted identifiers with no placeholder", () => {
+    const included = includedSearchFields([
+      { name: "in stock?", type: "boolean", search: inc },
       { name: "order", type: "number", search: inc },
       { name: "name", type: "text", search: inc },
     ]);
-    expect(itemFieldSelects(included)).toEqual([
-      'items."price" as "item_field__0"',
-      'items."order" as "item_field__1"',
-      'items."name" as "item_field__2"',
+    expect(included.map((f) => f.column)).toEqual(["in_stock?", "order", "name"]);
+    expect(compile(included)).toEqual([
+      '"items"."in_stock?" as "item_field__0"',
+      '"items"."order" as "item_field__1"',
+      '"items"."name" as "item_field__2"',
     ]);
-    expect(itemFieldSelects(included.slice(0, 1), "i")).toEqual(['i."price" as "item_field__0"']);
   });
 
   it("doubles quotes inside a column name", () => {
-    expect(
-      itemFieldSelects([{ name: 'a"b', column: 'a"b', type: "text", alias: "item_field__0" }]),
-    ).toEqual(['items."a""b" as "item_field__0"']);
+    expect(compile([{ name: 'a"b', column: 'a"b', type: "text", alias: "item_field__0" }])).toEqual([
+      '"items"."a""b" as "item_field__0"',
+    ]);
   });
 });
 
@@ -110,6 +139,21 @@ describe("mapItemFields", () => {
     ).toEqual({ note: "x" });
   });
 
+  it("returns a decimal in its canonical form, keeps zero, passes an unparsable value through", () => {
+    const decimals = includedSearchFields([
+      { name: "price", type: "decimal", search: inc },
+      { name: "discount", type: "decimal", search: inc },
+      { name: "weird", type: "decimal", search: inc },
+      { name: "code", type: "text", search: inc },
+    ]);
+    expect(
+      mapItemFields(
+        { item_field__0: "12.5000", item_field__1: "0.0000", item_field__2: "n/a", item_field__3: "12.5000" },
+        decimals,
+      ),
+    ).toEqual({ price: "12.5", discount: "0", weird: "n/a", code: "12.5000" });
+  });
+
   it("returns undefined without included fields or when all values are empty", () => {
     expect(mapItemFields({ item_field__0: 1 }, [])).toBeUndefined();
     expect(mapItemFields({ item_field__0: null, item_field__2: "" }, included)).toBeUndefined();
@@ -130,6 +174,17 @@ describe("truncateItemFields", () => {
   it("honours max and undefined", () => {
     expect(truncateItemFields({ s: "abcdef" }, 3)).toEqual({ s: "abc…" });
     expect(truncateItemFields(undefined)).toBeUndefined();
+  });
+});
+
+describe("withTruncatedItemFields", () => {
+  it("cuts the chunk's item_fields into a new object and returns a chunk without them as is", () => {
+    const chunk = { chunk_id: "c1", item_fields: { note: "a".repeat(501), price: "12.5" } };
+    const out = withTruncatedItemFields(chunk);
+    expect(out).toEqual({ chunk_id: "c1", item_fields: { note: "a".repeat(500) + "…", price: "12.5" } });
+    expect(chunk.item_fields.note).toHaveLength(501);
+    const plain = { chunk_id: "c2" };
+    expect(withTruncatedItemFields(plain)).toBe(plain);
   });
 });
 

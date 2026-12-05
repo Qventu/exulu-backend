@@ -20,6 +20,7 @@ jest.mock("@SRC/exulu/entities", () => ({
 }));
 
 import { vectorSearch } from "./vector-search";
+import recordedSql from "./fixtures/vector-search-sql-without-item-fields.json";
 
 // SQL-builder only (no connection): every awaited builder is compiled with
 // toQuery(), recorded, and answered by `respond` instead of reaching Postgres.
@@ -29,10 +30,14 @@ type Respond = (sql: string) => unknown;
 
 function fakeDb(respond: Respond) {
   const statements: string[] = [];
+  // What the driver would receive: positional SQL plus its bindings.
+  const natives: { sql: string; bindings: readonly unknown[] }[] = [];
   const patch = (builder: any) => {
     builder.then = (resolve: any, reject: any) => {
       const sql = builder.toQuery();
       statements.push(sql);
+      const native = builder.toSQL().toNative();
+      natives.push({ sql: native.sql, bindings: native.bindings });
       return Promise.resolve(respond(sql)).then(resolve, reject);
     };
     return builder;
@@ -40,7 +45,7 @@ function fakeDb(respond: Respond) {
   const db: any = (table: string) => patch(knex(table));
   db.raw = knex.raw.bind(knex);
   db.with = (...args: any[]) => patch((knex as any).with(...args));
-  return { db, statements };
+  return { db, statements, natives };
 }
 
 const PRICE = { name: "price", type: "number", search: { include: true } };
@@ -87,7 +92,7 @@ async function run(
     expand,
   }: { rows?: Record<string, unknown>[]; neighbours?: Record<string, unknown>[]; expand?: any } = {},
 ) {
-  const { db, statements } = fakeDb((sql) => {
+  const { db, statements, natives } = fakeDb((sql) => {
     if (sql.startsWith("select 1 ")) return undefined; // hybrid strict-match probe (.first())
     if (sql.startsWith('select "id", "source", "chunk_index"')) return neighbours; // expansion
     return rows;
@@ -109,7 +114,8 @@ async function run(
   });
   // The main search statement: the one that reads from the chunks table joined to items.
   const searchSql = statements.filter((s) => !s.startsWith("select 1 ") && !s.startsWith('select "id", "source"'));
-  return { result, statements, searchSql };
+  const isSearch = (sql: string) => !sql.startsWith("select 1 ") && !sql.startsWith('select "id", "source"');
+  return { result, statements, searchSql, searchNative: natives.filter((n) => isSearch(n.sql)) };
 }
 
 describe("vectorSearch — included item fields in the select lists", () => {
@@ -117,9 +123,9 @@ describe("vectorSearch — included item fields in the select lists", () => {
     const { searchSql } = await run(method, [PRICE, DESCRIPTION, IN_STOCK, RELEASED]);
     expect(searchSql).toHaveLength(1);
     const sql = searchSql[0]!;
-    expect(sql).toContain('items."price" as "item_field__0"');
-    expect(sql).toContain('items."in_stock" as "item_field__1"');
-    expect(sql).toContain('items."released_on" as "item_field__2"');
+    expect(sql).toContain('"items"."price" as "item_field__0"');
+    expect(sql).toContain('"items"."in_stock" as "item_field__1"');
+    expect(sql).toContain('"items"."released_on" as "item_field__2"');
     expect(sql).not.toContain('items."description"');
     expect(sql.match(/item_field__/g)).toHaveLength(3);
   });
@@ -128,7 +134,7 @@ describe("vectorSearch — included item fields in the select lists", () => {
     const { searchSql } = await run("hybridSearch", [PRICE]);
     const sql = searchSql[0]!;
     const finalSelect = sql.slice(sql.lastIndexOf(") select ") + 2, sql.indexOf(' from "full_text" as "ft"'));
-    expect(finalSelect).toContain('items."price" as "item_field__0"');
+    expect(finalSelect).toContain('"items"."price" as "item_field__0"');
     const ctes = sql.slice(0, sql.lastIndexOf(") select "));
     expect(ctes).not.toContain("item_field__");
   });
@@ -138,11 +144,42 @@ describe("vectorSearch — included item fields in the select lists", () => {
     expect(searchSql[0]).not.toContain("item_field__");
   });
 
-  it.each(methods)("%s: the SQL without included fields does not depend on non-included fields", async (method) => {
-    const plain = await run(method, []);
-    const withFields = await run(method, [DESCRIPTION, { ...PRICE, search: { include: false } }]);
-    expect(withFields.statements).toEqual(plain.statements);
+  it.each(methods)("%s: without included fields the SQL is byte-identical to the recorded pre-feature SQL", async (method) => {
+    // Recorded from the vector-search.ts of the commit before this feature (28bea1e8), for a
+    // context with one non-included field, with and without neighbour expansion.
+    const plain = await run(method, [DESCRIPTION, { ...PRICE, search: { include: false } }], { rows: [hitRow()] });
+    expect(plain.statements).toEqual(recordedSql[method]);
+    const expanded = await run(method, [DESCRIPTION], { rows: [hitRow()], expand: { before: 1, after: 1 } });
+    expect(expanded.statements).toEqual(recordedSql[`${method}+expand`]);
   });
+
+  it.each(methods)(
+    "%s: a field named with a question mark, a reserved word or an item column compiles to a quoted identifier, other bindings unchanged",
+    async (method) => {
+      const tricky = [
+        { name: "in stock?", type: "boolean", search: { include: true } },
+        { name: "order", type: "number", search: { include: true } },
+        { name: "name", type: "text", search: { include: true } },
+      ];
+      const plain = (await run(method, [])).searchNative[0]!;
+      const native = (await run(method, tricky)).searchNative[0]!;
+      const selects = [
+        '"items"."in_stock?" as "item_field__0"',
+        '"items"."order" as "item_field__1"',
+        '"items"."name" as "item_field__2"',
+      ];
+      for (const fragment of selects) expect(native.sql).toContain(fragment);
+      // Same bindings, same placeholders: removing the three selects gives the plain SQL.
+      expect(native.bindings).toEqual(plain.bindings);
+      expect(native.sql.replace(", " + selects.join(", "), "")).toBe(plain.sql);
+      const placeholders = native.sql.match(/\$\d+/g) ?? [];
+      expect(placeholders).toHaveLength(native.bindings.length);
+      if (method === "hybridSearch") {
+        const finalSelect = native.sql.slice(native.sql.lastIndexOf(") select "), native.sql.indexOf(' from "full_text" as "ft"'));
+        for (const fragment of selects) expect(finalSelect).toContain(fragment);
+      }
+    },
+  );
 });
 
 describe("vectorSearch — item_fields on the result", () => {

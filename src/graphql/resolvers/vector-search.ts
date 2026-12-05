@@ -191,7 +191,7 @@ export const vectorSearch = async ({
   // (item_field__<n>) wherever item columns are selected. Empty when the context
   // flags nothing, so the queries stay exactly as they were.
   const includedFields = includedSearchFields(context.fields);
-  const itemFieldColumns = itemFieldSelects(includedFields).map((fragment) => db.raw(fragment));
+  const itemFieldColumns = itemFieldSelects(includedFields).map(({ sql, bindings }) => db.raw(sql, bindings));
 
   // Create separate data query
   // const columns = await db(chunksTable).columnInfo();

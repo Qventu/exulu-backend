@@ -1,4 +1,9 @@
 jest.mock("@EE/agentic-retrieval/pipeline/search", () => ({ searchContexts: jest.fn() }));
+jest.mock("./evidence", () => {
+  const actual = jest.requireActual("./evidence");
+  return { ...actual, indexSources: jest.fn(actual.indexSources) };
+});
+import { indexSources } from "./evidence";
 import { searchContexts } from "@EE/agentic-retrieval/pipeline/search";
 import { makeSecondChance } from "./second-chance";
 
@@ -85,5 +90,33 @@ describe("makeSecondChance", () => {
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  it("appends a chunk's item_fields to its evidence text, cut, and leaves a chunk without them unchanged", async () => {
+    (searchContexts as jest.Mock).mockResolvedValue({
+      chunks: [
+        { chunk_id: "k1", item_id: "i1", item_name: "widget.pdf", chunk_content: "The widget is a mounting bracket.",
+          item_fields: { price: "12.5", in_stock: true, notes: "n".repeat(600) } },
+        { chunk_id: "k2", item_id: "i2", item_name: "gadget.pdf", chunk_content: "The gadget is a hinge." },
+      ],
+    });
+    (indexSources as jest.Mock).mockClear();
+    const secondChance = makeSecondChance({ agent: agentWith('{"enabled":true}'), model: {} as any, contexts: CONTEXTS, cap: 5 })!;
+
+    const snippets = await secondChance("The widget costs 12.5.");
+
+    const sources = (indexSources as jest.Mock).mock.calls[0][0];
+    expect(sources).toEqual([
+      {
+        id: "i1",
+        name: "widget.pdf",
+        content:
+          "The widget is a mounting bracket.\nItem fields: " +
+          JSON.stringify({ price: "12.5", in_stock: true, notes: "n".repeat(500) + "…" }),
+      },
+      { id: "i2", name: "gadget.pdf", content: "The gadget is a hinge." },
+    ]);
+    expect(snippets[0]!.sourceId).toBe("i1");
+    expect(snippets[0]!.text).toContain('"price":"12.5"');
   });
 });
