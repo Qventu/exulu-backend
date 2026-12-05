@@ -647,9 +647,7 @@ export function createMutations(
       }
 
       if (table.name.singular === "user" && input.password) {
-        console.log("[EXULU] Hashing password", input.password);
         input.password = await bcrypt.hash(input.password, SALT_ROUNDS);
-        console.log("[EXULU] Hashed password", input.password);
       }
 
       if (table.name.singular === "agent") {
@@ -773,9 +771,7 @@ export function createMutations(
       }
 
       if (table.name.singular === "user" && input.password) {
-        console.log("[EXULU] Hashing password", input.password);
         input.password = await bcrypt.hash(input.password, SALT_ROUNDS);
-        console.log("[EXULU] Hashed password", input.password);
       }
 
       if (table.name.singular === "agent") {
@@ -960,9 +956,7 @@ export function createMutations(
       }
 
       if (table.name.singular === "user" && input.password) {
-        console.log("[EXULU] Hashing password", input.password);
         input.password = await bcrypt.hash(input.password, SALT_ROUNDS);
-        console.log("[EXULU] Hashed password", input.password);
       }
 
       if (table.name.singular === "agent") {
