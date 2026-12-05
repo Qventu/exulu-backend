@@ -75,6 +75,7 @@ export function mergeNeighbours(
       chunk_fts_rank: 0,
       chunk_hybrid_score: 0,
       context,
+      ...(parent.item_fields && { item_fields: parent.item_fields }),
     } as VectorSearchChunkResult);
   }
   return Array.from(merged.values()).sort((a, b) =>

@@ -979,6 +979,7 @@ export function createSDL(
         chunk_fts_rank: Float
         chunk_hybrid_score: Float
         chunk_entities: [${tableNameSingular}ChunkEntity!]
+        item_fields: JSON
     }
 
     type VectoSearchResultContext {
