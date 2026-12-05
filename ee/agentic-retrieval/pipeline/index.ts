@@ -6,6 +6,7 @@ import { ExuluTool } from "@SRC/exulu/tool";
 import { checkLicense } from "@EE/entitlements";
 import { resolveReranker } from "@SRC/exulu/resolve-reranker";
 import { resolveModel } from "@SRC/exulu/resolve-model";
+import { includedSearchFields, withTruncatedItemFields } from "@SRC/exulu/search-fields";
 import { exuluApp } from "@SRC/exulu/app/singleton";
 import { parsePipelineConfig, effectiveKbSettings } from "./config";
 import { resolveProjectScope, type ProjectScope } from "./project-scope";
@@ -70,16 +71,18 @@ function stripSourceReferences(chunk: ChunkWithScore): Partial<ChunkWithScore> {
  * Serialize the cumulative output for yielding. Full chunk content lives ONLY in the
  * top-level `chunks` (what the chat UI cites and the calling agent reads); the per-step
  * chunk copies keep ids/names/metadata for counts and traceability but drop
- * `chunk_content` — serializing the same content twice roughly doubled the tool payload
- * and, across a few calls, overflowed the calling agent's context window.
+ * `chunk_content` and `item_fields` — serializing the same content twice roughly doubled
+ * the tool payload and, across a few calls, overflowed the calling agent's context window.
  *
  * When hideSources is true, also strips source reference fields (item_id, item_name, etc.)
- * from all chunks at both the top-level and per-step level.
+ * from all chunks at both the top-level and per-step level. `item_fields` are content the
+ * admin chose to show, not a source reference, so the top-level chunks keep them (long
+ * strings cut); the chunk objects are never mutated.
  */
 function serializeOutput(result: AgenticRetrievalOutput, hideSources: boolean = false): string {
   return JSON.stringify({
     ...result,
-    chunks: hideSources ? result.chunks.map(stripSourceReferences) : result.chunks,
+    chunks: (hideSources ? result.chunks.map(stripSourceReferences) : result.chunks).map(withTruncatedItemFields),
     steps: result.steps.map((step) =>
       step.chunks.length === 0
         ? step
@@ -87,8 +90,8 @@ function serializeOutput(result: AgenticRetrievalOutput, hideSources: boolean = 
             ...step,
             chunks: step.chunks.map((c) =>
               hideSources
-                ? { ...stripSourceReferences(c), chunk_content: undefined }
-                : { ...c, chunk_content: undefined },
+                ? { ...stripSourceReferences(c), chunk_content: undefined, item_fields: undefined }
+                : { ...c, chunk_content: undefined, item_fields: undefined },
             ),
           },
     ),
@@ -135,7 +138,12 @@ export function createAgenticRetrievalTool(opts: {
       `Intelligent knowledge search across the available knowledge bases: ${contexts.map((c) => c.name || c.id).join(", ")}. Routes the question to the right sources, searches them with query expansion, and returns reranked passages. Results are exhaustive for the given query: do NOT repeat the call with a rephrased version of the same question — re-call only with genuinely new information (a different product or model, an explicitly named source or document, or new details from the user).` +
       // Note: the description suffix intentionally remains even when the per-agent project_search
       // config is off — the config is only known at execute time, not at factory time.
-      (projectScope ? ` Also searches the knowledge items attached to the project "${projectScope.name}".` : ""),
+      (projectScope ? ` Also searches the knowledge items attached to the project "${projectScope.name}".` : "") +
+      // Contexts are known at construction, so the sentence is decided here; it only
+      // appears when at least one searched context returns item_fields.
+      (contexts.some((c) => includedSearchFields(c.fields ?? []).length > 0)
+        ? ` Results may carry "item_fields": current values of the item that are not part of the text; you may quote them.`
+        : ""),
     category: "contexts",
     needsApproval: false,
     type: "context",
@@ -232,7 +240,7 @@ export function createAgenticRetrievalTool(opts: {
       },
       {
         name: "show_sources_to_external_users",
-        description: "When disabled, hides source references (item names, IDs, chunk info) from external users and anonymous guests. Sources are stripped from the tool output and the system prompt guidance for citation is omitted.",
+        description: "When disabled, hides source references (item names, IDs, chunk info) from external users and anonymous guests. Sources are stripped from the tool output and the system prompt guidance for citation is omitted. Included item fields (search.include) are content, not source references, and are still returned.",
         type: "boolean",
         default: true,
       },

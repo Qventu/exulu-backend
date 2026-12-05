@@ -205,3 +205,43 @@ describe("duplicate suppression", () => {
     expect(ids).toContain("p4");
   });
 });
+
+describe("rerankResults — item_fields", () => {
+  // Item A has two consecutive chunks (one group); only its second chunk carries the
+  // fields, so the group must take them from whichever chunk has them. Item B has none.
+  const input = () => [
+    chunk("a1", "A", 1, { chunk_hybrid_score: 0.9 }),
+    chunk("a2", "A", 2, { chunk_hybrid_score: 0.9, item_fields: { price: "12.5", in_stock: false } }),
+    chunk("b1", "B", 1, { chunk_hybrid_score: 0.5 }),
+  ];
+  const byItem = (results: any[]) => Object.fromEntries(results.map((r) => [r.item_id, r]));
+
+  it("without a reranker: keeps the group's item_fields and adds no key to a group without them", async () => {
+    const r = await rerankResults({ chunks: input(), query: "q", state: state(), tuning });
+    const out = byItem(r.limited_results);
+    expect(out.A.chunk_content).toBe("ca1\nca2");
+    expect(out.A.item_fields).toEqual({ price: "12.5", in_stock: false });
+    expect("item_fields" in out.B).toBe(false);
+  });
+
+  it("with a reranker: keeps item_fields on the results, while the reranker input is unchanged", async () => {
+    const rerank = jest.fn(async (_q: string, items: any[]) =>
+      items.map((it, i) => ({ ...it, rerank_score: 0.9 - i * 0.1 })));
+    const r = await rerankResults({ chunks: input(), query: "q", state: state(), reranker: { model: "m", rerank } as any, tuning });
+    const out = byItem(r.limited_results);
+    expect(out.A.item_fields).toEqual({ price: "12.5", in_stock: false });
+    expect("item_fields" in out.B).toBe(false);
+    // The reranker builds its documents from item_name and chunk_content only.
+    const sent = rerank.mock.calls[0]![1] as any[];
+    expect(sent.map((o) => [o.item_name, o.chunk_content])).toEqual([["item A", "ca1\nca2"], ["item B", "cb1"]]);
+  });
+
+  it("without item_fields anywhere: the result objects have exactly the previous keys", async () => {
+    const r = await rerankResults({ chunks: [chunk("b1", "B", 1)], query: "q", state: state(), tuning });
+    expect(Object.keys(r.limited_results[0]!).sort()).toEqual([
+      "chunk_content", "chunk_created_at", "chunk_id", "chunk_index", "chunk_metadata", "chunk_source",
+      "chunk_updated_at", "context", "item_created_at", "item_external_id", "item_id", "item_name",
+      "item_updated_at",
+    ]);
+  });
+});

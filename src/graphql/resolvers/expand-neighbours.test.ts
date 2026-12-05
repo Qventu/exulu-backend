@@ -32,4 +32,23 @@ describe("mergeNeighbours — fetched rows are attached to their result item and
     expect(merged.map((c) => c.chunk_index)).toEqual([1, 2, 3]);
     expect(merged[0]).toMatchObject({ chunk_id: "a1", chunk_content: "one", item_name: "Doc A", item_id: "A", chunk_hybrid_score: 0, context: { id: "ctx", name: "Doc" } });
   });
+
+  it("copies the parent hit's item_fields to its neighbours, and adds none when the hit has none", () => {
+    const results = [
+      { ...hit("A", 2), chunk_id: "a2", item_name: "Doc A", item_fields: { price: 0, in_stock: false } },
+      { ...hit("B", 5), chunk_id: "b5", item_name: "Doc B" },
+    ] as any[];
+    const rows = [
+      { id: "a1", source: "A", chunk_index: 1, content: "one", metadata: {}, createdAt: "c1", updatedAt: "u1" },
+      { id: "b6", source: "B", chunk_index: 6, content: "six", metadata: {}, createdAt: "c6", updatedAt: "u6" },
+    ];
+    const plan = new Map([["A", new Set([1])], ["B", new Set([6])]]);
+    const merged = mergeNeighbours(results, rows, plan, { name: "Doc", id: "ctx" });
+    const a1 = merged.find((c) => c.chunk_id === "a1")!;
+    const b6 = merged.find((c) => c.chunk_id === "b6")!;
+    expect(a1.item_fields).toEqual({ price: 0, in_stock: false });
+    // A copy, not the hit's own object: changing one never changes the other.
+    expect(a1.item_fields).not.toBe(results[0].item_fields);
+    expect("item_fields" in b6).toBe(false);
+  });
 });

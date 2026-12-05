@@ -224,10 +224,27 @@ type {context_id}_itemsVectorSearchChunk {
   chunk_fts_rank: Float
   chunk_hybrid_score: Float
   chunk_entities: [{context_id}_itemsChunkEntity!]
+  item_fields: JSON
 }
 ```
 
 The `context` object identifies what was searched — `name`, `id`, and the `embedder` model. (The generated type is named `VectoSearchResultContext`; the missing "r" is in the schema itself.) The returned `query` is the preprocessed form actually used for matching. Score fields are populated per method, as in the table above.
+
+### Item fields
+
+When a context declares fields with [`search: { include: true }`](/developers/core/exulu-context/configuration#returning-item-fields-with-search-results), every chunk carries `item_fields`: the current values of those fields on the chunk's item, keyed by field name, for example `{ "price": "12.5", "in_stock": false }` for a `decimal` and a `boolean` field. A `decimal` value is the canonical string (`"12.5"`, never the padded `"12.5000"`), a `date` an ISO string. The values are read when the query runs, so they are always current and are not part of the searched text. Empty values are omitted, `false` and `0` are kept, and the key is absent when there is nothing to show.
+
+```graphql
+query {
+  product_docs_itemsVectorSearch(query: "mounting bracket", method: hybridSearch) {
+    chunks {
+      chunk_content
+      item_name
+      item_fields
+    }
+  }
+}
+```
 
 To fetch a single chunk later — for example to render a citation — use the companion query:
 

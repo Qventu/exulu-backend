@@ -4,6 +4,7 @@ import type { allFileTypes } from "@EXULU_TYPES/file-types";
 import type { ExuluQueueConfig } from "@EXULU_TYPES/queue-config";
 import { ExuluStorage } from "@SRC/exulu/storage.ts";
 import { sanitizeName } from "@SRC/utils/sanitize-name";
+import { assertSearchIncludeAllowed } from "./search-fields";
 import { getTableName, getChunksTableName } from "@SRC/exulu/table-names";
 export { getTableName, getChunksTableName };
 import type { ExuluConfig } from "./app";
@@ -92,6 +93,24 @@ export type ExuluContextFieldDefinition = {
    * reads this property in later tasks.
    */
   schema?: z.ZodTypeAny;
+  /**
+   * Search behaviour of this field.
+   *
+   * `search.include: true` returns the field's current value with every search
+   * result chunk of its item (as `item_fields`), without making it part of the
+   * embedded text. The value is read from the items table at query time, so it
+   * is always current and a change never triggers re-embedding. It is not
+   * searchable: it is neither in the text nor in the vector.
+   *
+   * The value reaches every agent that searches the context, including agents
+   * on public surfaces. Keep sensitive values in a context that only internal
+   * agents search.
+   *
+   * Allowed on `shortText`, `text`, `number`, `decimal`, `boolean`, `date` and
+   * `enum` fields that are not `hidden`; anything else throws when the context
+   * is constructed.
+   */
+  search?: { include?: boolean };
 };
 
 
@@ -246,6 +265,7 @@ export class ExuluContext {
   }) {
     this.id = id;
     this.name = name;
+    assertSearchIncludeAllowed(fields || [], id);
     this.fields = fields || [];
     this.sources = sources || [];
     this.processor = processor;

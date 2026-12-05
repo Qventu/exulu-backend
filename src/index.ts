@@ -12,7 +12,7 @@ export { queues as ExuluQueues } from "@EE/queues/queues.ts";
 import { RecursiveChunker } from "./chunking/recursive";
 export { defaultChunker } from "./exulu/chunker.ts"
 export type { ChunkerOperation, ChunkerResponse } from "./exulu/chunker.ts"
-export type { ExuluContextEmbedder } from "./exulu/context.ts"
+export type { ExuluContextEmbedder, ExuluContextFieldDefinition } from "./exulu/context.ts"
 export type { ExuluAgent } from "@EXULU_TYPES/models/agent.ts"
 export type { RoutineHandle, RoutineRunPatch } from "./exulu/routines/routine-handle.ts"
 export { ExuluContext } from "./exulu/context.ts"

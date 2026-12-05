@@ -10,10 +10,23 @@ import type { ExuluContext } from "@SRC/exulu/context";
 import { searchContexts } from "@EE/agentic-retrieval/pipeline/search";
 import { parsePipelineConfig } from "@EE/agentic-retrieval/pipeline/config";
 import { toolConfigOf, hasNoToolConfig } from "./agent-config";
+import { truncateItemFields } from "@SRC/exulu/search-fields";
 import { indexSources, selectEvidence } from "./evidence";
 import type { EvidenceSnippet } from "./types";
 
 const MAX_SNIPPETS_PER_CLAIM = 4;
+
+/**
+ * A chunk's evidence text. Values of the item's included fields (`item_fields`) are shown to
+ * the answering model next to the chunk, so an answer may quote them; they are appended as
+ * one compact line, long strings cut, so such a claim is not judged unsupported. A chunk
+ * without item_fields gives its content unchanged.
+ */
+function evidenceText(chunk: any): string {
+  const content = String(chunk.chunk_content ?? "");
+  const fields = truncateItemFields(chunk.item_fields);
+  return fields && Object.keys(fields).length > 0 ? `${content}\nItem fields: ${JSON.stringify(fields)}` : content;
+}
 
 export function makeSecondChance(args: {
   agent: any;
@@ -67,7 +80,7 @@ export function makeSecondChance(args: {
         chunks.map((c: any) => ({
           id: String(c.item_id ?? c.chunk_id),
           name: c.item_name,
-          content: String(c.chunk_content ?? ""),
+          content: evidenceText(c),
         })),
       );
       return selectEvidence([claimText], index, MAX_SNIPPETS_PER_CLAIM);

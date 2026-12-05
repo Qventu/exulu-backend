@@ -6,6 +6,7 @@ import { applyAccessControl } from "../utilities/access-control";
 import { applyFilters } from "./apply-filters";
 import { STATISTICS_TYPE_ENUM, type STATISTICS_TYPE } from "@EXULU_TYPES/enums/statistics";
 import { ExuluContext, getChunksTableName, getTableName } from "@SRC/exulu/context";
+import { includedSearchFields, itemFieldSelects, mapItemFields } from "@SRC/exulu/search-fields";
 import { VectorMethodEnum, type VectorMethod } from "@EXULU_TYPES/models/vector-methods";
 import { Knex as KnexType } from "knex";
 import { convertContextToTableDefinition } from "../utilities/convert-context-to-table-definition";
@@ -48,6 +49,8 @@ export type VectorSearchChunkResult = {
   chunk_hybrid_score?: number;
   /** Entities mentioned in this chunk (present only when the entity layer is on). */
   chunk_entities?: { id: string; name: string; type: string }[];
+  /** Current values of the item's fields flagged `search.include`, keyed by field name. */
+  item_fields?: Record<string, unknown>;
   context?: {
     name: string;
     id: string;
@@ -184,6 +187,12 @@ export const vectorSearch = async ({
     filterEntityIds = await resolveEntityFilter(context, entityFilter);
   }
 
+  // Item fields flagged `search.include`: selected under their own aliases
+  // (item_field__<n>) wherever item columns are selected. Empty when the context
+  // flags nothing, so the queries stay exactly as they were.
+  const includedFields = includedSearchFields(context.fields);
+  const itemFieldColumns = itemFieldSelects(includedFields).map(({ sql, bindings }) => db.raw(sql, bindings));
+
   // Create separate data query
   // const columns = await db(chunksTable).columnInfo();
 
@@ -200,6 +209,7 @@ export const vectorSearch = async ({
     "items.external_id as item_external_id",
     db.raw('items."updatedAt" as item_updated_at'),
     db.raw('items."createdAt" as item_created_at'),
+    ...itemFieldColumns,
   ]);
 
   chunksQuery.leftJoin(mainTable + " as items", function () {
@@ -506,6 +516,7 @@ export const vectorSearch = async ({
           db.raw('chunks."updatedAt" as chunk_updated_at'),
           db.raw('items."updatedAt" as item_updated_at'),
           db.raw('items."createdAt" as item_created_at'),
+          ...itemFieldColumns,
           db.raw(
             `GREATEST(${languages.map((lang) => `ts_rank(chunks.fts, ${ftsFn}('${lang}', ?))`).join(", ")}) AS fts_rank`,
             languages.map(() => hybridOrQuery),
@@ -570,33 +581,37 @@ export const vectorSearch = async ({
   // source.
   console.log("[EXULU] Vector search chunk results:", resultChunks?.length);
 
-  let results: VectorSearchChunkResult[] = resultChunks.map((chunk) => ({
-    chunk_content: chunk.content,
-    chunk_index: chunk.chunk_index,
-    chunk_id: chunk.chunk_id,
-    chunk_source: chunk.source,
-    chunk_metadata: chunk.metadata,
-    chunk_created_at: chunk.chunk_created_at,
-    chunk_updated_at: chunk.chunk_updated_at,
-    item_updated_at: chunk.item_updated_at,
-    item_created_at: chunk.item_created_at,
-    item_id: chunk.item_id,
-    item_external_id: chunk.item_external_id,
-    item_name: chunk.item_name,
-    context: {
-      name: table.name.singular,
-      id: table.id || "",
-    },
-    ...((method === "cosineDistance" || method === "hybridSearch") && {
-      chunk_cosine_distance: chunk.cosine_distance,
-    }),
-    ...((method === "tsvector" || method === "hybridSearch") && {
-      chunk_fts_rank: chunk.fts_rank,
-    }),
-    ...(method === "hybridSearch" && {
-      chunk_hybrid_score: (chunk.hybrid_score * 10000) / 100,
-    }),
-  }));
+  let results: VectorSearchChunkResult[] = resultChunks.map((chunk) => {
+    const itemFields = mapItemFields(chunk, includedFields);
+    return {
+      chunk_content: chunk.content,
+      chunk_index: chunk.chunk_index,
+      chunk_id: chunk.chunk_id,
+      chunk_source: chunk.source,
+      chunk_metadata: chunk.metadata,
+      chunk_created_at: chunk.chunk_created_at,
+      chunk_updated_at: chunk.chunk_updated_at,
+      item_updated_at: chunk.item_updated_at,
+      item_created_at: chunk.item_created_at,
+      item_id: chunk.item_id,
+      item_external_id: chunk.item_external_id,
+      item_name: chunk.item_name,
+      context: {
+        name: table.name.singular,
+        id: table.id || "",
+      },
+      ...((method === "cosineDistance" || method === "hybridSearch") && {
+        chunk_cosine_distance: chunk.cosine_distance,
+      }),
+      ...((method === "tsvector" || method === "hybridSearch") && {
+        chunk_fts_rank: chunk.fts_rank,
+      }),
+      ...(method === "hybridSearch" && {
+        chunk_hybrid_score: (chunk.hybrid_score * 10000) / 100,
+      }),
+      ...(itemFields && { item_fields: itemFields }),
+    };
+  });
 
   // Apply adaptive threshold filtering to remove irrelevant results
   if (results.length > 0 && (method === "cosineDistance" || method === "hybridSearch")) {
