@@ -439,3 +439,83 @@ describe("a refused json filter path reaching the pipeline boundary", () => {
     );
   });
 });
+
+describe("item_fields in the tool output", () => {
+  const longText = "x".repeat(600);
+  const makeChunk = () => ({
+    chunk_id: "c1", chunk_index: 3, chunk_content: "PASSAGE",
+    item_id: "i1", item_name: "Widget", item_external_id: "ext-1", context: "docs",
+    item_fields: { price: 12.5, in_stock: false, notes: longText },
+  });
+  const internalUser = { id: "u1", role: { name: "admin" } } as any;
+  const externalUser = { id: "u2", role: { name: "external" } } as any;
+
+  const run = async (chunk: any, config: Record<string, unknown>, user: any) => {
+    jest.requireMock("./memory").runMemoryPhase.mockResolvedValueOnce({
+      memoryChunksForAnswer: [chunk],
+      memoryOverride: { active: false, chunks: [], reason: "" },
+      memoryPinnedItemIdsByContext: new Map(), updatedQuestion: "q", updatedKeywords: ["k"],
+      updatedImportantKeyword: "k",
+      steps: [{ text: "memory step", chunks: [chunk] }],
+    });
+    jest.requireMock("./rerank").rerankResults.mockResolvedValueOnce({
+      limited_results: [chunk], sorted_reranked_results: [], rerank_score_max_genuine: 1,
+    });
+    const out = await drain(makeTool(config, { user })(inputs));
+    return JSON.parse(out[out.length - 1].result);
+  };
+  const stepChunk = (last: any) => last.steps.find((s: any) => s.chunks?.length > 0).chunks[0];
+
+  it("keeps item_fields with sources shown, top level and per step, cutting long strings", async () => {
+    const last = await run(makeChunk(), {}, internalUser);
+    for (const c of [last.chunks[0], stepChunk(last)]) {
+      expect(c.item_fields.price).toBe(12.5);
+      expect(c.item_fields.in_stock).toBe(false);
+      expect(c.item_fields.notes).toBe("x".repeat(500) + "…");
+    }
+  });
+
+  it("keeps item_fields with sources hidden while the source references are gone", async () => {
+    const last = await run(makeChunk(), { show_sources_to_external_users: false }, externalUser);
+    for (const c of [last.chunks[0], stepChunk(last)]) {
+      expect(c.item_fields.price).toBe(12.5);
+      expect(c.item_fields.notes).toBe("x".repeat(500) + "…");
+      expect(c.item_id).toBeUndefined();
+      expect(c.item_name).toBeUndefined();
+    }
+  });
+
+  it("does not mutate the chunk it was given", async () => {
+    const chunk = makeChunk();
+    await run(chunk, {}, internalUser);
+    expect(chunk.item_fields.notes).toBe(longText);
+    expect(Object.keys(chunk.item_fields)).toEqual(["price", "in_stock", "notes"]);
+  });
+
+  it("adds no item_fields key to a chunk without any", async () => {
+    const { item_fields, ...plain } = makeChunk();
+    const last = await run(plain, {}, internalUser);
+    expect("item_fields" in last.chunks[0]).toBe(false);
+    expect("item_fields" in stepChunk(last)).toBe(false);
+  });
+});
+
+describe("tool description and item_fields", () => {
+  const SENTENCE =
+    'Results may carry "item_fields": current values of the item that are not part of the text; you may quote them.';
+  const withFields = (id: string, fields: any[]) => ({ ...ctx(id), fields }) as any;
+  const descr = (contexts: any[]) =>
+    createAgenticRetrievalTool({ contexts, model: {} as any })!.description as string;
+
+  it("mentions item_fields when a searched context includes a field", () => {
+    const d = descr([
+      withFields("a", [{ name: "title", type: "text" }]),
+      withFields("b", [{ name: "price", type: "number", search: { include: true } }]),
+    ]);
+    expect(d).toContain(SENTENCE);
+  });
+
+  it("does not mention it when no context includes a field", () => {
+    expect(descr([withFields("a", [{ name: "price", type: "number", search: { include: false } }]), ctx("b")])).not.toContain("item_fields");
+  });
+});

@@ -219,11 +219,12 @@ type VectorSearchChunkResult = {
   chunk_fts_rank?: number;
   chunk_hybrid_score?: number;
   chunk_entities?: { id: string; name: string; type: string }[];
+  item_fields?: Record<string, unknown>;
   context?: { name: string; id: string };
 };
 ```
 
-The shape returned by `ExuluContext.search()`, `ExuluReadApi.authorizedRead()`, and passed to `ExuluReranker.rerank()`. `chunk_entities` is present only when the entity layer is enabled for the context.
+The shape returned by `ExuluContext.search()`, `ExuluReadApi.authorizedRead()`, and passed to `ExuluReranker.rerank()`. `chunk_entities` is present only when the entity layer is enabled for the context. `item_fields` is present only when the context has fields declared with `search: { include: true }` and the item has a value for at least one of them.
 
 ---
 

@@ -6,6 +6,7 @@ import { ExuluTool } from "@SRC/exulu/tool";
 import { checkLicense } from "@EE/entitlements";
 import { resolveReranker } from "@SRC/exulu/resolve-reranker";
 import { resolveModel } from "@SRC/exulu/resolve-model";
+import { includedSearchFields, truncateItemFields } from "@SRC/exulu/search-fields";
 import { exuluApp } from "@SRC/exulu/app/singleton";
 import { parsePipelineConfig, effectiveKbSettings } from "./config";
 import { resolveProjectScope, type ProjectScope } from "./project-scope";
@@ -77,18 +78,24 @@ function stripSourceReferences(chunk: ChunkWithScore): Partial<ChunkWithScore> {
  * from all chunks at both the top-level and per-step level.
  */
 function serializeOutput(result: AgenticRetrievalOutput, hideSources: boolean = false): string {
+  // item_fields are content the admin chose to show, not a source reference, so they
+  // survive hideSources. Long strings are cut here; the chunk objects are never mutated.
+  const withCutFields = <T extends Partial<ChunkWithScore>>(chunk: T): T =>
+    chunk.item_fields ? { ...chunk, item_fields: truncateItemFields(chunk.item_fields) } : chunk;
   return JSON.stringify({
     ...result,
-    chunks: hideSources ? result.chunks.map(stripSourceReferences) : result.chunks,
+    chunks: (hideSources ? result.chunks.map(stripSourceReferences) : result.chunks).map(withCutFields),
     steps: result.steps.map((step) =>
       step.chunks.length === 0
         ? step
         : {
             ...step,
             chunks: step.chunks.map((c) =>
-              hideSources
-                ? { ...stripSourceReferences(c), chunk_content: undefined }
-                : { ...c, chunk_content: undefined },
+              withCutFields(
+                hideSources
+                  ? { ...stripSourceReferences(c), chunk_content: undefined }
+                  : { ...c, chunk_content: undefined },
+              ),
             ),
           },
     ),
@@ -135,7 +142,12 @@ export function createAgenticRetrievalTool(opts: {
       `Intelligent knowledge search across the available knowledge bases: ${contexts.map((c) => c.name || c.id).join(", ")}. Routes the question to the right sources, searches them with query expansion, and returns reranked passages. Results are exhaustive for the given query: do NOT repeat the call with a rephrased version of the same question — re-call only with genuinely new information (a different product or model, an explicitly named source or document, or new details from the user).` +
       // Note: the description suffix intentionally remains even when the per-agent project_search
       // config is off — the config is only known at execute time, not at factory time.
-      (projectScope ? ` Also searches the knowledge items attached to the project "${projectScope.name}".` : ""),
+      (projectScope ? ` Also searches the knowledge items attached to the project "${projectScope.name}".` : "") +
+      // Contexts are known at construction, so the sentence is decided here; it only
+      // appears when at least one searched context returns item_fields.
+      (contexts.some((c) => includedSearchFields(c.fields ?? []).length > 0)
+        ? ` Results may carry "item_fields": current values of the item that are not part of the text; you may quote them.`
+        : ""),
     category: "contexts",
     needsApproval: false,
     type: "context",
