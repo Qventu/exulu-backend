@@ -224,7 +224,7 @@ type VectorSearchChunkResult = {
 };
 ```
 
-The shape returned by `ExuluContext.search()`, `ExuluReadApi.authorizedRead()`, and passed to `ExuluReranker.rerank()`. `chunk_entities` is present only when the entity layer is enabled for the context. `item_fields` is present only when the context has fields declared with `search: { include: true }` and the item has a value for at least one of them.
+The shape returned by `ExuluContext.search()`, `ExuluReadApi.authorizedRead()`, and passed to `ExuluReranker.rerank()`. `chunk_entities` is present only when the entity layer is enabled for the context. `item_fields` is set only on results of `ExuluContext.search()` and the GraphQL vector search, and only when the context has fields declared with `search: { include: true }` and the item has a value for at least one of them; `ExuluReadApi.authorizedRead()` does not return it.
 
 ---
 

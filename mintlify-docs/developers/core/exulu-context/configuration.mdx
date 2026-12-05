@@ -143,8 +143,10 @@ fields: [
 
 - The value is read from the items table at query time. It is always current, and changing it never causes an embedding or re-embedding.
 - It is not part of the text or the vector, so it is neither searchable nor filterable through the search text. Use `itemFilters` to filter on it.
-- Each result chunk gets an `item_fields` object keyed by field name, for example `{ "price": 12.5, "in_stock": false }`. Empty values (`null`, `undefined`, empty string) are omitted; `false` and `0` are kept. A chunk whose item has no values to show has no `item_fields` key.
+- Each result chunk gets an `item_fields` object keyed by field name, for example `{ "price": "12.5", "in_stock": false }` for the fields above. A `decimal` value is the canonical string ([decimal fields](#decimal-fields)), a `date` an ISO string. Empty values (`null`, `undefined`, empty string) are omitted; `false` and `0` are kept. A chunk whose item has no values to show has no `item_fields` key.
 - The agentic retrieval tool shows `item_fields` to the agent and tells it that it may quote them. String values are cut to 500 characters there.
+- When the agentic retrieval tool hides sources from external users (`show_sources_to_external_users` off), included item fields are still returned: they are content, and only source references (item names, ids, chunk info) are hidden.
+- With claim checking enabled, values quoted from `item_fields` are covered by the server-side check; the chat UI's own source evidence shows them once the frontend supports the field.
 
 <Warning>
 An included field's value reaches every agent that searches the context, including agents on public surfaces such as guest chat. Keep sensitive values in a context that only internal agents are assigned.
