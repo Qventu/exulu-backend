@@ -116,7 +116,7 @@ type ExuluContextFieldDefinition = {
 </ParamField>
 
 <ParamField path="fields[].search.include" type="boolean">
-  Returns the field's current value with every search result chunk of its item, under `item_fields`. Allowed on `shortText`, `text`, `number`, `decimal`, `boolean`, `date` and `enum` fields that are not `hidden`; any other combination throws when the context is constructed. See [Returning item fields with search results](#returning-item-fields-with-search-results).
+  Returns the field's current value with every search result chunk of its item, under `item_fields`. Allowed on `shortText`, `text`, `number`, `decimal`, `boolean`, `date` and `enum` fields that are not `hidden` and whose name contains no `?`, `.` or `\`; any other combination throws when the context is constructed. See [Returning item fields with search results](#returning-item-fields-with-search-results).
 </ParamField>
 
 ```typescript

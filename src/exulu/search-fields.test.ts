@@ -24,6 +24,17 @@ describe("assertSearchIncludeAllowed", () => {
     expect(SEARCH_INCLUDE_TYPES.size).toBe(7);
   });
 
+  it.each(["in stock?", "a.b", "back\\slash"])(
+    "throws for an included field named %s, naming field and context",
+    (name) => {
+      expect(() =>
+        assertSearchIncludeAllowed([{ name, type: "text", search: inc }], "products"),
+      ).toThrow(/products[\s\S]*cannot be set to search\.include/);
+      // The same name without the flag stays allowed.
+      expect(() => assertSearchIncludeAllowed([{ name, type: "text" }], "products")).not.toThrow();
+    },
+  );
+
   it("throws for a hidden field, naming field and context", () => {
     expect(() =>
       assertSearchIncludeAllowed(

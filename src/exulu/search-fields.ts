@@ -36,6 +36,14 @@ export function assertSearchIncludeAllowed(
         `Context "${contextId}": field "${field.name}" has type "${field.type}", which cannot be set to search.include. Allowed types: ${[...SEARCH_INCLUDE_TYPES].join(", ")}.`,
       );
     }
+    // The query builder turns "?" into a placeholder (also when the table is created, so the
+    // column is not stored under this name), reads "." as a table qualifier and a backslash as an
+    // escape. A select on such a column cannot work, so refuse it here instead of at query time.
+    if (/[?.\\]/.test(sanitizeName(field.name))) {
+      throw new Error(
+        `Context "${contextId}": field "${field.name}" cannot be set to search.include: its column name contains "?", "." or "\\".`,
+      );
+    }
   }
 }
 
