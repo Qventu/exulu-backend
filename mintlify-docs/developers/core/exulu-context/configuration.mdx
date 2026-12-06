@@ -67,6 +67,7 @@ type ExuluContextFieldDefinition = {
   enumValues?: string[];
   allowedFileTypes?: allFileTypes[];
   hidden?: boolean;
+  search?: { include?: boolean };
 };
 ```
 
@@ -114,6 +115,10 @@ type ExuluContextFieldDefinition = {
   Marks the field as a write-only secret. Hidden fields are excluded from the generated GraphQL object type (unreadable via any query or mutation response), the generated Filter input type (prevents boolean/timing oracle attacks on secret values), the SQL SELECT list, and all read payloads. They are also excluded from `groupBy` and `sort` — the allow-list checked before any user-supplied column name reaches SQL rejects hidden field names. Writes via the mutation Input type are still accepted, so the mutation layer can hash and store passwords, API keys, and tokens. Use `hidden: true` for any column that must never appear in read responses.
 </ParamField>
 
+<ParamField path="fields[].search.include" type="boolean">
+  Returns the field's current value with every search result chunk of its item, under `item_fields`. Allowed on `shortText`, `text`, `number`, `decimal`, `boolean`, `date` and `enum` fields that are not `hidden` and whose name contains no `?`, `.` or `\`; any other combination throws when the context is constructed. See [Returning item fields with search results](#returning-item-fields-with-search-results).
+</ParamField>
+
 ```typescript
 fields: [
   { name: "content", type: "longText", required: true },
@@ -124,6 +129,28 @@ fields: [
   { name: "published_at", type: "date" },
 ]
 ```
+
+### Returning item fields with search results
+
+Text search only finds what is in the embedded chunks. A value such as a price or a stock flag usually lives in a field of the item instead. Declare it with `search: { include: true }` and it is returned with every search result chunk of that item:
+
+```typescript
+fields: [
+  { name: "price", type: "decimal", search: { include: true } },
+  { name: "in_stock", type: "boolean", search: { include: true } },
+]
+```
+
+- The value is read from the items table at query time. It is always current, and changing it never causes an embedding or re-embedding.
+- It is not part of the text or the vector, so it is neither searchable nor filterable through the search text. Use `itemFilters` to filter on it.
+- Each result chunk gets an `item_fields` object keyed by field name, for example `{ "price": "12.5", "in_stock": false }` for the fields above. A `decimal` value is the canonical string ([decimal fields](#decimal-fields)), a `date` an ISO string. Empty values (`null`, `undefined`, empty string) are omitted; `false` and `0` are kept. A chunk whose item has no values to show has no `item_fields` key.
+- The agentic retrieval tool shows `item_fields` to the agent and tells it that it may quote them. String values are cut to 500 characters there.
+- When the agentic retrieval tool hides sources from external users (`show_sources_to_external_users` off), included item fields are still returned: they are content, and only source references (item names, ids, chunk info) are hidden.
+- With claim checking enabled, values quoted from `item_fields` are covered by the server-side check; the chat UI's own source evidence shows them once the frontend supports the field.
+
+<Warning>
+An included field's value reaches every agent that searches the context, including agents on public surfaces such as guest chat. Keep sensitive values in a context that only internal agents are assigned.
+</Warning>
 
 ### Field type reference
 

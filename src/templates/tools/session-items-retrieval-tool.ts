@@ -2,6 +2,7 @@ import type { User } from "@EXULU_TYPES/models/user";
 import type { ExuluContext } from "@SRC/exulu/context";
 import { ExuluTool } from "@SRC/exulu/tool";
 import { isEmbedderNotConfigured } from "@SRC/exulu/embedder-not-configured";
+import { withTruncatedItemFields } from "@SRC/exulu/search-fields";
 import { z } from "zod";
 
 /**
@@ -11,6 +12,18 @@ import { z } from "zod";
  * rename instead of silently losing that detection.
  */
 export const SESSION_ITEMS_RETRIEVAL_TOOL_NAME = "context_search in knowledge items added to session.";
+
+/**
+ * Cuts long strings in the chunks' `item_fields` (see truncateItemFields) of each context's
+ * search response. Anything else (an error string, a response without item_fields) is
+ * returned as is, so its serialised form is unchanged.
+ */
+export const truncateSearchResultItemFields = (results: unknown[]): unknown[] =>
+  results.map((result) => {
+    const chunks = (result as { chunks?: unknown } | null)?.chunks;
+    if (!Array.isArray(chunks) || !chunks.some((c) => c?.item_fields)) return result;
+    return { ...(result as object), chunks: chunks.map(withTruncatedItemFields) };
+  });
 
 export const createSessionItemsRetrievalTool = async ({
   user,
@@ -116,7 +129,7 @@ export const createSessionItemsRetrievalTool = async ({
       // Todo for contexts that dont have an embedder fall back to keyword search.
       console.log("[EXULU] Session search tool results", results);
       return {
-        result: JSON.stringify(results.flat()),
+        result: JSON.stringify(truncateSearchResultItemFields(results.flat())),
       };
     },
   });

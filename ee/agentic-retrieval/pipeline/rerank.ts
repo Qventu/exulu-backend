@@ -36,6 +36,9 @@ function buildRerankObjects(chunks: Chunk[]): Chunk[] {
     if (!items[0]) continue;
     for (const group of splitChunksIntoGroups(items)) {
       if (!group[0]) continue;
+      // All chunks of a group belong to one item; take the first that carries its fields.
+      // Not part of what the reranker scores (it reads item_name and chunk_content only).
+      const fields = group.find((c) => c.item_fields)?.item_fields;
       objects.push({
         chunk_content: group.map(c => c.chunk_content).join('\n'),
         // Preserve the source-KB tag attached by searchContexts (citation attribution)
@@ -51,6 +54,7 @@ function buildRerankObjects(chunks: Chunk[]): Chunk[] {
         item_name: group[0].item_name,
         item_updated_at: group[0].item_updated_at,
         item_created_at: group[0].item_created_at,
+        ...(fields && { item_fields: fields }),
       });
     }
   }
