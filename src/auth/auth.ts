@@ -146,8 +146,11 @@ export const authentication = async ({
       };
     }
 
-    const filtered = users.filter(({ apikey }: { apikey: string; id: string }) =>
-      apikey.includes(request_key_name),
+    // A type "api" row without a stored key must not take key
+    // authentication down for every other key.
+    const filtered = users.filter(
+      ({ apikey }: { apikey: string | null; id: string }) =>
+        typeof apikey === "string" && apikey.includes(request_key_name),
     );
 
     for (const user of filtered) {

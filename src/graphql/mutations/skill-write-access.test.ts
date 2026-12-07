@@ -163,7 +163,7 @@ describe("GraphQL skill mutations on a public skill", () => {
   it.each([
     ["the creator", nonOwner({ id: 1 }), []],
     ["a super admin", nonOwner({ super_admin: true }), []],
-    ["an admin-mode API key", nonOwner({ type: "api", scope_mode: "admin" }), []],
+    ["a super-admin API key", nonOwner({ type: "api", scope_mode: "admin", super_admin: true }), []],
     ["a user with a write grant", nonOwner(), [{ access_type: "User", user_id: "7", rights: "write" }]],
     ["a role with a write grant", nonOwner(), [{ access_type: "Role", role_id: "r1", rights: "write" }]],
     ["a team with a write grant", nonOwner({ team: { id: "t1" } }), [{ access_type: "Team", team_id: "t1", rights: "write" }]],

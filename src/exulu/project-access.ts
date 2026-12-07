@@ -46,7 +46,6 @@ export function hasProjectAccess(args: {
   const { project, rbac, user, want } = args;
 
   if (user.super_admin) return true;
-  if (user.type === "api" && (!user.scope_mode || user.scope_mode === "admin")) return true;
   if (project.rights_mode === "public" || rbac.type === "public") return true;
   if (project.created_by != null && String(project.created_by) === String(user.id)) return true;
 

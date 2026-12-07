@@ -27,10 +27,14 @@ describe("unreadableFileKeyColumns", () => {
     ).toEqual(["a_s3key", "b_s3key", "c_s3key", "d_s3key", "e_s3key"]);
   });
 
-  it("lets super admins and api keys attach any upload", () => {
+  it("lets super admins, people and keys, attach any upload", () => {
     const input = { a_s3key: "files/user_3/a.pdf" };
     expect(unreadableFileKeyColumns(input, { id: 1, super_admin: true })).toEqual([]);
-    expect(unreadableFileKeyColumns(input, { id: 2, type: "api" })).toEqual([]);
+    expect(unreadableFileKeyColumns(input, { id: 2, type: "api", super_admin: true })).toEqual([]);
+    // A key that is not a super admin attaches its own uploads (user_api/),
+    // not a person's.
+    expect(unreadableFileKeyColumns(input, { id: 2, type: "api" })).toEqual(["a_s3key"]);
+    expect(unreadableFileKeyColumns({ a_s3key: "files/user_api/a.pdf" }, { id: 2, type: "api" })).toEqual([]);
   });
 
   it("ignores empty and cleared file fields", () => {

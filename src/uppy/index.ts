@@ -430,10 +430,22 @@ export const getS3ObjectMetadataStrict = async (
 };
 
 /**
+ * The upload directory a caller owns on the generic /s3/* routes: a person has
+ * `user_<id>`, API keys share `user_api` (see addUserPrefixToKey's call sites).
+ * A key's own row id is NOT its directory — `user_<key id>` would be a
+ * person's prefix.
+ */
+function ownUploadDirectory(user: { id?: number | string; type?: string }): string {
+  return user.type === "api" ? "user_api" : `user_${user.id}`;
+}
+
+/**
  * The generic /s3/* routes only check the `user_<id>` segment, so a key without
  * one (project files) would be served to any authenticated user. Project files
- * go through the project routes, which check project membership; only API keys
- * and super admins may touch them here. `key` is the object key WITHOUT bucket.
+ * go through the project routes, which check project membership; only super
+ * admins — people or super-admin API keys — may touch them here. Being an API
+ * key is not a privilege: an agents-scoped key is a public credential.
+ * `key` is the object key WITHOUT bucket.
  */
 export function mayUseGenericS3Route(
   key: string,
@@ -442,7 +454,7 @@ export function mayUseGenericS3Route(
 ): boolean {
   // The derived/ store is backend-internal: nobody reads or writes it here.
   if (isDerivedKey(key, s3prefix)) return false;
-  if (user.type === "api" || user.super_admin) return true;
+  if (user.super_admin === true) return true;
   return !isProjectKey(key, s3prefix);
 }
 
@@ -465,9 +477,10 @@ function genericKeyDirectories(key: string, s3prefix?: string | null): string[] 
 
 /**
  * Ownership rule of the generic read routes (`GET /s3/download`, `POST /s3/object`):
- * API users and super admins read anything; everyone else a key in which every
- * DIRECTORY segment starting with `user_` is their own `user_<id>` (keys without
- * one, e.g. `global/`, `items/`, are readable). The file name is exempt, so
+ * super admins (people or super-admin API keys) read anything; everyone else a
+ * key in which every DIRECTORY segment starting with `user_` is their own
+ * upload directory — `user_<id>` for a person, the shared `user_api` for an API
+ * key (keys without one, e.g. `global/`, `items/`, are readable). The file name is exempt, so
  * `items/report_user_1.pdf` is readable while `user_2/x/user_1/y` is not.
  * Empty, `.` and `..` segments are refused. `key` is WITHOUT the bucket.
  */
@@ -476,24 +489,25 @@ export function mayReadGenericS3Key(
   user: { id?: number | string; type?: string; super_admin?: boolean },
   s3prefix?: string | null,
 ): boolean {
-  if (user.type === "api" || user.super_admin) return true;
+  if (user.super_admin === true) return true;
   const directories = genericKeyDirectories(key, s3prefix);
   if (directories === null) return false;
-  return directories.every((d) => !d.startsWith("user_") || d === `user_${user.id}`);
+  const own = ownUploadDirectory(user);
+  return directories.every((d) => !d.startsWith("user_") || d === own);
 }
 
 /**
  * `/s3/delete`: the read rule above AND the key must lie under the caller's own
- * `user_<id>/` segment (a global or item key is not the caller's to delete).
+ * upload directory (a global or item key is not the caller's to delete).
  */
 export function mayDeleteGenericS3Key(
   key: string,
   user: { id?: number | string; type?: string; super_admin?: boolean },
   s3prefix?: string | null,
 ): boolean {
-  if (user.type === "api" || user.super_admin) return true;
+  if (user.super_admin === true) return true;
   if (!mayReadGenericS3Key(key, user, s3prefix)) return false;
-  return (genericKeyDirectories(key, s3prefix) ?? []).includes(`user_${user.id}`);
+  return (genericKeyDirectories(key, s3prefix) ?? []).includes(ownUploadDirectory(user));
 }
 
 /**

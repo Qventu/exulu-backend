@@ -152,9 +152,13 @@ describe("canAccessSkill on a public skill", () => {
   it("lets a super admin write it", async () => {
     expect(await canAccessSkill(fakeDb(), publicSkill(), "write", user({ super_admin: true }))).toBe(true);
   });
-  it("lets an admin-mode API key write it", async () => {
-    expect(await canAccessSkill(fakeDb(), publicSkill(), "write", user({ type: "api", scope_mode: null }))).toBe(true);
-    expect(await canAccessSkill(fakeDb(), publicSkill(), "write", user({ type: "api", scope_mode: "admin" }))).toBe(true);
+  it("lets a super-admin API key write it", async () => {
+    expect(await canAccessSkill(fakeDb(), publicSkill(), "write", user({ type: "api", scope_mode: null, super_admin: true }))).toBe(true);
+    expect(await canAccessSkill(fakeDb(), publicSkill(), "write", user({ type: "api", scope_mode: "admin", super_admin: true }))).toBe(true);
+  });
+  it("gives an admin-scope API key that is not a super admin no write bypass", async () => {
+    expect(await canAccessSkill(fakeDb(), publicSkill(), "write", user({ type: "api", scope_mode: null }))).toBe(false);
+    expect(await canAccessSkill(fakeDb(), publicSkill(), "write", user({ type: "api", scope_mode: "admin" }))).toBe(false);
   });
   it("lets a user with an explicit RBAC write grant write it (user id stored as text)", async () => {
     const rows = [{ access_type: "User", user_id: "7", rights: "write" }];
@@ -270,10 +274,10 @@ describe("ensureSkillWrite", () => {
     expect(res.status).not.toHaveBeenCalled();
   });
 
-  it("lets an admin-mode API key through (same as the registry publish route)", async () => {
+  it("lets a super-admin API key through (same as the registry publish route)", async () => {
     const res = fakeRes();
     const skill = { id: nextId(), rights_mode: "private", created_by: 1 };
-    expect(await ensureSkillWrite(fakeDb(), skill, user({ type: "api", scope_mode: null }), res)).toBe(true);
+    expect(await ensureSkillWrite(fakeDb(), skill, user({ type: "api", scope_mode: null, super_admin: true }), res)).toBe(true);
     expect(res.status).not.toHaveBeenCalled();
   });
 
