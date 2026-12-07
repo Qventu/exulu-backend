@@ -65,7 +65,7 @@ const bareId = (v: unknown): unknown => (typeof v === "object" && v ? (v as { id
  * (RBACResolver then returns type "public" with no grants, so only the owner passes), the way
  * applyAccessControl treats agent_sessions. The OWNER is `session.user`, the same column
  * resolveSessionProject / the file prefix use; `created_by` plays no part. Otherwise a WRITE
- * grant matching the session's rights mode (users/roles/teams), or an admin-mode API key.
+ * grant matching the session's rights mode (users/roles/teams), or a super-admin admin-scope API key.
  */
 export function canWriteSession(
   session: { user?: number | string | null },
@@ -73,7 +73,16 @@ export function canWriteSession(
   user: SessionUser,
 ): boolean {
   if (sameEntityId(session.user, user.id)) return true;
-  if (user.type === "api" && (!user.scope_mode || user.scope_mode === "admin")) return true;
+  // Sessions have no super-admin bypass for people, but a super-admin
+  // admin-scope API key keeps the one it always had; other keys act with
+  // their grants.
+  if (
+    user.type === "api" &&
+    user.super_admin === true &&
+    (!user.scope_mode || user.scope_mode === "admin")
+  ) {
+    return true;
+  }
   const grant = (list: { id: unknown; rights: string }[] | undefined, subject: unknown) =>
     subject != null && (list ?? []).some((g) => sameEntityId(g.id, subject) && g.rights === "write");
   switch (rbac.type) {

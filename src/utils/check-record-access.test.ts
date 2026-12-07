@@ -28,17 +28,39 @@ let recordIdCounter = 0;
 const newRecordId = () => `ag-test-${recordIdCounter++}`;
 
 describe("checkRecordAccess (API key scoping changes)", () => {
-  test("admin-mode API user bypasses (legacy behavior)", async () => {
-    const user = adminApiUser({ scope_mode: "admin" });
-    const id = newRecordId();
-    const record = { id, rights_mode: "private", created_by: "999" };
-    await expect(checkRecordAccess(record as any, "read", user)).resolves.toBe(true);
+  // A key is not more than its rights: only a super-admin key bypasses
+  // record access. Keys issued below super admin act with their role, like
+  // the person who issued them.
+  test("super-admin API key bypasses, with scope_mode admin or none", async () => {
+    for (const scope_mode of ["admin", undefined] as const) {
+      const user = adminApiUser({ scope_mode, super_admin: true });
+      const record = { id: newRecordId(), rights_mode: "private", created_by: "999" };
+      await expect(checkRecordAccess(record as any, "read", user)).resolves.toBe(true);
+      await expect(checkRecordAccess(record as any, "write", user)).resolves.toBe(true);
+    }
   });
 
-  test("API user with no scope_mode still bypasses (treated as admin)", async () => {
-    const user = adminApiUser({});
-    const record = { id: newRecordId(), rights_mode: "private", created_by: "999" };
-    await expect(checkRecordAccess(record as any, "read", user)).resolves.toBe(true);
+  test("admin-scope API key that is not a super admin gets no bypass", async () => {
+    for (const scope_mode of ["admin", undefined] as const) {
+      const user = adminApiUser({ scope_mode });
+      const record = { id: newRecordId(), rights_mode: "private", created_by: "999" };
+      await expect(checkRecordAccess(record as any, "read", user)).resolves.toBe(false);
+      await expect(checkRecordAccess(record as any, "write", user)).resolves.toBe(false);
+    }
+  });
+
+  test("admin-scope API key still reads public records and its own", async () => {
+    const user = adminApiUser({ scope_mode: "admin" });
+    await expect(
+      checkRecordAccess({ id: newRecordId(), rights_mode: "public", created_by: "999" } as any, "read", user),
+    ).resolves.toBe(true);
+    await expect(
+      checkRecordAccess(
+        { id: newRecordId(), rights_mode: "private", created_by: String(user.id) } as any,
+        "write",
+        user,
+      ),
+    ).resolves.toBe(true);
   });
 
   test("agents-scoped API user with id in agent_ids: read returns true", async () => {

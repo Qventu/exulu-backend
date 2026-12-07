@@ -26,18 +26,35 @@ describe("checkItemWriteAccess", () => {
     ).toBe(true);
   });
 
-  it("allows admin-scope api users", async () => {
+  it("allows super-admin api keys, and gives other admin-scope keys no bypass", async () => {
+    expect(
+      await checkItemWriteAccess(
+        context,
+        { id: "i1", rights_mode: "users" },
+        { id: 7, type: "api", super_admin: true } as any,
+      ),
+    ).toBe(true);
+    expect(
+      await checkItemWriteAccess(
+        context,
+        { id: "i1", rights_mode: "users" },
+        { id: 7, type: "api", scope_mode: "admin", super_admin: true } as any,
+      ),
+    ).toBe(true);
+    // A key that is not a super admin is judged like any user: no grant, no write.
+    mockRbacRow(undefined);
     expect(
       await checkItemWriteAccess(context, { id: "i1", rights_mode: "users" }, { id: 7, type: "api" } as any),
-    ).toBe(true);
+    ).toBe(false);
+    mockRbacRow(undefined);
     expect(
       await checkItemWriteAccess(
         context,
         { id: "i1", rights_mode: "users" },
         { id: 7, type: "api", scope_mode: "admin" } as any,
       ),
-    ).toBe(true);
-    // Non-admin scoped api keys get no bypass.
+    ).toBe(false);
+    // Agents-scoped api keys get no bypass either.
     mockRbacRow(undefined);
     expect(
       await checkItemWriteAccess(

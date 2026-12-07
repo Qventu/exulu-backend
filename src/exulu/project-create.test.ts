@@ -107,7 +107,10 @@ describe("attachSessionToProject", () => {
     const s = { user: 99 };
     expect(canWriteSession(s, { type: "roles", roles: [{ id: "r1", rights: "write" }] }, { id: 7, role: { id: "r1" } })).toBe(true);
     expect(canWriteSession(s, { type: "teams", teams: [{ id: "t1", rights: "read" }] }, { id: 7, team: "t1" })).toBe(false);
-    expect(canWriteSession(s, { type: "private" }, { id: 7, type: "api" })).toBe(true);
+    expect(canWriteSession(s, { type: "private" }, { id: 7, type: "api", super_admin: true })).toBe(true);
+    // Only a super-admin key keeps the bypass; other admin-scope keys act with their grants.
+    expect(canWriteSession(s, { type: "private" }, { id: 7, type: "api" })).toBe(false);
+    expect(canWriteSession(s, { type: "private" }, { id: 7, type: "api", scope_mode: "admin" })).toBe(false);
     expect(canWriteSession(s, { type: "private" }, { id: 7, type: "api", scope_mode: "agents" })).toBe(false);
   });
   it("refuses a project the user cannot read", async () => {

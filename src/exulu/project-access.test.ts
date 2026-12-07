@@ -94,9 +94,13 @@ describe("hasProjectAccess", () => {
 
   describe("API keys (as checkRecordAccess)", () => {
     const priv = { type: "private", users: [], roles: [], teams: [] };
-    test("an admin API key passes (no scope_mode or scope_mode admin)", () => {
-      expect(check({ id: 26, type: "api" }, "write", { rbac: priv })).toBe(true);
-      expect(check({ id: 26, type: "api", scope_mode: "admin" }, "read", { rbac: priv })).toBe(true);
+    test("a super-admin API key passes (no scope_mode or scope_mode admin)", () => {
+      expect(check({ id: 26, type: "api", super_admin: true }, "write", { rbac: priv })).toBe(true);
+      expect(check({ id: 26, type: "api", scope_mode: "admin", super_admin: true }, "read", { rbac: priv })).toBe(true);
+    });
+    test("an admin-scope API key that is not a super admin gets no bypass", () => {
+      expect(check({ id: 26, type: "api" }, "write", { rbac: priv })).toBe(false);
+      expect(check({ id: 26, type: "api", scope_mode: "admin" }, "read", { rbac: priv })).toBe(false);
     });
     test("an agents-scoped API key does not", () => {
       expect(check({ id: 26, type: "api", scope_mode: "agents" }, "read", { rbac: priv })).toBe(false);

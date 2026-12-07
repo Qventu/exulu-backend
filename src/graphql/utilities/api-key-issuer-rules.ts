@@ -79,15 +79,20 @@ function canManageApiKeys(user: User | undefined): boolean {
   return canIssueApiKeys(user) || canAssignRoles(user);
 }
 
+/** A stored or submitted id as a string; anything that is not a plain id is no id. */
+function asId(value: unknown): string | undefined {
+  if (typeof value === "string") return value === "" ? undefined : value;
+  if (typeof value === "number") return String(value);
+  return undefined;
+}
+
 function ownRoleId(issuer: User): string | undefined {
-  const id = hydratedRole(issuer)?.id;
-  return id == null || id === "" ? undefined : String(id);
+  return asId(hydratedRole(issuer)?.id);
 }
 
 function ownTeamId(issuer: User): string | undefined {
   const team = (issuer as { team?: unknown }).team;
-  const id = team && typeof team === "object" ? (team as { id?: unknown }).id : team;
-  return id == null || id === "" ? undefined : String(id);
+  return asId(team && typeof team === "object" ? (team as { id?: unknown }).id : team);
 }
 
 /**
@@ -98,7 +103,7 @@ function ownTeamId(issuer: User): string | undefined {
  */
 function assertAssignableTeam(issuer: User, team: unknown) {
   if (team == null || team === "") return;
-  if (String(team) !== ownTeamId(issuer) && !canAssignRoles(issuer)) {
+  if (asId(team) !== ownTeamId(issuer) && !canAssignRoles(issuer)) {
     throw new Error("You can only put an API key in your own team.");
   }
 }
@@ -205,7 +210,7 @@ export async function prepareApiKeyCreate(issuer: User, input: Row, deps: Issuer
     return result;
   }
 
-  const roleId = rest.role == null || rest.role === "" ? ownRoleId(issuer) : String(rest.role);
+  const roleId = rest.role == null || rest.role === "" ? ownRoleId(issuer) : asId(rest.role);
   if (!roleId) throw new Error("An API key with role scope needs a role.");
   await assertAssignableRole(issuer, roleId, deps);
   result.role = roleId;
@@ -247,14 +252,16 @@ export async function prepareApiKeyUpdate(
       throw new Error("An API key with role scope needs a role.");
     }
     const stored = has("role") ? input.role : existing.role;
-    const roleId = stored == null || stored === "" ? ownRoleId(issuer) : String(stored);
+    const roleId = stored == null || stored === "" ? ownRoleId(issuer) : asId(stored);
     if (!roleId) throw new Error("An API key with role scope needs a role.");
     await assertAssignableRole(issuer, roleId, deps);
     if (stored == null || stored === "") result.role = roleId;
   } else if (has("role") && input.role != null && input.role !== "") {
     // Unused while the key is agents-scoped, but it would take effect on a
     // later scope switch, so it is held to the same rule now.
-    await assertAssignableRole(issuer, String(input.role), deps);
+    const roleId = asId(input.role);
+    if (!roleId) throw new Error("Role not found.");
+    await assertAssignableRole(issuer, roleId, deps);
   }
 
   return result;
