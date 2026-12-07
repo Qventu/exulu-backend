@@ -91,3 +91,42 @@ describe("checkRecordAccess (API key scoping changes)", () => {
     }
   });
 });
+
+describe("checkRecordAccess (a write grant includes read)", () => {
+  const person = (overrides: Partial<User> = {}): User =>
+    ({ id: userIdCounter++, email: "p@x", type: "user", super_admin: false, role: baseRole, ...overrides }) as User;
+
+  test("user grant: write reads and writes, read only reads, none does neither", async () => {
+    for (const [rights, read, write] of [
+      ["write", true, true],
+      ["read", true, false],
+      ["none", false, false],
+    ] as const) {
+      const user = person();
+      const record = {
+        id: newRecordId(),
+        rights_mode: "users",
+        created_by: "999",
+        RBAC: { users: [{ id: user.id, rights }] },
+      };
+      await expect(checkRecordAccess(record as any, "read", user)).resolves.toBe(read);
+      await expect(checkRecordAccess(record as any, "write", user)).resolves.toBe(write);
+    }
+  });
+
+  test("role and team grants follow the same rule", async () => {
+    const user = person({ team: { id: "t1", name: "T" } as any });
+    const byRole = { id: newRecordId(), rights_mode: "roles", created_by: "999", RBAC: { roles: [{ id: "r", rights: "write" }] } };
+    const byTeam = { id: newRecordId(), rights_mode: "teams", created_by: "999", RBAC: { teams: [{ id: "t1", rights: "write" }] } };
+    for (const record of [byRole, byTeam]) {
+      await expect(checkRecordAccess(record as any, "read", user)).resolves.toBe(true);
+      await expect(checkRecordAccess(record as any, "write", user)).resolves.toBe(true);
+    }
+  });
+
+  test("a user without a grant on a shared record is refused", async () => {
+    const user = person();
+    const record = { id: newRecordId(), rights_mode: "users", created_by: "999", RBAC: { users: [{ id: 1, rights: "write" }] } };
+    await expect(checkRecordAccess(record as any, "read", user)).resolves.toBe(false);
+  });
+});
