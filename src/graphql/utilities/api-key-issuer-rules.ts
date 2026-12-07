@@ -84,6 +84,45 @@ function ownRoleId(issuer: User): string | undefined {
   return id == null || id === "" ? undefined : String(id);
 }
 
+function ownTeamId(issuer: User): string | undefined {
+  const team = (issuer as { team?: unknown }).team;
+  const id = team && typeof team === "object" ? (team as { id?: unknown }).id : team;
+  return id == null || id === "" ? undefined : String(id);
+}
+
+/**
+ * `team` is not just a cost-attribution tag: a key's team is honoured by
+ * every `rights_mode: "teams"` check, so a key in team B reads and writes
+ * what is shared with team B. Without the right to manage users, an issuer
+ * may only put a key in their own team (or none).
+ */
+function assertAssignableTeam(issuer: User, team: unknown) {
+  if (team == null || team === "") return;
+  if (String(team) !== ownTeamId(issuer) && !canAssignRoles(issuer)) {
+    throw new Error("You can only put an API key in your own team.");
+  }
+}
+
+/** The Keys page stores `<bcrypt hash>/<name slug>`; auth splits on the last slash. */
+function assertStoredKeyShape(apikey: unknown) {
+  const slash = typeof apikey === "string" ? apikey.lastIndexOf("/") : -1;
+  if (typeof apikey !== "string" || slash <= 0 || slash === apikey.length - 1) {
+    throw new Error('apikey must have the form "<hash>/<name>".');
+  }
+}
+
+/**
+ * Users are looked up by email with no uniqueness constraint, so a key
+ * carrying a person's address could shadow that person's row. Keys only ever
+ * get the synthetic address the Keys page generates.
+ */
+const API_KEY_EMAIL_DOMAIN = "@exulu-api-user.com";
+function assertSyntheticEmail(email: unknown) {
+  if (typeof email !== "string" || !email.toLowerCase().endsWith(API_KEY_EMAIL_DOMAIN)) {
+    throw new Error(`An API key's email must end with ${API_KEY_EMAIL_DOMAIN}.`);
+  }
+}
+
 function assertAllowedFields(input: Row, allowed: readonly string[]) {
   for (const key of Object.keys(input)) {
     if (!allowed.includes(key)) {
@@ -150,6 +189,9 @@ export async function prepareApiKeyCreate(issuer: User, input: Row, deps: Issuer
     throw new Error('Field "super_admin" cannot be set on an API key by a non-super-admin.');
   }
   assertAllowedFields(rest, API_KEY_CREATE_FIELDS);
+  assertStoredKeyShape(rest.apikey);
+  assertSyntheticEmail(rest.email);
+  assertAssignableTeam(issuer, rest.team);
 
   const scope = assertScope(rest.scope_mode);
   const result: Row = { ...rest, super_admin: false };
@@ -187,6 +229,8 @@ export async function prepareApiKeyUpdate(
 
   const has = (key: string) => Object.prototype.hasOwnProperty.call(input, key);
   const result: Row = { ...input };
+
+  if (has("team")) assertAssignableTeam(issuer, input.team);
 
   if (has("scope_mode")) assertScope(input.scope_mode);
   // A key stored without scope_mode acts as role scope at request time.

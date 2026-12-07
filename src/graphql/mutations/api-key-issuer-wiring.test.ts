@@ -239,8 +239,15 @@ describe.each([
 ])("%s for a non-super-admin", (key, args) => {
   it("lets an api:write user without users:write change a key's attribution", async () => {
     const { db, writes } = makeDb({ user: storedKey });
-    await run(key, args(10, { team: "t1" }), db, keyIssuer);
-    expect(writes.find((w) => w.op === "update" && w.table === "users")?.values).toMatchObject({ team: "t1" });
+    await run(key, args(10, { project: "p1" }), db, keyIssuer);
+    expect(writes.find((w) => w.op === "update" && w.table === "users")?.values).toMatchObject({ project: "p1" });
+  });
+
+  it("refuses moving a key into a team the issuer is not in", async () => {
+    const { db, writes } = makeDb({ user: storedKey });
+    const outcome = await run(key, args(10, { team: "team-b" }), db, keyIssuer);
+    expect(outcome).toBe("You can only put an API key in your own team.");
+    expect(writes).toEqual([]);
   });
 
   it("refuses any change to a super-admin key", async () => {

@@ -264,8 +264,9 @@ describe("prepareApiKeyUpdate", () => {
   });
 
   it("passes attribution and name changes through untouched", async () => {
-    const input = { firstname: "renamed", team: "t1", project: null };
-    await expect(prepareApiKeyUpdate(issuer, roleKey, input, makeDeps())).resolves.toEqual(input);
+    const input = { firstname: "renamed", team: "t1", project: "p1" };
+    const inTeam = { ...issuer, team: { id: "t1" } };
+    await expect(prepareApiKeyUpdate(inTeam, roleKey, input, makeDeps())).resolves.toEqual(input);
   });
 
   it.each(["apikey", "email", "type", "super_admin", "password"])(
@@ -360,5 +361,91 @@ describe("assertApiKeyRemovable", () => {
     expect(() =>
       assertApiKeyRemovable({ ...issuer, role: { id: OWN } }, { type: "api", super_admin: false }),
     ).toThrow("You are not authorized to manage API keys.");
+  });
+});
+
+// Final-review fixes: fields that looked like plain data but are not.
+describe("team is an access grant, not just attribution", () => {
+  const inTeamA: any = { ...issuer, team: { id: "team-a", name: "A" } };
+  const roleKey = { id: 10, type: "api", super_admin: false, scope_mode: "admin", role: OWN };
+
+  it("lets an issuer put a key in their own team", async () => {
+    const result = await prepareApiKeyCreate(
+      inTeamA,
+      { ...base, scope_mode: "admin", team: "team-a" },
+      makeDeps(),
+    );
+    expect(result.team).toBe("team-a");
+  });
+
+  it("accepts the issuer's team when auth left it as a bare id", async () => {
+    const result = await prepareApiKeyCreate(
+      { ...issuer, team: "team-a" },
+      { ...base, scope_mode: "admin", team: "team-a" },
+      makeDeps(),
+    );
+    expect(result.team).toBe("team-a");
+  });
+
+  it("refuses a foreign team on create without users write", async () => {
+    await expect(
+      prepareApiKeyCreate(inTeamA, { ...base, scope_mode: "admin", team: "team-b" }, makeDeps()),
+    ).rejects.toThrow("You can only put an API key in your own team.");
+  });
+
+  it("refuses any team for an issuer who has none", async () => {
+    await expect(
+      prepareApiKeyCreate(issuer, { ...base, scope_mode: "admin", team: "team-b" }, makeDeps()),
+    ).rejects.toThrow("You can only put an API key in your own team.");
+  });
+
+  it("lets a users-write issuer choose any team", async () => {
+    const result = await prepareApiKeyCreate(
+      roleAssigner,
+      { ...base, scope_mode: "admin", team: "team-b" },
+      makeDeps(),
+    );
+    expect(result.team).toBe("team-b");
+  });
+
+  it("refuses a foreign team on update, allows clearing it", async () => {
+    await expect(
+      prepareApiKeyUpdate(inTeamA, roleKey, { team: "team-b" }, makeDeps()),
+    ).rejects.toThrow("You can only put an API key in your own team.");
+    await expect(prepareApiKeyUpdate(inTeamA, roleKey, { team: null }, makeDeps())).resolves.toEqual({
+      team: null,
+    });
+    await expect(
+      prepareApiKeyUpdate(inTeamA, roleKey, { team: "team-a" }, makeDeps()),
+    ).resolves.toEqual({ team: "team-a" });
+  });
+});
+
+describe("the stored credential and its synthetic email", () => {
+  it.each([undefined, null, "", "no-slash", "hash/", "/name", 42])(
+    "refuses apikey %p: a row without a usable key breaks key authentication",
+    async (apikey) => {
+      await expect(
+        prepareApiKeyCreate(issuer, { ...base, apikey, scope_mode: "admin" }, makeDeps()),
+      ).rejects.toThrow('apikey must have the form "<hash>/<name>".');
+    },
+  );
+
+  it.each([undefined, null, "", "boss@customer.com", "x@exulu-api-user.com.evil.org", 7])(
+    "refuses email %p: only the synthetic key address is allowed",
+    async (email) => {
+      await expect(
+        prepareApiKeyCreate(issuer, { ...base, email, scope_mode: "admin" }, makeDeps()),
+      ).rejects.toThrow("An API key's email must end with @exulu-api-user.com.");
+    },
+  );
+
+  it("accepts the address the Keys page generates, in any case", async () => {
+    const result = await prepareApiKeyCreate(
+      issuer,
+      { ...base, email: "$2a$10$AbC./xyz@Exulu-Api-User.com", scope_mode: "admin" },
+      makeDeps(),
+    );
+    expect(result.email).toBe("$2a$10$AbC./xyz@Exulu-Api-User.com");
   });
 });
