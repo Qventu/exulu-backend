@@ -53,6 +53,12 @@ import { markSessionSeenForViewer } from "./mark-session-seen";
 import { canWritePublicSkill } from "@SRC/skills/skill-access";
 import { hasCompanionWriteGrant } from "@SRC/exulu/companion/write-grant";
 import { isOwnUserSelfServiceWrite } from "../utilities/user-self-service";
+import {
+  assertApiKeyRemovable,
+  prepareApiKeyCreate,
+  prepareApiKeyUpdate,
+  type IssuerDeps,
+} from "../utilities/api-key-issuer-rules";
 
 // Same allow-list as utils/check-item-write-access.ts — the modes a client
 // may explicitly set on create.
@@ -324,6 +330,35 @@ export const buildTranscriptsSettingsInfo = async () => {
   };
 };
 
+// Just enough of the agents table for applyAccessControl: its name (the
+// entity-type gate) and that it is RBAC-controlled.
+const AGENTS_ACCESS_TABLE = {
+  name: { singular: "agent", plural: "agents" },
+  RBAC: true,
+  fields: [],
+} as unknown as ExuluTableDefinition;
+
+/** Database lookups the API-key issuer rules need, for one caller. */
+function issuerDeps(db: any, user: any): IssuerDeps {
+  return {
+    roleExists: async (roleId) => !!(await db.from("roles").select(["id"]).where({ id: roleId }).first()),
+    countReadableAgents: async (ids) => {
+      try {
+        const rows = await applyAccessControl(
+          AGENTS_ACCESS_TABLE,
+          db.from("agents").select(["id"]).whereIn("id", ids),
+          user,
+        );
+        return Array.isArray(rows) ? rows.length : 0;
+      } catch {
+        // applyAccessControl throws for a caller with no agents right at
+        // all: none of the agents are readable.
+        return 0;
+      }
+    },
+  };
+}
+
 export function createMutations(
   table: ExuluTableDefinition,
   contexts: ExuluContext[],
@@ -332,6 +367,26 @@ export function createMutations(
 ) {
   const tableNamePlural = table.name.plural.toLowerCase();
   const tableNameSingular = table.name.singular.toLowerCase();
+  // API keys are users rows of type "api". When a non-super-admin writes
+  // one, the issuer rules (utilities/api-key-issuer-rules.ts) decide instead
+  // of the users entity-type gate, so `api: "write"` is enough to manage keys
+  // and nobody below super admin can touch a super-admin key. Returns the
+  // stored row in that case, null for everything else (other tables, super
+  // admins, human user rows, unknown ids) — those keep the existing path.
+  //
+  // A key writing its own row is left on the existing path too: that is the
+  // self-service route (favourites etc.), not key management. Companion
+  // requests keep their own stricter gate in validateWriteAccess.
+  const loadApiKeyRowForIssuer = async (id: unknown, context: any) => {
+    if (tableNamePlural !== "users") return null;
+    const { db, user } = context;
+    if (!user || user.super_admin === true || user.via_companion === true) return null;
+    const row = await db.from("users").where({ id }).first();
+    if (!row || row.type !== "api") return null;
+    if (String(row.id) === String(user.id)) return null;
+    return row;
+  };
+
   // `selfService` is passed by the two update mutations only: the keys of the
   // input as the client sent it and, for UpdateOne, the filter the row was
   // found with.
@@ -526,6 +581,13 @@ export function createMutations(
         throw new Error("ID is required for copying a record.");
       }
 
+      // A copy of a users row would clone its rights (role, super_admin,
+      // key scope) under a new identity: creating users is super-admin-only,
+      // and API keys are issued through CreateOne where the issuer rules run.
+      if (table.name.singular === "user" && context.user?.super_admin !== true) {
+        throw new Error("You are not authorized to create users");
+      }
+
       await validateWriteAccess(id, context);
 
       const item = await db.from(tableNamePlural).select("*").where({ id }).first();
@@ -623,8 +685,12 @@ export function createMutations(
         input.created_by = context.user.id;
       }
 
+      // Only super admins create users. The one exception is an API key (a
+      // users row of type "api") issued by someone with the api right, bounded
+      // by the issuer rules: never super admin, own role unless they may
+      // assign roles, only agents they can read.
       if (table.name.singular === "user" && context.user?.super_admin !== true) {
-        throw new Error("You are not authorized to create users");
+        input = await prepareApiKeyCreate(context.user, input, issuerDeps(db, context.user));
       }
 
       if (table.type === "items") {
@@ -752,6 +818,7 @@ export function createMutations(
       let { where, input } = args;
       // As sent by the client, before RBAC / created_by are stripped below.
       const inputKeys = Object.keys(input ?? {});
+      const inputAsSent = { ...(input ?? {}) };
 
       await validateCreateOrRemoveSuperAdminPermission(tableNamePlural, input, req);
 
@@ -793,7 +860,18 @@ export function createMutations(
       if (!item) {
         throw new Error("Record not found");
       }
-      await validateWriteAccess(item.id, context, { inputKeys, where: where ?? null });
+      const apiKeyRow = await loadApiKeyRowForIssuer(item.id, context);
+      if (apiKeyRow) {
+        // Judged on what the client sent, not on the transformed input above.
+        input = await prepareApiKeyUpdate(
+          context.user,
+          apiKeyRow,
+          inputAsSent,
+          issuerDeps(db, context.user),
+        );
+      } else {
+        await validateWriteAccess(item.id, context, { inputKeys, where: where ?? null });
+      }
       if (table.type === "items") {
         await assertItemFileKeysReadable({
           input,
@@ -932,7 +1010,17 @@ export function createMutations(
       await validateCreateOrRemoveSuperAdminPermission(tableNamePlural, input, req);
 
       // For access-controlled tables, validate write access
-      await validateWriteAccess(id, context, { inputKeys: Object.keys(input ?? {}) });
+      const apiKeyRow = await loadApiKeyRowForIssuer(id, context);
+      if (apiKeyRow) {
+        input = await prepareApiKeyUpdate(
+          context.user,
+          apiKeyRow,
+          input ?? {},
+          issuerDeps(db, context.user),
+        );
+      } else {
+        await validateWriteAccess(id, context, { inputKeys: Object.keys(input ?? {}) });
+      }
       if (table.type === "items") {
         await assertItemFileKeysReadable({
           input,
@@ -1073,7 +1161,12 @@ export function createMutations(
       const { db } = context;
 
       // For access-controlled tables, validate write access
-      await validateWriteAccess(id, context);
+      const apiKeyRow = await loadApiKeyRowForIssuer(id, context);
+      if (apiKeyRow) {
+        assertApiKeyRemovable(context.user, apiKeyRow);
+      } else {
+        await validateWriteAccess(id, context);
+      }
 
       const requestedFields = getRequestedFields(info);
       const sanitizedFields = sanitizeRequestedFields(table, requestedFields);
@@ -1148,7 +1241,12 @@ export function createMutations(
         throw new Error("Record not found");
       }
       // For access-controlled tables, validate write access
-      await validateWriteAccess(result.id, context);
+      const apiKeyRow = await loadApiKeyRowForIssuer(result.id, context);
+      if (apiKeyRow) {
+        assertApiKeyRemovable(context.user, apiKeyRow);
+      } else {
+        await validateWriteAccess(result.id, context);
+      }
 
       if (table.type === "items") {
         const context = contexts.find((context) => context.id === table.id);
@@ -1889,6 +1987,33 @@ export function createMutations(
       (mutations as Record<string, any>)[key] = async (parent: any, args: any, context: any, info: any) => {
         if (context?.user?.super_admin !== true) {
           throw new Error(`${table.name.plural} rows may only be changed by super admins through this API.`);
+        }
+        return inner(parent, args, context, info);
+      };
+    }
+  }
+
+  // The roles table is the rights matrix every other check reads
+  // (role.agents, role.users, role.api, ...). It is neither an RBAC table nor
+  // in validateWriteAccess's entity-type list, so without this wrapper any
+  // logged-in user could rewrite their own role. `users: "write"` is the
+  // right that already lets someone assign roles to users, so it is also the
+  // right to define them.
+  if (table.name.plural === "roles") {
+    for (const key of [
+      "rolesCreateOne",
+      "rolesCopyOneById",
+      "rolesUpdateOne",
+      "rolesUpdateOneById",
+      "rolesRemoveOneById",
+      "rolesRemoveOne",
+    ]) {
+      const inner = (mutations as Record<string, any>)[key];
+      if (!inner) continue;
+      (mutations as Record<string, any>)[key] = async (parent: any, args: any, context: any, info: any) => {
+        const user = context?.user;
+        if (user?.super_admin !== true && user?.role?.users !== "write") {
+          throw new Error("Only super admins or users with users write access can change roles.");
         }
         return inner(parent, args, context, info);
       };

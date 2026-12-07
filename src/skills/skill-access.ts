@@ -17,12 +17,11 @@ export async function resolveSkillByName(db: any, name: string): Promise<any | n
  * types keep that rule. Also used by the GraphQL skill mutations' write
  * guard (src/graphql/mutations/index.ts), so REST, tools and GraphQL agree.
  * RBAC rows are read through RBACResolver, so without an rbac license there
- * are no grants and only creator / super admin / admin key remain.
+ * are no grants and only creator / super admin (person or key) remain.
  */
 export async function canWritePublicSkill(db: any, skill: any, user?: User): Promise<boolean> {
   if (!user) return false;
   if (user.super_admin === true) return true;
-  if (user.type === "api" && (!user.scope_mode || user.scope_mode === "admin")) return true;
   if (sameEntityId(skill.created_by, user.id)) return true;
   const rbac = await RBACResolver(db, "skill", skill.id, "public");
   const granted = (list: any[] | undefined, subject: unknown) =>

@@ -31,10 +31,8 @@ export const checkItemWriteAccess = async (
   if (user.super_admin === true) {
     return true;
   }
-  // Admin-mode API keys keep the legacy broad bypass (matches checkRecordAccess).
-  if (user.type === "api" && (!user.scope_mode || user.scope_mode === "admin")) {
-    return true;
-  }
+  // No bypass for API keys as such (matches checkRecordAccess): a
+  // super-admin key passed above, every other key is judged like a user.
   if (record.rights_mode === "public") {
     return true;
   }
