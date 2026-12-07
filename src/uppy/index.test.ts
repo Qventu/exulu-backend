@@ -61,9 +61,16 @@ describe("mayUseGenericS3Route", () => {
     expect(mayUseGenericS3Route("pre/projects/x/files/a", user, "pre")).toBe(false);
     expect(mayUseGenericS3Route("pre/projects/x/files/a", user, "pre/")).toBe(false);
   });
-  test("allows api users and super admins", () => {
-    expect(mayUseGenericS3Route("projects/x/files/a", { type: "api" })).toBe(true);
+  test("allows super admins, people and keys alike", () => {
     expect(mayUseGenericS3Route("projects/x/files/a", { super_admin: true })).toBe(true);
+    expect(mayUseGenericS3Route("projects/x/files/a", { type: "api", super_admin: true })).toBe(true);
+  });
+  test("an API key that is not a super admin is confined like a normal user", () => {
+    // Agents-scoped keys are public credentials (the storefront widget ships
+    // one in its page source); being a key is not a privilege.
+    expect(mayUseGenericS3Route("projects/x/files/a", { type: "api" })).toBe(false);
+    expect(mayUseGenericS3Route("projects/x/files/a", { type: "api", super_admin: false })).toBe(false);
+    expect(mayUseGenericS3Route("user_api/a.pdf", { type: "api" })).toBe(true);
   });
   test("denies derived keys to everyone, including api users and super admins", () => {
     expect(mayUseGenericS3Route("derived/content/x.md", user)).toBe(false);

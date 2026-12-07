@@ -245,14 +245,32 @@ describe("startImport", () => {
     expect(queue.add).toHaveBeenCalledTimes(1);
   });
 
-  it("I4: allows a super admin and an API-key caller to read any user's key", async () => {
+  it("I4: allows a super admin, person or key, to read any user's key", async () => {
     const args = { ...baseArgs, s3Key: "test-bucket/user_42/imports/file.csv" };
 
     const admin = makeDeps({ user: { id: 7, super_admin: true } }, { first: undefined });
     await expect(startImport(admin.deps, args)).resolves.toEqual({ jobResultId: "job-1" });
 
-    const apiKey = makeDeps({ user: { id: 7, type: "api" } }, { first: undefined });
-    await expect(startImport(apiKey.deps, args)).resolves.toEqual({ jobResultId: "job-1" });
+    const adminKey = makeDeps({ user: { id: 7, type: "api", super_admin: true } }, { first: undefined });
+    await expect(startImport(adminKey.deps, args)).resolves.toEqual({ jobResultId: "job-1" });
+  });
+
+  it("I4: an API key that is not a super admin imports from user_api/, not from a person's uploads", async () => {
+    const foreign = makeDeps({ user: { id: 7, type: "api" } }, { first: undefined });
+    await expect(
+      startImport(foreign.deps, { ...baseArgs, s3Key: "test-bucket/user_42/imports/file.csv" }),
+    ).rejects.toMatchObject({ code: "IMPORT_S3_KEY_NOT_ALLOWED" });
+
+    // user_7 is a person's prefix even though the key's own row id is 7.
+    const sameId = makeDeps({ user: { id: 7, type: "api" } }, { first: undefined });
+    await expect(
+      startImport(sameId.deps, { ...baseArgs, s3Key: "test-bucket/user_7/imports/file.csv" }),
+    ).rejects.toMatchObject({ code: "IMPORT_S3_KEY_NOT_ALLOWED" });
+
+    const own = makeDeps({ user: { id: 7, type: "api" } }, { first: undefined });
+    await expect(
+      startImport(own.deps, { ...baseArgs, s3Key: "test-bucket/user_api/imports/file.csv" }),
+    ).resolves.toEqual({ jobResultId: "job-1" });
   });
 
   it("I4: checks the key prefix only after the bucket, and before the running-import query", async () => {

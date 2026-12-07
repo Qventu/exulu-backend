@@ -134,16 +134,17 @@ export async function startImport(
   // the delete route apply (src/uppy/index.ts): a key under somebody else's
   // `user_<id>/` upload prefix is refused, because an import is a read
   // primitive -- it would otherwise stream another user's private upload and
-  // materialise its contents as items the caller can read. Super admins and
-  // API-key callers are exempt there, so they are exempt here too. Keys with
-  // no `user_` segment at all (shared/global prefixes such as `imports/...`)
-  // are unaffected.
+  // materialise its contents as items the caller can read. Super admins
+  // (people or super-admin API keys) are exempt there, so they are exempt
+  // here too; any other API key owns the shared `user_api/` prefix, not
+  // `user_<its row id>/`. Keys with no `user_` segment at all (shared/global
+  // prefixes such as `imports/...`) are unaffected.
   const keyWithoutBucket = args.s3Key.split("/").slice(1).join("/");
+  const ownPrefix = user.type === "api" ? "user_api/" : `user_${user.id}/`;
   const prefixAllowed =
-    user.type === "api" ||
     user.super_admin === true ||
     !keyWithoutBucket.includes("user_") ||
-    keyWithoutBucket.includes(`user_${user.id}/`);
+    keyWithoutBucket.includes(ownPrefix);
   if (!prefixAllowed) {
     throw new StartImportError("IMPORT_S3_KEY_NOT_ALLOWED");
   }
