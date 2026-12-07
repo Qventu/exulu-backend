@@ -8,6 +8,15 @@ const checkRecordAccessCache = new Map<
   }
 >();
 
+/**
+ * Does a grant cover a request? `write` includes `read`: whoever may change a
+ * record may also open it. Until 2026-12-07 the grant had to EQUAL the
+ * request, so a user an agent was shared with as "write" could not read it
+ * by id, and the agent's detail panel stayed on its loading state.
+ */
+const grants = (granted: "read" | "write" | "none", request: "read" | "write"): boolean =>
+  granted === "write" || (granted === "read" && request === "read");
+
 export const checkRecordAccess = async (
   record: any,
   request: "read" | "write",
@@ -62,7 +71,7 @@ export const checkRecordAccess = async (
     hasAccess =
       (record.RBAC?.users?.find((x) => x.id === user.id)?.rights as "read" | "write" | "none") ||
       "none";
-    if (!hasAccess || hasAccess === "none" || hasAccess !== request) {
+    if (!grants(hasAccess, request)) {
       console.error(
         `[EXULU] Your current user ${user.id} does not have access to this record, current access type is: ${hasAccess}.`,
       );
@@ -84,7 +93,7 @@ export const checkRecordAccess = async (
         | "read"
         | "write"
         | "none") || "none";
-    if (!hasAccess || hasAccess === "none" || hasAccess !== request) {
+    if (!grants(hasAccess, request)) {
       console.error(
         `[EXULU] Your current role ${user.role?.name} does not have access to this record, current access type is: ${hasAccess}.`,
       );
@@ -106,7 +115,7 @@ export const checkRecordAccess = async (
         | "read"
         | "write"
         | "none") || "none";
-    if (!hasAccess || hasAccess === "none" || hasAccess !== request) {
+    if (!grants(hasAccess, request)) {
       console.error(
         `[EXULU] Your current team ${user.team?.name} does not have access to this record, current access type is: ${hasAccess}.`,
       );
