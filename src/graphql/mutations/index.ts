@@ -1895,5 +1895,32 @@ export function createMutations(
     }
   }
 
+  // The roles table is the rights matrix every other check reads
+  // (role.agents, role.users, role.api, ...). It is neither an RBAC table nor
+  // in validateWriteAccess's entity-type list, so without this wrapper any
+  // logged-in user could rewrite their own role. `users: "write"` is the
+  // right that already lets someone assign roles to users, so it is also the
+  // right to define them.
+  if (table.name.plural === "roles") {
+    for (const key of [
+      "rolesCreateOne",
+      "rolesCopyOneById",
+      "rolesUpdateOne",
+      "rolesUpdateOneById",
+      "rolesRemoveOneById",
+      "rolesRemoveOne",
+    ]) {
+      const inner = (mutations as Record<string, any>)[key];
+      if (!inner) continue;
+      (mutations as Record<string, any>)[key] = async (parent: any, args: any, context: any, info: any) => {
+        const user = context?.user;
+        if (user?.super_admin !== true && user?.role?.users !== "write") {
+          throw new Error("Only super admins or users with users write access can change roles.");
+        }
+        return inner(parent, args, context, info);
+      };
+    }
+  }
+
   return mutations;
 }
