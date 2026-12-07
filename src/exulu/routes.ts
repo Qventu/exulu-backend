@@ -95,6 +95,7 @@ import { compactSession,
   CompactionInsufficientError } from "./compact-session.ts";
 import { describeRequestError } from "./request-error.ts";
 import { messageText, outputSchemaInstructions, readOutputSchema, respondWithOutputSchema } from "./output-schema.ts";
+import { persistSyncTurn } from "./sync-turn-persistence.ts";
 import { finishTurnMetadata,
   type ChatUIMessage } from "./turn-metadata.ts";
 import { recalledMemoriesMetadata } from "./memory/recalled-metadata.ts";
@@ -1243,6 +1244,28 @@ export const createExpressRoutes = async (
           ? `${baseInstructions}\n\n${outputSchemaInstructions(outputSchema)}`
           : baseInstructions;
 
+        // A non-streamed run stores its turn too (the streaming branch does it
+        // in onFinish): without this a caller that sends the session header
+        // gets an answer and an empty session. Awaited before responding, so
+        // a client that reads the session right after the call finds it.
+        const storeSyncTurn = (answer: unknown) =>
+          persistSyncTurn({
+            session: headers.session,
+            userId: user?.id,
+            message: req.body.message,
+            answer,
+            model: resolvedModelId,
+            save: saveChat,
+            findMessageSession: async (messageId) =>
+              (
+                await db
+                  .from("agent_messages")
+                  .select(["session"])
+                  .where({ message_id: messageId })
+                  .first()
+              )?.session,
+          });
+
         let response: Awaited<ReturnType<typeof generateSync>>;
         try {
           response = await generateSync({
@@ -1309,6 +1332,7 @@ export const createExpressRoutes = async (
                 );
               },
             });
+            if (shaped.status === 200) await storeSyncTurn(shaped.body);
             res.status(shaped.status).json(shaped.body);
           } catch (err) {
             console.error(
@@ -1320,6 +1344,7 @@ export const createExpressRoutes = async (
           }
           return;
         }
+        await storeSyncTurn(response);
         res.status(200).json(response);
         return;
       }
