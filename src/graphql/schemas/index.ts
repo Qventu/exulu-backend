@@ -1233,6 +1233,33 @@ type PageInfo {
     agentSessionMarkSeen(id: ID!): Boolean!
     `;
 
+  // An API key generated and hashed by the backend; `key` is the plaintext,
+  // returned this once and stored nowhere (mutations/create-api-key.ts).
+  // usersCreateOne stays for clients that hash a key of their own. Only with
+  // the users table, whose type the payload returns and on whose pass
+  // createMutations registers the resolver.
+  if (tables.some((table) => table.name.plural.toLowerCase() === "users")) {
+    mutationDefs += `
+    apiKeysCreateOne(input: ApiKeyCreateInput!): ApiKeyCreatePayload!
+    `;
+
+    modelDefs += `
+    input ApiKeyCreateInput {
+      name: String!
+      scope_mode: String!
+      role: String
+      agent_ids: JSON
+      team: String
+      project: String
+      super_admin: Boolean
+    }
+    type ApiKeyCreatePayload {
+      item: user!
+      key: String!
+    }
+    `;
+  }
+
   mutationDefs += `
     memoryConflictsScan(contextId: ID!): MemoryConflictScanResult!
     memoryConflictResolve(id: ID!, action: MemoryConflictAction!, keepId: ID, merged: MemoryMergeInput): MemoryConflict!

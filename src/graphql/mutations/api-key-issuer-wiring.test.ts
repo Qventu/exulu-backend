@@ -48,6 +48,7 @@ jest.mock("@SRC/graphql/resolvers/index.ts", () => ({
 }));
 jest.mock("@EE/rbac-update.ts", () => ({ handleRBACUpdate: jest.fn() }));
 
+import bcrypt from "bcryptjs";
 import { createMutations } from "./index";
 import { applyFilters } from "@SRC/graphql/resolvers/apply-filters.ts";
 
@@ -331,5 +332,73 @@ describe("a user id that does not exist", () => {
     const outcome = await run("usersRemoveOneById", { id: 404 }, db, keyIssuer);
     expect(outcome).toBe(ACCESS_ERROR);
     expect(writes).toEqual([]);
+  });
+});
+
+describe("apiKeysCreateOne", () => {
+  /** Resolves to the payload, or to the error message. */
+  const create = (input: any, db: any, user: any): Promise<any> =>
+    mutations.apiKeysCreateOne(null, { input }, { db, user, req: {} }, {}).catch((e: Error) => e.message);
+
+  it("stores a hash of the key it returns, bounded by the issuer rules", async () => {
+    const { db, writes } = makeDb();
+    const result = await create({ name: "Vicoach Labs", scope_mode: "admin" }, db, keyIssuer);
+    const insert = writes.find((w) => w.op === "insert" && w.table === "users")?.values;
+
+    expect(result.key).toMatch(/^sk_[a-z0-9]{13}_[a-z0-9]{13}\/vicoach_labs$/);
+    expect(result.item).toBeDefined();
+    expect(insert).toMatchObject({ type: "api", firstname: "Vicoach Labs", role: OWN, super_admin: false });
+
+    const plain = result.key.slice(0, result.key.lastIndexOf("/"));
+    const hash = insert.apikey.slice(0, insert.apikey.lastIndexOf("/"));
+    expect(insert.apikey.endsWith("/vicoach_labs")).toBe(true);
+    expect(await bcrypt.compare(plain, hash)).toBe(true);
+    expect(insert.email).toBe(`${hash.toLowerCase()}@exulu-api-user.com`);
+    expect(JSON.stringify(insert)).not.toContain(plain);
+  });
+
+  it("refuses what usersCreateOne refuses, and writes nothing", async () => {
+    const { db, writes } = makeDb();
+    expect(await create({ name: "x", scope_mode: "admin", super_admin: true }, db, keyIssuer)).toBe(
+      'Field "super_admin" cannot be set on an API key by a non-super-admin.',
+    );
+    expect(await create({ name: "x", scope_mode: "admin", role: OTHER }, db, keyIssuer)).toBe(
+      "You can only issue API keys with your own role.",
+    );
+    expect(await create({ name: "x", scope_mode: "admin" }, db, plainUser)).toBe(
+      "You are not authorized to manage API keys.",
+    );
+    expect(await create({ name: "x", scope_mode: "admin" }, db, { ...keyIssuer, type: "api" })).toBe(
+      "You are not authorized to manage API keys.",
+    );
+    expect(writes).toEqual([]);
+  });
+
+  it("cannot be used to set fields the input does not have", async () => {
+    const { db, writes } = makeDb();
+    const outcome = await create({ name: "x", scope_mode: "admin", password: "p" }, db, keyIssuer);
+    expect(outcome).toBe('Field "password" cannot be set on an API key by a non-super-admin.');
+    expect(writes).toEqual([]);
+  });
+
+  it("needs a signed-in caller and a name", async () => {
+    const { db, writes } = makeDb();
+    expect(await create({ name: "x", scope_mode: "admin" }, db, undefined)).toBe(
+      "Authentication required to create an API key.",
+    );
+    expect(await create({ scope_mode: "admin" }, db, keyIssuer)).toBe("An API key needs a name.");
+    expect(writes).toEqual([]);
+  });
+
+  it("lets a super admin issue a super-admin key, but not an empty one", async () => {
+    const { db, writes } = makeDb();
+    expect(await create({ name: "x", scope_mode: "admin" }, db, superAdmin)).toBe(
+      "An API key with role scope needs a role.",
+    );
+    expect(writes).toEqual([]);
+
+    const result = await create({ name: "x", scope_mode: "admin", super_admin: true }, db, superAdmin);
+    expect(result.key).toMatch(/^sk_/);
+    expect(writes.find((w) => w.op === "insert")?.values).toMatchObject({ type: "api", super_admin: true });
   });
 });
