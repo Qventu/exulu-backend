@@ -50,6 +50,7 @@ import {
 } from "@SRC/exulu/transcripts-settings";
 import { parseSettingsInput } from "./transcripts-settings-input";
 import { markSessionSeenForViewer } from "./mark-session-seen";
+import { assertSuperAdminKeyGrants, newApiKeyCredentials } from "./create-api-key";
 import { canWritePublicSkill } from "@SRC/skills/skill-access";
 import { hasCompanionWriteGrant } from "@SRC/exulu/companion/write-grant";
 import { isOwnUserSelfServiceWrite } from "../utilities/user-self-service";
@@ -1940,6 +1941,39 @@ export function createMutations(
         user: context?.user,
         id: args?.id,
       });
+    };
+  }
+
+  // An API key the backend generates and hashes itself, returned in plaintext
+  // exactly once (mutations/create-api-key.ts). Everything about who may
+  // issue it and what it may do is decided by usersCreateOne, which this
+  // delegates to: the issuer rules for non-super-admins, unchanged.
+  const createUser = mutations[`${tableNamePlural}CreateOne`];
+  if (tableNamePlural === "users" && createUser) {
+    mutations["apiKeysCreateOne"] = async (_, args, context, info) => {
+      if (!context?.user) {
+        throw new Error("Authentication required to create an API key.");
+      }
+      const { name, ...grants } = args?.input ?? {};
+      if (context.user.super_admin === true) {
+        assertSuperAdminKeyGrants(grants);
+      }
+      const credentials = await newApiKeyCredentials(name, SALT_ROUNDS);
+      const created = await createUser(
+        _,
+        {
+          input: {
+            ...grants,
+            type: "api",
+            firstname: credentials.name,
+            apikey: credentials.stored,
+            email: credentials.email,
+          },
+        },
+        context,
+        info,
+      );
+      return { item: created.item, key: credentials.key };
     };
   }
 
