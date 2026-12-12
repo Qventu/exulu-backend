@@ -789,6 +789,7 @@ export const generateStream = async ({
     disabledTools,
     routineRun,
     modelProvider,
+    modelUpstream,
 }: {
     user?: User;
     session?: string;
@@ -816,6 +817,8 @@ export const generateStream = async ({
     routineRun?: { jobResultId: string };
     /** LiteLLM's provider of the model (catalog `provider`); tells cache-markers.ts a Claude model behind a neutral name. */
     modelProvider?: string;
+    /** The catalog entry's upstream model name; tells a Bedrock/Vertex-hosted Claude from a router alias. */
+    modelUpstream?: string;
 }): Promise<{
     stream: ReturnType<typeof streamText>;
     originalMessages: UIMessage[];
@@ -1078,7 +1081,7 @@ export const generateStream = async ({
 
     // Claude models cache only up to explicit breakpoints: one on the system prompt, one on
     // the last message of each step (cache-markers.ts). Every other model gets the request as before.
-    const cacheTarget = { modelId: typeof model === "string" ? model : model.modelId, provider: modelProvider };
+    const cacheTarget = { modelId: typeof model === "string" ? model : model.modelId, provider: modelProvider, upstreamModel: modelUpstream };
 
     const result = streamText({
         temperature: 0, // TODO Make this configurable

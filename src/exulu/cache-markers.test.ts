@@ -16,16 +16,34 @@ const t1: any = {
 
 const lastPart = (message: any) => message.content[message.content.length - 1];
 
+// [model id, catalog provider, upstream model name, expected]
 test.each([
-  ["claude-sonnet-5", undefined, true],
-  ["vertex_ai/claude-opus-5", undefined, true],
-  ["fast-model", "anthropic", true],
-  ["fast-model", "vertex_ai-anthropic_models", true],
-  ["fast-model", undefined, false],
-  ["vertex-gemini-3.8-flash", undefined, false],
-  [undefined, undefined, false],
-])("isClaudeModel(%s, %s) is %s", (id, provider, expected) => {
-  expect(isClaudeModel(id, provider)).toBe(expected);
+  // Unknown provider: the name decides.
+  ["claude-sonnet-5", undefined, undefined, true],
+  ["vertex_ai/claude-opus-5", undefined, undefined, true],
+  ["fast-model", undefined, undefined, false],
+  ["vertex-gemini-3.8-flash", undefined, undefined, false],
+  [undefined, undefined, undefined, false],
+  // A known provider decides alone.
+  ["fast-model", "anthropic", undefined, true],
+  ["fast-model", "vertex_ai-anthropic_models", undefined, true],
+  ["claude-sonnet-5", "openai", undefined, false],
+  ["claude-sonnet-5", "vertex_ai", "claude-sonnet-5", true],
+  ["fast-model", "bedrock", "anthropic.claude-sonnet-5", true],
+  ["claude-sonnet-5", "vertex_ai", "gemini-3.8-flash", false],
+  // A router alias is never marked: it may fall back to a non-Anthropic deployment.
+  ["claude-auto", "vertex_ai", "gemini-3.8-flash", false],
+  ["claude-auto", undefined, undefined, false],
+  ["claude-auto", "anthropic", "auto_router/claude", false],
+])("isClaudeModel(%s, %s, %s) is %s", (id, provider, upstream, expected) => {
+  expect(isClaudeModel(id, provider, upstream)).toBe(expected);
+});
+
+test("the upstream name reaches the step and the system prompt", async () => {
+  const target = { modelId: "fast-model", provider: "bedrock", upstreamModel: "anthropic.claude-sonnet-5" };
+  expect(await cacheMarkerStep(target)({ stepNumber: 0, messages: [u1] })).toBeDefined();
+  expect(systemForModel("s", target)).toMatchObject({ role: "system" });
+  expect(await cacheMarkerStep({ ...target, upstreamModel: "gemini-3.8-flash" })({ stepNumber: 0, messages: [u1] })).toBeUndefined();
 });
 
 test("non-Claude model: the step returns undefined", async () => {

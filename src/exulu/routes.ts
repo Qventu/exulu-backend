@@ -987,6 +987,7 @@ export const createExpressRoutes = async (
         const turnStartedAt = Date.now();
         let result: Awaited<ReturnType<typeof generateStream>>;
         try {
+          const catalogEntry = await findLiteLLMModel(resolvedModelId);
           result = await generateStream({
             contexts: contexts,
             agent: agent,
@@ -1006,7 +1007,8 @@ export const createExpressRoutes = async (
             contextWindow,
             disabledTools,
             // A Claude model behind a neutral name gets cache markers too (cache-markers.ts).
-            modelProvider: (await findLiteLLMModel(resolvedModelId))?.provider ?? undefined,
+            modelProvider: catalogEntry?.provider ?? undefined,
+            modelUpstream: catalogEntry?.upstream_model ?? undefined,
           });
         } catch (err) {
           if (headers.session) clearStreamActive(headers.session as string);
