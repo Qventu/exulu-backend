@@ -36,3 +36,6 @@ export function parseMeasureValues(raw: unknown): Partial<MeasureValues> {
 
     return out;
 }
+
+/** The measures an admin can switch. The ids the ledger and the settings share. */
+export const SWITCHABLE_MEASURES: readonly MeasureId[] = ["search_result_cap", "dedupe_search_hits"];

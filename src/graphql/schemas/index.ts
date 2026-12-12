@@ -52,6 +52,7 @@ import { routineRunForSession } from "@SRC/exulu/routines/run-for-session.ts";
 import { workflowTemplatesSchema } from "@EE/schemas";
 import { checkLicense } from "@EE/entitlements.ts";
 import { buildSessionOptimizationInfo } from "@EE/session-optimization/settings";
+import { readSavings } from "@EE/session-optimization/savings";
 import fs from "fs";
 import { transcriptionService } from "@SRC/exulu/transcription/service";
 import { transcriptionClient } from "@SRC/exulu/transcription/client";
@@ -1229,6 +1230,7 @@ type PageInfo {
   // Session optimization: the instance-wide switch and measure values (EE).
   typeDefs += `
     sessionOptimizationSettings: SessionOptimizationSettings!
+    sessionOptimizationSavings(days: Int = 30, agentId: ID): SessionOptimizationSavings!
     `;
 
   mutationDefs += `
@@ -1298,6 +1300,8 @@ type PageInfo {
 
     type SessionOptimizationMeasures { dedupe_search_hits: Boolean!, search_result_cap_tokens: Int! }
     type SessionOptimizationSettings { licensed: Boolean!, enabled: Boolean!, measures: SessionOptimizationMeasures!, capRange: JSON! }
+    type SessionOptimizationSaving { measure: String!, tokens: Float!, alwaysOn: Boolean! }
+    type SessionOptimizationSavings { days: Int!, inputTokens: Float!, savedTokens: Float!, savedShare: Float!, measures: [SessionOptimizationSaving!]! }
     input SessionOptimizationMeasuresInput { dedupe_search_hits: Boolean, search_result_cap_tokens: Int }
     input SessionOptimizationSettingsInput { enabled: Boolean, measures: SessionOptimizationMeasuresInput }
 
@@ -1606,6 +1610,17 @@ type EmbeddingModelOption {
       throw new Error("Authentication required to read the session optimization settings.");
     }
     return buildSessionOptimizationInfo();
+  };
+
+  // Super admin only; works unlicensed (the always-on figures are core).
+  resolvers.Query["sessionOptimizationSavings"] = async (_, args, context) => {
+    if (!context.user) {
+      throw new Error("Authentication required to read the session optimization savings.");
+    }
+    if (!context.user.super_admin) {
+      throw new Error("Only a super admin can read the session optimization savings.");
+    }
+    return readSavings({ days: args.days, agentId: args.agentId ?? undefined });
   };
 
   resolvers.Query["workflowSchedule"] = async (_, args, context, info) => {
