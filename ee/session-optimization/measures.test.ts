@@ -20,6 +20,11 @@ describe("parseMeasureValues", () => {
         expect(parseMeasureValues({ search_result_cap_tokens: 7500 })).toEqual({ search_result_cap_tokens: 8000 });
     });
 
+    it("accepts the cap switch as a boolean and drops other types", () => {
+        expect(parseMeasureValues({ search_result_cap_enabled: true })).toEqual({ search_result_cap_enabled: true });
+        expect(parseMeasureValues({ search_result_cap_enabled: "true" })).toEqual({});
+    });
+
     it("drops values of the wrong type", () => {
         expect(parseMeasureValues({ search_result_cap_tokens: "20000", dedupe_search_hits: "true" })).toEqual({});
         expect(parseMeasureValues({ search_result_cap_tokens: NaN })).toEqual({});
@@ -29,7 +34,7 @@ describe("parseMeasureValues", () => {
 
 describe("catalogue constants", () => {
     it("has the agreed defaults, range and always-on measures", () => {
-        expect(DEFAULT_MEASURES).toEqual({ dedupe_search_hits: true, search_result_cap_tokens: 20000 });
+        expect(DEFAULT_MEASURES).toEqual({ dedupe_search_hits: true, search_result_cap_enabled: false, search_result_cap_tokens: 20000 });
         expect(CAP_RANGE).toEqual({ min: 5000, max: 60000, step: 1000 });
         expect(ALWAYS_ON_MEASURES).toEqual(["slim_search_output"]);
     });

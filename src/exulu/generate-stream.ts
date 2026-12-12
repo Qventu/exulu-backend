@@ -1029,7 +1029,7 @@ export const generateStream = async ({
         {
             onRetrievalSaved: (n, toolCallId) => ledger.addResident("slim_search_output", n, toolCallId),
             onRetrievalCapped: (n, toolCallId) => ledger.addResident("search_result_cap", n, toolCallId),
-            retrievalCapTokens: optimization.enabled ? optimization.measures.search_result_cap_tokens : undefined,
+            retrievalCapTokens: optimization.enabled && optimization.measures.search_result_cap_enabled ? optimization.measures.search_result_cap_tokens : undefined,
         },
     )
     console.log("[EXULU] Converted tools", Object.keys(tools));

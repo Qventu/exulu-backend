@@ -26,7 +26,7 @@ describe("resolveOptimization", () => {
         [
             "instance values over defaults",
             { licensed: true, instance: on({ dedupe_search_hits: false, search_result_cap_tokens: 9000 }), agent: null },
-            { enabled: true, measures: { dedupe_search_hits: false, search_result_cap_tokens: 9000 }, source: "instance" },
+            { enabled: true, measures: { ...DEFAULT_MEASURES, dedupe_search_hits: false, search_result_cap_tokens: 9000 }, source: "instance" },
         ],
         [
             "agent own while instance off",
@@ -36,7 +36,12 @@ describe("resolveOptimization", () => {
         [
             "agent values over instance values over defaults",
             { licensed: true, instance: on({ dedupe_search_hits: false, search_result_cap_tokens: 9000 }), agent: { mode: "own", measures: { search_result_cap_tokens: 15000 } } },
-            { enabled: true, measures: { dedupe_search_hits: false, search_result_cap_tokens: 15000 }, source: "agent" },
+            { enabled: true, measures: { ...DEFAULT_MEASURES, dedupe_search_hits: false, search_result_cap_tokens: 15000 }, source: "agent" },
+        ],
+        [
+            "agent sets only the cap switch and inherits the budget from the instance",
+            { licensed: true, instance: on({ search_result_cap_tokens: 9000 }), agent: { mode: "own", measures: { search_result_cap_enabled: true } } },
+            { enabled: true, measures: { ...DEFAULT_MEASURES, search_result_cap_enabled: true, search_result_cap_tokens: 9000 }, source: "agent" },
         ],
     ];
 

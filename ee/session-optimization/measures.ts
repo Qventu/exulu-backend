@@ -5,11 +5,14 @@ export const ALWAYS_ON_MEASURES = ["slim_search_output"] as const;
 
 export type MeasureValues = {
     dedupe_search_hits: boolean;
+    /** Off by default: dropping hits by rank can leave out passages an answer needs. */
+    search_result_cap_enabled: boolean;
     search_result_cap_tokens: number;
 };
 
 export const DEFAULT_MEASURES: Readonly<MeasureValues> = Object.freeze({
     dedupe_search_hits: true,
+    search_result_cap_enabled: false,
     search_result_cap_tokens: 20000,
 });
 
@@ -26,6 +29,10 @@ export function parseMeasureValues(raw: unknown): Partial<MeasureValues> {
 
     if (typeof source.dedupe_search_hits === "boolean") {
         out.dedupe_search_hits = source.dedupe_search_hits;
+    }
+
+    if (typeof source.search_result_cap_enabled === "boolean") {
+        out.search_result_cap_enabled = source.search_result_cap_enabled;
     }
 
     const cap = source.search_result_cap_tokens;

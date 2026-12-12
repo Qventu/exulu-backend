@@ -142,11 +142,18 @@ describe("generateStream: the optimization argument", () => {
     expect(JSON.stringify(await promptFor(capOnly))).toBe(JSON.stringify(await promptFor()));
   });
 
-  it("an enabled optimization with a small cap leaves hits out of the prompt, not out of the stored message", async () => {
+  it("an enabled optimization with default measures does not cap the search result", async () => {
+    const capOnlyDefaults: ResolvedOptimization = { ...ENABLED, measures: { ...DEFAULT_MEASURES, dedupe_search_hits: false } };
+    const prompt = JSON.stringify(await promptFor({ ...capOnlyDefaults, measures: { ...capOnlyDefaults.measures, search_result_cap_tokens: 5000 } }));
+    expect(prompt).not.toContain("omitted_hits");
+    expect(prompt).toContain("Hit 5:");
+  });
+
+  it("an enabled optimization with the cap switched on and a small budget leaves hits out of the prompt, not out of the stored message", async () => {
     const before = JSON.stringify(history);
     const small: ResolvedOptimization = {
       enabled: true,
-      measures: { ...DEFAULT_MEASURES, search_result_cap_tokens: 500 },
+      measures: { ...DEFAULT_MEASURES, search_result_cap_enabled: true, search_result_cap_tokens: 500 },
       source: "instance",
     };
     const absent = JSON.stringify(await promptFor());
@@ -309,6 +316,77 @@ describe("generateStream: repeated search hits", () => {
 });
 
 const read = (...path: string[]): string => readFileSync(join(__dirname, "..", "..", ...path), "utf8");
+
+describe("generateStream: the search result cap switch", () => {
+  const bigHistory: UIMessage[] = [
+    history[0]!,
+    {
+      id: "a1",
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-knowledge_search",
+          toolCallId: "call-1",
+          state: "output-available",
+          input: { query: "FST-2 warranty" },
+          output: {
+            result: JSON.stringify({
+              chunks: Array.from({ length: 300 }, (_, i) => ({
+                chunk_id: `c${i}`,
+                chunk_index: i,
+                item_name: "FST-2 handbook",
+                rerank_score: 1 - i * 0.001,
+                chunk_content: hitText(i),
+              })),
+            }),
+          },
+        },
+        { type: "text", text: "It is 24 months." },
+      ],
+    },
+  ];
+  const capWith = (tokens: number): ResolvedOptimization => ({
+    enabled: true,
+    measures: { ...DEFAULT_MEASURES, dedupe_search_hits: false, search_result_cap_enabled: true, search_result_cap_tokens: tokens },
+    source: "instance",
+  });
+
+  beforeEach(() => {
+    jest.spyOn(console, "log").mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it("records nothing for the cap when the switch is on and the cap is not", async () => {
+    const { model, result } = await runSearchTurn(ENABLED, bigHistory, "And for wear parts?", { searches: 0 });
+    expect(JSON.stringify(model.doStreamCalls[0]!.prompt)).not.toContain("omitted_hits");
+    expect(result.ledger.snapshot(true).saved.search_result_cap ?? 0).toBe(0);
+  });
+
+  it("a cap change between turns changes the history prefix once, then it is stable", async () => {
+    const strip = (p: unknown[]) => p.map(withoutProviderOptions);
+    const a = await runSearchTurn(capWith(20000), bigHistory, "Turn A?", { searches: 0, firstCall: 2 });
+    const promptA = strip(a.model.doStreamCalls[0]!.prompt as unknown[]);
+    expect(promptA.join("")).toContain("omitted_hits");
+
+    const storedA = [...a.result.originalMessages, a.responseMessage];
+    const b = await runSearchTurn(capWith(8000), storedA, "Turn B?", { searches: 0, firstCall: 3 });
+    const promptB = strip(b.model.doStreamCalls[0]!.prompt as unknown[]);
+    const storedB = [...b.result.originalMessages, b.responseMessage];
+    const c = await runSearchTurn(capWith(8000), storedB, "Turn C?", { searches: 0, firstCall: 4 });
+    const promptC = strip(c.model.doStreamCalls[0]!.prompt as unknown[]);
+
+    // The stored search result opens every prompt: system, first question, then the tool exchange
+    // (the call, its result and the answer). Everything after is that turn's own messages.
+    const HISTORY = 5;
+    expect(promptA.slice(0, HISTORY).join("")).toContain("omitted_hits");
+    // Same history, a different budget: the history prefix differs from A's once...
+    expect(promptB.slice(0, HISTORY)).not.toEqual(promptA.slice(0, HISTORY));
+    // ...and from then on turn C starts with exactly the history prefix turn B sent.
+    expect(promptC.slice(0, HISTORY)).toEqual(promptB.slice(0, HISTORY));
+  });
+});
 
 describe("chat route wiring", () => {
   const routes = read("src", "exulu", "routes.ts");
