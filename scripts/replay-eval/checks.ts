@@ -9,7 +9,26 @@ export function citedChunkIds(answer: string): string[] {
     return [...new Set([...answer.matchAll(CITATION)].map((m) => m[1]!))];
 }
 
-const requestText = (request: ArmRequest): string => JSON.stringify(request.messages);
+/** Every string inside the request's messages, one per line, so ids are found as written. */
+function requestText(request: ArmRequest): string {
+    const out: string[] = [];
+    const walk = (v: unknown) => {
+        if (typeof v === "string") out.push(v);
+        else if (Array.isArray(v)) v.forEach(walk);
+        else if (v && typeof v === "object") Object.values(v).forEach(walk);
+    };
+    walk(request.messages);
+    return out.join("\n");
+}
+
+/** `id` occurs as a whole token: not glued to more id characters, so "c-1" is not in "c-10". */
+function hasToken(text: string, id: string): boolean {
+    const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`).test(text);
+}
+
+/** The text without its inline citation objects (their ids are not identifiers of the answer). */
+export const stripCitations = (text: string): string => text.replace(/\{[^{}]*?\bchunk_id:[^{}]*\}/g, " ");
 
 /**
  * Passes when every chunk the baseline answer cites occurs in the candidate request's messages.
@@ -20,7 +39,7 @@ export function citationCheck(baseline: string, candidate: ArmRequest, baselineR
     const candidateText = requestText(candidate);
     const baselineText = baselineRequest ? requestText(baselineRequest) : undefined;
     const missing = citedChunkIds(baseline).filter(
-        (id) => (baselineText === undefined || baselineText.includes(id)) && !candidateText.includes(id),
+        (id) => (baselineText === undefined || hasToken(baselineText, id)) && !hasToken(candidateText, id),
     );
     return { ok: missing.length === 0, missing };
 }
@@ -37,7 +56,8 @@ const UNITS = "mm²|cm²|m²|kV|mV|V|mA|A|kW|W|kHz|MHz|Hz|km|cm|mm|m|kg|g|kN|Nm|
  *     (`FST-2XT`, `EN81-20`). Dates and plain numbers have no letters and are not codes.
  * Returned as written, deduplicated, in order of first appearance.
  */
-export function extractIdentifiers(text: string): string[] {
+export function extractIdentifiers(raw: string): string[] {
+    const text = stripCitations(raw);
     const found: string[] = [];
     const add = (s: string) => {
         if (!found.includes(s)) found.push(s);
@@ -57,9 +77,12 @@ export function extractIdentifiers(text: string): string[] {
 /** Lowercased, with whitespace and `- _ . / ,` removed, so `FST-2XT` equals `FST2XT`. */
 const normalize = (s: string): string => s.toLowerCase().replace(/[\s\-_./,]+/g, "");
 
-/** Passes when every identifier of the baseline answer occurs in the candidate answer. */
+/**
+ * Passes when every identifier of `baseline` occurs in `candidateAnswer`. The replay runs it in
+ * both directions and counts losses per side: it is not a zero-tolerance gate.
+ */
 export function identifierCheck(baseline: string, candidateAnswer: string): { ok: boolean; missing: string[] } {
-    const haystack = normalize(candidateAnswer);
+    const haystack = normalize(stripCitations(candidateAnswer));
     const missing = extractIdentifiers(baseline).filter((id) => !haystack.includes(normalize(id)));
     return { ok: missing.length === 0, missing };
 }

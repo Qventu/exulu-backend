@@ -51,3 +51,16 @@ describe("extractIdentifiers", () => {
         expect(extractIdentifiers("FST-2XT then FST-2XT")).toEqual(["FST-2XT"]);
     });
 });
+
+test("chunk ids match as whole tokens: c-1 is not found inside c-10", () => {
+    const baseline = `Answer ${cite("c-1")}`;
+    expect(citationCheck(baseline, request("evidence c-10 only")).missing).toEqual(["c-1"]);
+    expect(citationCheck(baseline, request("line one\nc-1\nline")).ok).toBe(true);
+    expect(citationCheck(baseline, request('{"chunk_id":"c-1"}')).ok).toBe(true);
+});
+
+test("citation objects are not identifiers: stripped from both texts before the comparison", () => {
+    const baseline = `See ${cite("abc-123x")} for FST-2XT`;
+    expect(extractIdentifiers(baseline)).toEqual(["FST-2XT"]);
+    expect(identifierCheck(baseline, "FST-2XT is used").ok).toBe(true);
+});

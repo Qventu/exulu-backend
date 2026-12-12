@@ -9,7 +9,8 @@ import type { Budget } from "./budget";
 import { citationCheck, identifierCheck } from "./checks";
 import type { Fixture } from "./fixture";
 import { answerText } from "./fixture";
-import { assignSides, buildJudgePrompt, parseVerdict, type Verdict } from "./judge";
+import { assignSides, buildJudgeContext, buildJudgePrompt, parseVerdict, type Verdict } from "./judge";
+import { tally, type JudgedLine, type SetResult } from "./report";
 
 export type Usage = { inputTokens?: number; outputTokens?: number };
 export type Generated = { text: string; costUsd: number; usage?: Usage };
@@ -21,10 +22,14 @@ export const DEFAULT_ESTIMATE_EUR = 0.5;
 export const MAX_CONSECUTIVE_ERRORS = 5;
 export const DEFAULT_USD_EUR = 0.92;
 
-/** The gateway answered without a cost header: nothing can be accounted, so the run stops. */
+/**
+ * The gateway answered without a usable cost: no header, an unparseable one, or exactly 0
+ * (LiteLLM reports 0 for models without pricing, which would keep the cap from ever binding).
+ * Nothing can be accounted, so the run stops.
+ */
 export class MissingCostError extends Error {
     constructor() {
-        super("The response has no x-litellm-response-cost header: refusing to guess the cost, stopping.");
+        super("The response has no usable x-litellm-response-cost (missing, unparseable or 0): refusing to guess the cost, stopping.");
         this.name = "MissingCostError";
     }
 }
@@ -33,7 +38,7 @@ export class MissingCostError extends Error {
 export function costFromHeaders(headers: Record<string, string> | Headers | undefined): number {
     const raw = headers instanceof Headers ? headers.get("x-litellm-response-cost") : headers?.["x-litellm-response-cost"];
     const cost = raw === undefined || raw === null || raw === "" ? NaN : Number(raw);
-    if (!Number.isFinite(cost) || cost < 0) throw new MissingCostError();
+    if (!Number.isFinite(cost) || cost <= 0) throw new MissingCostError();
     return cost;
 }
 
@@ -42,9 +47,10 @@ export type ResultLine = {
     set: string;
     verdict: Verdict;
     sides: { a: "baseline" | "candidate"; b: "baseline" | "candidate" };
+    /** Zero-tolerance: every chunk the baseline answer cites is in the candidate request. */
     citations: { ok: boolean; missing: string[] };
-    identifiers: { ok: boolean; missing: string[] };
-    checksOk: boolean;
+    /** Identifiers of the baseline answer missing from the candidate answer, and the reverse. */
+    identifiers: { candidateLoss: { ok: boolean; missing: string[] }; baselineLoss: { ok: boolean; missing: string[] } };
     costEur: { baseline: number; candidate: number; judge: number; total: number };
     usage: { baseline?: Usage; candidate?: Usage; judge?: Usage };
 };
@@ -52,20 +58,39 @@ export type ErrorLine = { id: string; set: string; error: string };
 
 const isJudged = (line: unknown): line is ResultLine => !!line && typeof line === "object" && "verdict" in line;
 
-/** The judged lines of a results file (error lines and unreadable lines are not results). */
-export function readResultLines(file: string): ResultLine[] {
-    if (!fs.existsSync(file)) return [];
-    const out: ResultLine[] = [];
+/** The judged lines and the ids of error lines of a results file. */
+export function readResultsFile(file: string): { judged: ResultLine[]; errorIds: string[] } {
+    const judged: ResultLine[] = [];
+    const errorIds: string[] = [];
+    if (!fs.existsSync(file)) return { judged, errorIds };
     for (const raw of fs.readFileSync(file, "utf8").split("\n")) {
         if (!raw.trim()) continue;
         try {
             const parsed: unknown = JSON.parse(raw);
-            if (isJudged(parsed)) out.push(parsed);
+            if (isJudged(parsed)) judged.push(parsed);
+            else if (parsed && typeof parsed === "object" && typeof (parsed as ErrorLine).id === "string") errorIds.push((parsed as ErrorLine).id);
         } catch {
             // A torn last line from an interrupted run: that fixture is simply redone.
         }
     }
-    return out;
+    return { judged, errorIds };
+}
+
+/** The judged lines of a results file (error lines and unreadable lines are not results). */
+export const readResultLines = (file: string): ResultLine[] => readResultsFile(file).judged;
+
+const toJudged = (l: ResultLine): JudgedLine => ({
+    id: l.id,
+    verdict: l.verdict,
+    citationsOk: l.citations.ok,
+    candidateLostIdentifiers: !l.identifiers.candidateLoss.ok,
+    baselineLostIdentifiers: !l.identifiers.baselineLoss.ok,
+});
+
+/** The verdict inputs of a run: only fixtures of the current list count; errors are shown, not hidden. */
+export function summarizeResults(set: string, resultsFile: string, fixtureIds: Iterable<string>): SetResult {
+    const { judged, errorIds } = readResultsFile(resultsFile);
+    return tally(set, judged.map(toJudged), errorIds, fixtureIds);
 }
 
 const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, "_");
@@ -105,12 +130,19 @@ export async function runLoop(input: LoopInput): Promise<LoopOutcome> {
 
     class BudgetStop extends Error {}
 
-    /** One call: budget check first, cost recorded right after. */
+    /**
+     * One call. The estimate is booked as spent BEFORE the call and reconciled to the real cost
+     * after it. If anything throws in between (a crash, a timeout, a 5xx, an unusable cost), the
+     * reservation stays booked: the gateway may have billed, so the cap errs on the safe side.
+     */
     const call = async (fn: () => Promise<Generated>): Promise<{ result: Generated; costEur: number }> => {
-        if (!budget.canSpend(largestCallEur || DEFAULT_ESTIMATE_EUR)) throw new BudgetStop();
+        const reserved = largestCallEur || DEFAULT_ESTIMATE_EUR;
+        if (!budget.canSpend(reserved)) throw new BudgetStop();
+        budget.add(reserved);
         const result = await fn();
         const costEur = result.costUsd * usdEur;
-        budget.add(costEur);
+        if (!Number.isFinite(costEur) || costEur <= 0) throw new MissingCostError();
+        budget.reconcile(reserved, costEur);
         largestCallEur = Math.max(largestCallEur, costEur);
         return { result, costEur };
     };
@@ -126,11 +158,14 @@ export async function runLoop(input: LoopInput): Promise<LoopOutcome> {
             const cand = await call(() => input.generate(candRequest, fixture.model));
 
             const citations = citationCheck(base.result.text, candRequest, baseRequest);
-            const identifiers = identifierCheck(base.result.text, cand.result.text);
+            const identifiers = {
+                candidateLoss: identifierCheck(base.result.text, cand.result.text),
+                baselineLoss: identifierCheck(cand.result.text, base.result.text),
+            };
 
             const sides = assignSides(fixture.id);
             const answers = { baseline: base.result.text, candidate: cand.result.text };
-            const prompt = buildJudgePrompt({ question: userText(fixture.userMessage), a: answers[sides.a], b: answers[sides.b] });
+            const prompt = buildJudgePrompt({ context: buildJudgeContext(fixture.history), question: userText(fixture.userMessage), a: answers[sides.a], b: answers[sides.b] });
             const judged = await call(() => input.judge(prompt, input.judgeModel));
             const verdict = parseVerdict(judged.result.text, sides);
             if (verdict === null) throw new Error("The judge reply was not A, B or TIE.");
@@ -144,7 +179,6 @@ export async function runLoop(input: LoopInput): Promise<LoopOutcome> {
                 sides,
                 citations,
                 identifiers,
-                checksOk: citations.ok && identifiers.ok,
                 costEur: {
                     baseline: base.costEur,
                     candidate: cand.costEur,

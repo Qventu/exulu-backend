@@ -4,13 +4,14 @@ import path from "node:path";
 import type { Arm, ArmRequest } from "./arms";
 import { createBudget } from "./budget";
 import type { Fixture } from "./fixture";
-import { formatSummary, tally } from "./report";
+import { formatSummary, passes } from "./report";
 import {
     MAX_CONSECUTIVE_ERRORS,
     MissingCostError,
     costFromHeaders,
     readResultLines,
     runLoop,
+    summarizeResults,
     type Generate,
     type Judge,
     type LoopInput,
@@ -142,8 +143,51 @@ test("a missing cost header stops the run", async () => {
     const generate: Generate = async () => {
         throw new MissingCostError();
     };
-    const outcome = await runLoop(makeInput({ fixtures: [fixture(1), fixture(2)], generate }));
+    const input = makeInput({ fixtures: [fixture(1), fixture(2)], generate });
+    const outcome = await runLoop(input);
     expect(outcome).toMatchObject({ done: 0, errors: 0, stopped: "missing-cost" });
+    // The call may have been billed: its reservation stays booked.
+    expect(input.budget.spentEur()).toBe(0.5);
+});
+
+test("a cost of exactly 0 stops the run like a missing header, with the reservation kept", async () => {
+    const input = makeInput({ fixtures: [fixture(1)], generate: async () => ({ text: "a", costUsd: 0 }) });
+    const outcome = await runLoop(input);
+    expect(outcome).toMatchObject({ done: 0, stopped: "missing-cost" });
+    expect(input.budget.spentEur()).toBe(0.5);
+    expect(() => costFromHeaders({ "x-litellm-response-cost": "0" })).toThrow(MissingCostError);
+});
+
+describe("crash window: spend is booked before the call", () => {
+    test("while a call is in flight the budget file already holds the estimate", async () => {
+        const budgetFile = path.join(dir, "budget.json");
+        const seen: number[] = [];
+        const generate: Generate = async () => {
+            seen.push(createBudget(budgetFile, 100).spentEur()); // what a killed process would leave behind
+            return { text: "a", costUsd: 0.1 };
+        };
+        await runLoop(makeInput({ fixtures: [fixture(1)], generate }));
+        expect(seen[0]).toBe(0.5);
+        // The second call reserves the largest cost seen so far, on top of the first call's actual cost.
+        expect(seen[1]).toBeCloseTo(0.092 + 0.092, 10);
+    });
+
+    test("a throw after the gateway billed (timeout, 5xx) leaves the reservation booked", async () => {
+        const input = makeInput({
+            fixtures: [fixture(1)],
+            generate: async () => {
+                throw new Error("504 gateway timeout");
+            },
+        });
+        await runLoop(input);
+        expect(input.budget.spentEur()).toBe(0.5);
+    });
+
+    test("a successful call is reconciled from the estimate to the actual cost", async () => {
+        const input = makeInput({ fixtures: [fixture(1)] }); // 0.1 + 0.1 + 0.01 USD
+        await runLoop(input);
+        expect(input.budget.spentEur()).toBeCloseTo(0.21 * 0.92, 10);
+    });
 });
 
 test("results lines hold no answers; answers go to their own file per fixture", async () => {
@@ -162,7 +206,7 @@ test("the progress log and the final summary contain no fixture content", async 
     const logged: string[] = [];
     const input = makeInput({ fixtures: [fixture(1), fixture(2)], log: (l) => logged.push(l) });
     await runLoop(input);
-    const summary = formatSummary(tally("retrieval", readResultLines(input.resultsFile)));
+    const summary = formatSummary(summarizeResults("retrieval", input.resultsFile, input.fixtures.map((f) => f.id)));
     const printed = [...logged, summary].join("\n");
     expect(printed).not.toContain(MARKER);
     expect(printed).toContain("n=2");
@@ -177,5 +221,42 @@ describe("costFromHeaders", () => {
         expect(() => costFromHeaders({})).toThrow(MissingCostError);
         expect(() => costFromHeaders(undefined)).toThrow(MissingCostError);
         expect(() => costFromHeaders({ "x-litellm-response-cost": "abc" })).toThrow(MissingCostError);
+    });
+});
+
+describe("summarizeResults", () => {
+    test("an errored fixture shows as unresolved and makes the verdict fail", async () => {
+        let n = 0;
+        const generate: Generate = async () => {
+            n += 1;
+            if (n === 1) throw new Error("400 request too large");
+            return { text: "a", costUsd: 0.01 };
+        };
+        const input = makeInput({ fixtures: [fixture(1), fixture(2)], generate });
+        await runLoop(input);
+        const ids = input.fixtures.map((f) => f.id);
+        const result = summarizeResults("retrieval", input.resultsFile, ids);
+        expect(result).toMatchObject({ n: 1, errors: 1 });
+        expect(formatSummary(result)).toContain("unresolved errors 1");
+        // A resumed run that resolves the fixture clears the error.
+        await runLoop(input);
+        expect(summarizeResults("retrieval", input.resultsFile, ids)).toMatchObject({ n: 2, errors: 0 });
+    });
+
+    test("lines of fixtures outside the current list do not count", async () => {
+        const input = makeInput({ fixtures: [fixture(1), fixture(2)] });
+        await runLoop(input);
+        expect(summarizeResults("retrieval", input.resultsFile, [fixture(1).id]).n).toBe(1);
+    });
+
+    test("identifiers are checked both ways and recorded per side", async () => {
+        const generate: Generate = async (request) => ({ text: request.system === "today" ? "Use FST-2XT here" : "Use the controller", costUsd: 0.01 });
+        const input = makeInput({ fixtures: [fixture(1)], generate });
+        await runLoop(input);
+        const [line] = readResultLines(input.resultsFile);
+        expect(line!.identifiers.candidateLoss).toEqual({ ok: false, missing: ["FST-2XT"] });
+        expect(line!.identifiers.baselineLoss.ok).toBe(true);
+        expect(summarizeResults("retrieval", input.resultsFile, [fixture(1).id])).toMatchObject({ candidateIdentifierLoss: 1, baselineIdentifierLoss: 0 });
+        expect(passes({ set: "s", n: 150, baselineWins: 0, candidateWins: 0, ties: 150, checkFailures: 0, errors: 0, candidateIdentifierLoss: 1, baselineIdentifierLoss: 0 }).ok).toBe(true);
     });
 });

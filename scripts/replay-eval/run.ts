@@ -19,8 +19,8 @@ import { ARMS } from "./arms";
 import { createBudget } from "./budget";
 import { FIXTURE_SETS, type Fixture, type FixtureSet } from "./fixture";
 import { resolveFixtureDir } from "./guard";
-import { formatSummary, tally } from "./report";
-import { DEFAULT_USD_EUR, costFromHeaders, readResultLines, runLoop, type Generate, type Judge } from "./run-loop";
+import { formatSummary } from "./report";
+import { DEFAULT_USD_EUR, costFromHeaders, runLoop, summarizeResults, type Generate, type Judge } from "./run-loop";
 
 const arg = (name: string): string | undefined => {
     const i = process.argv.indexOf(`--${name}`);
@@ -94,7 +94,7 @@ async function main() {
 
     const provider = createOpenAICompatible({ name: "replay-litellm", baseURL: `${baseUrl}/v1`, apiKey });
     const generate: Generate = async (request, model) => {
-        const result = await generateText({ model: provider(model), system: request.system, messages: request.messages, temperature: 0 });
+        const result = await generateText({ model: provider(model), system: request.system, messages: request.messages, temperature: 0, maxRetries: 0 });
         return {
             text: result.text,
             costUsd: costFromHeaders(result.response.headers as Record<string, string> | undefined),
@@ -102,7 +102,7 @@ async function main() {
         };
     };
     const judge: Judge = async (prompt, model) => {
-        const result = await generateText({ model: provider(model), prompt, temperature: 0 });
+        const result = await generateText({ model: provider(model), prompt, temperature: 0, maxRetries: 0 });
         return {
             text: result.text,
             costUsd: costFromHeaders(result.response.headers as Record<string, string> | undefined),
@@ -124,7 +124,7 @@ async function main() {
         log: console.log,
     });
 
-    const result = tally(set, readResultLines(resultsFile));
+    const result = summarizeResults(set, resultsFile, fixtures.map((f) => f.id));
     console.log(`[replay] run ${outcome.stopped}: ${outcome.done} new, ${outcome.skipped} skipped, ${outcome.errors} errors; spent EUR ${budget.spentEur().toFixed(2)} of ${capEur}.`);
     console.log(formatSummary(result));
 }
