@@ -1,6 +1,7 @@
 import type { UIMessage } from "ai";
 import type { RecalledMemory } from "./memory/recall-collector";
 import type { ClaimCheckTrigger } from "./claim-check/finish-metadata";
+import type { OptimizationMetadata } from "./optimization-ledger";
 
 /**
  * Metadata written onto the assistant message when a turn finishes.
@@ -40,12 +41,20 @@ export type ChatMessageMetadata = Partial<ReturnType<typeof finishTurnMetadata>>
   lastStepOutputTokens?: number;
   recalledMemories?: RecalledMemory[];
   claimCheck?: ClaimCheckTrigger;
+  /** On a user message: the per-turn context block (turn-context.ts) sent with it. */
+  turnContext?: string;
 };
 
 /** The chat's UIMessage, carrying the metadata type above. */
 export type ChatUIMessage = UIMessage<ChatMessageMetadata>;
 
-export function finishTurnMetadata(opts: { totalUsage: TurnUsage; startedAt: number; now?: number }) {
+export function finishTurnMetadata(opts: {
+  totalUsage: TurnUsage;
+  startedAt: number;
+  now?: number;
+  /** The turn ledger's snapshot (optimization-ledger.ts); omitted when it could not be taken. */
+  optimization?: OptimizationMetadata;
+}) {
   const now = opts.now ?? Date.now();
   return {
     totalTokens: opts.totalUsage.totalTokens,
@@ -54,5 +63,6 @@ export function finishTurnMetadata(opts: { totalUsage: TurnUsage; startedAt: num
     outputTokens: opts.totalUsage.outputTokens,
     cachedInputTokens: opts.totalUsage.cachedInputTokens,
     durationMs: Math.max(0, now - opts.startedAt),
+    ...(opts.optimization ? { optimization: opts.optimization } : {}),
   };
 }

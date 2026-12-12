@@ -177,3 +177,57 @@ describe("parseStoredFileUrl — strict AWS region part", () => {
     expect(parseStoredFileUrl(url, aws)).toEqual({ bucket: "algi", key: "k.pdf" });
   });
 });
+
+describe("resolveFreshFileUrl — still-valid URLs are kept so history stays byte-identical", () => {
+  const NOW = Date.UTC(2026, 11, 12, 10, 0, 0);
+  const signedUrl = (query: string) => `https://minio.api.example.com/algi/user_11/sessions/x/a.png?${query}`;
+  // Signed 19h ago for 24h: 5h left.
+  const fiveHoursLeft = signedUrl("X-Amz-Date=20261211T150000Z&X-Amz-Expires=86400&X-Amz-Signature=old");
+  const signer = () => jest.fn(async (bucket: string, key: string) => `https://minio.api.example.com/${bucket}/${key}?X-Amz-Date=NEW`);
+
+  it("a URL valid for another 5 hours is returned as is, sign is not called", async () => {
+    const sign = signer();
+    await expect(resolveFreshFileUrl(fiveHoursLeft, { ...minio, sign, mayResign: () => true, now: NOW })).resolves.toBe(fiveHoursLeft);
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it("matches the parameter names case-insensitively", async () => {
+    const sign = signer();
+    const lower = signedUrl("x-amz-date=20261211T150000Z&x-amz-expires=86400");
+    await expect(resolveFreshFileUrl(lower, { ...minio, sign, mayResign: () => true, now: NOW })).resolves.toBe(lower);
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it("a URL with 30 minutes left is re-signed", async () => {
+    const sign = signer();
+    const url = signedUrl("X-Amz-Date=20261211T103000Z&X-Amz-Expires=86400");
+    await expect(resolveFreshFileUrl(url, { ...minio, sign, mayResign: () => true, now: NOW })).resolves.toContain("NEW");
+    expect(sign).toHaveBeenCalledTimes(1);
+  });
+
+  it("an expired URL is re-signed", async () => {
+    const sign = signer();
+    const url = signedUrl("X-Amz-Date=20261101T000000Z&X-Amz-Expires=86400");
+    await resolveFreshFileUrl(url, { ...minio, sign, mayResign: () => true, now: NOW });
+    expect(sign).toHaveBeenCalledTimes(1);
+  });
+
+  it("a URL without X-Amz-Date is re-signed", async () => {
+    const sign = signer();
+    await resolveFreshFileUrl(signedUrl("X-Amz-Expires=86400"), { ...minio, sign, mayResign: () => true, now: NOW });
+    expect(sign).toHaveBeenCalledTimes(1);
+  });
+
+  it("a URL with an unparsable X-Amz-Expires is re-signed", async () => {
+    const sign = signer();
+    await resolveFreshFileUrl(signedUrl("X-Amz-Date=20261211T150000Z&X-Amz-Expires=abc"), { ...minio, sign, mayResign: () => true, now: NOW });
+    expect(sign).toHaveBeenCalledTimes(1);
+  });
+
+  it("a URL the caller may not re-sign is still returned unchanged and never signed", async () => {
+    const sign = signer();
+    const url = signedUrl("X-Amz-Date=20261101T000000Z&X-Amz-Expires=86400");
+    await expect(resolveFreshFileUrl(url, { ...minio, sign, mayResign: () => false, now: NOW })).resolves.toBe(url);
+    expect(sign).not.toHaveBeenCalled();
+  });
+});

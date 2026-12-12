@@ -48,6 +48,7 @@ import { buildToolUpload } from "./tool-upload";
 import { truncateToolOutput } from "@SRC/utils/truncate-tool-output";
 import { guardToolOutput } from "@SRC/exulu/tool-output-offload";
 import { buildAuthToolModelOutput } from "./auth-tool-model-output";
+import { buildRetrievalModelOutput } from "@EE/agentic-retrieval/model-output";
 import { createSessionFileReadTool } from "./session-file-read-tool";
 import { createParseDocumentTool, binaryDocumentBashHint } from "./parse-document-tool";
 import { createViewDocumentPageTool } from "./view-document-page-tool";
@@ -65,6 +66,33 @@ const isReadingProgress = (value: unknown): boolean => {
   return typeof v.filename === "string" && typeof v.pagesDone === "number" && typeof v.pagesTotal === "number";
 };
 import { extractClientInfo } from "@SRC/exulu/audit/client-info";
+
+// Model-facing output for a tool: the auth builder (scrub text) wraps the retrieval
+// slimmer, so an auth-wrapped search tool keeps both. `onRetrievalSaved` reports
+// the tokens a slimmed search result saved, with the tool call id so a caller can
+// tell a repeated conversion of the same result from a new one.
+export const buildToolModelOutput = (
+  tool: ExuluTool,
+  onRetrievalSaved?: (savedTokens: number, toolCallId: string) => void,
+) => {
+  // The retrieval builder is synchronous, so the id set just before it runs is the id it reports for.
+  let currentCallId = "";
+  const retrieval =
+    tool.id === "agentic_context_search"
+      ? buildRetrievalModelOutput(
+          onRetrievalSaved ? (n) => onRetrievalSaved(n, currentCallId) : undefined,
+        )
+      : undefined;
+  const auth = tool.authentication ? buildAuthToolModelOutput(tool) : undefined;
+  return (arg: { toolCallId: string; input: unknown; output: any }) => {
+    currentCallId = arg.toolCallId;
+    if (auth) {
+      const out = auth(arg);
+      if (out.type === "text" || !retrieval) return out;
+    }
+    return retrieval ? retrieval(arg) : { type: "json" as const, value: arg.output ?? null };
+  };
+};
 
 /**
  * Tools whose outputs are consumed inline by the model and must NOT be
@@ -189,6 +217,8 @@ export const convertExuluToolsToAiSdkTools = async (
   resolvedProject?: ResolvedSessionProject | null,
   /** One decision per turn (generate-stream computes it): this turn is part of a routine run. */
   inRoutineRun?: boolean,
+  /** Chat stream only: lets the turn's savings ledger hear about slimmed search results. */
+  hooks?: { onRetrievalSaved?: (savedTokens: number, toolCallId: string) => void },
 ): Promise<Record<string, Tool>> => {
   if (!currentTools) return {};
 
@@ -629,7 +659,9 @@ export const convertExuluToolsToAiSdkTools = async (
           // Auth-wrapped tools: the model sees scrub text instead of the
           // credentialRequest/oauth payload; the UI stream keeps the raw
           // output (spec 2026-07-22 §1.2).
-          ...(cur.authentication ? { toModelOutput: buildAuthToolModelOutput(cur) } : {}),
+          ...(cur.authentication || cur.id === "agentic_context_search"
+            ? { toModelOutput: buildToolModelOutput(cur, hooks?.onRetrievalSaved) }
+            : {}),
           async *execute(inputs: any, options: any) {
             // generator function allows to use yield to stream tool call results
             console.log(

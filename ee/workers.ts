@@ -38,6 +38,7 @@ import { sanitizeToolName } from "@SRC/utils/sanitize-tool-name.ts";
 import type { ExuluConfig } from "@SRC/exulu/app/index.ts";
 import { updateStatistic } from "@SRC/exulu/statistics";
 import { saveChat, getAgentMessages, generateStream } from "@SRC/exulu/generate-stream";
+import { withoutInternalMessageMetadata } from "@SRC/exulu/internal-message-metadata";
 import { recordMemoryUsage } from "@SRC/exulu/memory/usage";
 import { exuluApp } from "@SRC/exulu/app/singleton";
 import { handleEmailIntake } from "@SRC/exulu/email-inbound/intake";
@@ -2084,7 +2085,11 @@ export const processUiMessagesFlow = async ({
         const lastMessage = messageHistory.messages[messageHistory.messages.length - 1];
         if (messageHasPendingApproval(lastMessage)) {
           console.log("[EXULU] run paused for tool approval at step", stepIndex);
-          return { ...messageHistory, pausedAtStepIndex: stepIndex };
+          return {
+            ...messageHistory,
+            messages: withoutInternalMessageMetadata(messageHistory.messages),
+            pausedAtStepIndex: stepIndex,
+          };
         }
       }
     }
@@ -2095,7 +2100,9 @@ export const processUiMessagesFlow = async ({
     "[EXULU] finished processing UI messages flow for agent, messages result",
     messageHistory,
   );
-  return messageHistory;
+  // The transcript goes to job_results, the BullMQ return value and the runWorkflow
+  // response; the stored turn context stays in agent_messages (internal-message-metadata.ts).
+  return { ...messageHistory, messages: withoutInternalMessageMetadata(messageHistory.messages) };
 };
 
 function getMedian(arr: number[]): number {

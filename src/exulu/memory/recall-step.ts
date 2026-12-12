@@ -19,18 +19,19 @@ const MAX_VALUE_CHARS = 200;
  *
  * So after each step that called tools, the memory is searched again with what
  * the agent just asked its tools. Memories not recalled before are appended to
- * the system prompt for the remaining steps, added to the recall collector (so
- * they show up as recalled and count as used) and to the list the knowledge
- * search receives.
+ * a trailing user message for the remaining steps (the system prompt is never
+ * changed, so the provider's prompt cache survives), added to the recall
+ * collector (so they show up as recalled and count as used) and to the list the
+ * knowledge search receives.
  */
-export function memoryRecallStep(recall: Pick<RecallResult, "followUp">, system: string): PrepareStepFn {
+export function memoryRecallStep(recall: Pick<RecallResult, "followUp">): PrepareStepFn {
   if (!recall.followUp) return () => undefined;
   const followUp = recall.followUp;
   const found: RecalledMemory[] = [];
   const asked = new Set<string>();
   let lastStepSeen = 0;
 
-  return async ({ steps }) => {
+  return async ({ steps, messages }) => {
     const all = steps ?? [];
     // Each finished step is looked at once, however often the hook runs.
     for (let i = lastStepSeen; i < all.length; i++) {
@@ -41,9 +42,12 @@ export function memoryRecallStep(recall: Pick<RecallResult, "followUp">, system:
       found.push(...(await followUp(query)));
     }
     lastStepSeen = all.length;
-    // `system` set here applies to one step only, so it is repeated on every
-    // later step once there is something to add.
-    return found.length > 0 ? { system: system + "\n\n" + buildFollowUpBlock(found) } : undefined;
+    if (found.length === 0) return undefined;
+    // The system prompt stays as it is: changing it would change the first bytes of
+    // the request and discard the provider's prompt cache. The note is appended as
+    // the last message instead. A step's messages apply to that step only, so it is
+    // added again on every later step, with the same text for the same memories.
+    return { messages: [...(messages ?? []), { role: "user", content: buildFollowUpBlock(found) }] };
   };
 }
 

@@ -1,0 +1,492 @@
+# Session optimization and energy estimate
+
+**Date:** 2026-12-12
+**Status:** Open decisions answered by Daniel 2026-12-12; implementation plan follows
+**Repos:** `exulu/backend` (develop), `exulu/frontend` (main)
+
+## Intent
+
+Customers increasingly treat resource-conscious AI use as a buying criterion.
+End users cannot be expected to think about tokens. The platform should do it
+for them: one switch, "Session optimization", that lowers token consumption
+automatically, shows plainly what it does, and shows an estimate of the energy
+this saves.
+
+Daniel's decisions (2026-12-11/12):
+
+- The switch may apply lossy measures, not only lossless ones. Quality loss is
+  kept minimal by measuring every measure against recorded real sessions
+  (Newlift, ALGI, ai.open) before it ships.
+- A fixed catalogue of measures built into the platform (not an external
+  compression proxy, not a self-tuning optimizer in this version).
+- One switch turns everything on. A "Details" section lets an admin adjust
+  individual measures with sliders and inputs.
+- The switch is instance-wide, with a per-agent exception.
+
+Everything else in this document is a proposal by Claude and is marked as such
+in "Calls made by Claude" at the end.
+
+## Evidence
+
+Read-only analysis of production data, 2026-12-11.
+
+| | ALGI | Newlift | ai.open (platform chat path only) |
+|---|---|---|---|
+| Period | 2026-06-30 to 2026-12-11 | to 2026-12-11 | 2026-07-31 to 2026-11-19 |
+| Turns / sessions | 3,050 / 1,266 | 4,322 / 2,545 | n/a (LiteLLM daily tables) |
+| Input tokens | 992 M | 986 M | 259 M Claude, 490 M Gemini |
+| Output tokens | 7.1 M | 11.7 M | n/a |
+| Input served from provider cache | 66 % | 13 % | Claude 1 %, Gemini 66 % |
+| Claude cache share | (little Claude use) | 0.0 % on 337 M tokens | 1.0 % |
+| Avg. size of one knowledge search result | ~70k chars | ~230-250k chars | n/a |
+| Share of stored tool data that is search output | 82 % | ~100 % | n/a |
+
+Further ALGI findings: fixed overhead per request (system prompt and tool
+definitions) is about 7-9k tokens; 6 % of turns (13+ steps) cause 46 % of input
+tokens; 28 % of retrieved chunks in the last 45 days had already been returned
+earlier in the same session; 26 % of each chunk's JSON is envelope, not content.
+Newlift differs: 79 % of input comes from turns with 2-3 steps, so the cost sits
+in the search result itself, not in long loops.
+
+Consequences:
+
+- Consumption is almost entirely input (85:1 to 140:1). Output-side techniques
+  are irrelevant here.
+- The effect of each measure differs strongly per customer and per agent.
+- Two structural defects affect every instance and cost nothing to fix in
+  quality terms (Stage 1).
+
+Code findings (verified):
+
+- `src/exulu/generate-stream.ts:941-956` puts the current time, to the second,
+  into the system prompt directly after the agent instructions. Memory recall,
+  the session-file listing with relative ages, and the response-language line
+  follow further down. The prompt prefix therefore changes on every turn, and
+  provider caching only works between the steps of one turn.
+- No `cache_control` marker is set anywhere in `src` or `ee`. Anthropic caches
+  only on explicit markers, so Claude through the platform runs uncached.
+  mevakipi added `cache_control_injection_points` to its own LiteLLM config on
+  2026-12-10; the other instance configs have none.
+- `agentic_context_search` is exempt from the tool-output cap
+  (`OUTPUT_OFFLOAD_EXEMPT_TOOL_IDS`,
+  `src/templates/tools/convert-exulu-tools-to-ai-sdk-tools.ts:87`) and its
+  serialized output (`ee/agentic-retrieval/pipeline/index.ts:82`) carries
+  `steps`, timings, usage and repeated chunk metadata besides the chunks.
+- Old tool outputs are only collapsed when the context window is full
+  (`src/exulu/context-guard.ts`); there is no automatic compaction, only a
+  block at 95 % of the usable window (`src/exulu/compact-session.ts` is the
+  manual route).
+- `toModelOutput` is already applied to historical tool results
+  (`generate-stream.ts:1182`), so what the model sees can differ from what is
+  stored and shown.
+- Instance-wide settings already have a pattern: `src/exulu/platform-setting.ts`
+  with `embedder-settings.ts` and `transcripts-settings.ts` as consumers.
+
+## Goals
+
+1. Fix the two structural defects for every instance, with no switch.
+2. Record, per turn, how many tokens each measure removed, so savings are
+   counted and not estimated after the fact.
+3. Provide the switch with a Details section; each measure shows what it does
+   and what it saved.
+4. Ship each lossy measure only after a replay evaluation on recorded sessions
+   shows its default setting does not measurably hurt answers.
+5. Show an energy estimate for the tokens saved, as a range with its method
+   disclosed.
+
+## Non-goals (this version)
+
+- Automatic routing of easy turns to a smaller model. Highest quality risk, and
+  a model switch discards the provider cache.
+- A self-tuning optimizer that adjusts the sliders per instance. It is the
+  intended follow-up and needs the ledger and replay harness built here.
+- An external compression layer (Headroom, LLMLingua, TOON re-serialization).
+- Output-side terseness prompts.
+- CO2 figures, water figures, or anything presented as fit for audited
+  sustainability reporting.
+- Optimizing routine runs, channel runs and the non-streaming API path. Chat
+  stream first; see "Left to the builder".
+
+## Anti-goals
+
+- An energy number presented as measured. It is an estimate and must always be
+  labelled and shown as a range.
+- A savings number that cannot be traced to recorded per-turn figures.
+- A measure that silently drops an identifier, part number, file name or
+  citation the answer depends on.
+- A measure that lowers token counts while raising cost, by breaking provider
+  caching more often than it saves.
+- The model being told content is available when it has been removed with no
+  way to get it back.
+
+## Constraints
+
+- **Stored messages stay complete.** Measures change what is sent to the model,
+  never what is stored in `agent_messages`. The chat UI, citations, claim check
+  and the session-files panel keep working on full data. The existing
+  `toModelOutput` hook and the history-preparation step are the places to act.
+- **Cache-aware.** Any edit to earlier history invalidates the provider cache
+  from that point on. Measures that touch older messages must act in batches
+  and monotonically (once collapsed, a message stays collapsed in the same
+  form), so the prefix changes rarely, not every turn. Transformations must be
+  deterministic: the same stored history always yields the same bytes.
+- **Recoverable.** When a tool output is collapsed, the model keeps a pointer it
+  can act on (session file via `read_session_file`, or the instruction to
+  search again). This follows the existing offload design.
+- **Gemini and markers.** Injecting cache markers on Gemini switches it from
+  implicit to explicit caching, which bills storage. Markers are for Claude
+  models only.
+- **Operator-owned LiteLLM config.** The platform reads the operator's config
+  and does not rewrite it. Cache markers therefore have to be set in the
+  request by the backend, or documented as a config recommendation, or both.
+- **Schema changes** go through `src/postgres/init-db.ts` / the auto-ALTER
+  mechanism, not a manual script.
+- **Agent config in the frontend** is re-serialized through a zod schema that
+  drops undeclared keys. Any new agent field must be declared there, or saving
+  an agent in the UI deletes it.
+- **Customer content.** Replay fixtures are customer conversations. They live
+  outside both repos in a git-ignored directory and are never committed.
+  Production databases are read with `default_transaction_read_only=on`.
+- **No parallel fan-out.** Replay and judging run sequentially in one process.
+
+## Approaches considered
+
+**A. Fixed catalogue of measures in the platform (chosen).** Four to six
+measures implemented in the backend, each with its own setting, its own
+per-turn savings record and its own replay evaluation. Trade-off: more to build
+than dropping in a proxy, but each measure targets a defect the data shows,
+savings are attributable per measure, and cache behaviour stays under our
+control.
+
+**B. External compression proxy (Headroom as a LiteLLM guardrail).** Quick and
+generic. Rejected for now: it needs LiteLLM 1.92 or later, does not address the
+unstable prefix, missing Claude markers or uncapped search output, its quality
+figures are self-reported on small samples, and savings are harder to attribute.
+It could later become one measure inside the catalogue for `bash` and JSON
+outputs.
+
+**C. Self-tuning optimizer.** A job that analyses each instance's sessions and
+adjusts parameters itself, gated by replay evaluations on that customer's data.
+Closest to "optimizes the system over time", but the largest piece, and it needs
+the ledger and replay harness of A anyway. Planned as the follow-up project.
+
+Daniel chose A, with C as the later follow-up.
+
+## Design
+
+Three stages, delivered in this order. Each stage is usable on its own.
+
+### Stage 1: Lossless corrections and the savings ledger
+
+Applies to every instance, with no switch.
+
+**1.1 Stable prompt prefix.** Reorder the request so that everything stable
+comes first and everything volatile comes last:
+
+- Stable, in the system prompt: glossary, agent instructions, custom
+  instructions, personal prompt, skills listing, guardrail blocks, citation
+  blocks.
+- Volatile, moved out of the system prompt: current date and time, memory
+  recall block, session-file listing, response-language line. They are sent as
+  a context block attached to the newest user message. The block is stored with
+  that message exactly as sent, as a hidden part the chat UI does not render,
+  and replayed verbatim on later turns. Without that, the user message of turn
+  N would differ in turn N+1 and the cache would break in front of turn N's
+  tool results, which is where the cost sits. Each turn therefore carries the
+  context that was true when it was asked; only the newest block is current,
+  and the block says so.
+- The time is given to the minute, not the second.
+- Image parts in history must resolve to a stable representation across turns;
+  today their signed URLs are regenerated on every turn.
+
+This changes prompt layout, not content. It still goes through the replay
+evaluation once, as a guard against behaviour changes (for example date
+handling or language choice). For that reason fixture extraction and the replay
+harness (2.4) are built as part of Stage 1, before 1.1 and 1.3 ship. Order
+inside Stage 1: ledger and instrumentation, cache markers (1.2, no behaviour
+change, ships on the spike result), harness, then 1.1 and 1.3 after a replay
+pass.
+
+**1.2 Cache markers for Claude.** For Claude models only, mark the end of the
+system prompt and the end of the history before the newest message as cache
+breakpoints, so that a tool loop and a follow-up turn only pay full price for
+what is new. First step is a spike that proves, with a real request through
+LiteLLM, that the marker reaches the provider and `cachedInputTokens` rises;
+the audit showed the OpenAI-compatible provider passes message-level provider
+options through, but whether LiteLLM forwards them was not verified. If
+in-request markers do not survive, fall back to documenting the
+`cache_control_injection_points` config used by mevakipi, and add a startup
+warning when Claude models are configured without it.
+
+**1.3 Slim search output for the model.** Give `agentic_context_search` a
+`toModelOutput` that sends the model only what it needs to answer and cite:
+chunk content plus the identifiers and source fields used for citations. Drop
+`steps`, timings, usage and repeated per-chunk metadata. The stored tool part is
+unchanged.
+
+**1.4 Savings ledger.** Every measure, lossless or lossy, reports per request
+how many estimated tokens it removed. Recorded:
+
+- On the assistant message metadata, next to the existing usage: an
+  `optimization` object with saved tokens per measure for that turn, the size of
+  the system prompt and of the tool definitions, and whether optimization was
+  on.
+- Aggregated per day in the existing `tracking` counters, per agent, so the
+  switch and the Details rows can show totals without scanning messages.
+
+Token estimates use the existing `estimateTokens`. A saved token is counted once
+per request in which the content would otherwise have been sent, so a search
+result collapsed for six later steps counts six times. That is the honest
+counterpart of how input tokens are billed.
+
+Known limit, stated in the method note: the ledger counts what was removed. It
+does not capture second-order effects, such as the model searching again
+because an old result was collapsed. The replay evaluation and a comparison of
+real input tokens per turn before and after rollout are the checks on that.
+
+### Stage 2: The switch, the measures and the replay evaluation
+
+**2.1 Settings.**
+
+- Instance: one platform setting `session_optimization` holding `enabled` and
+  the value of each measure. Follows the `platform-setting.ts` pattern.
+- Agent: one nullable JSON field `session_optimization` on `agents` with three
+  states: inherit (null), excluded, or own values for individual measures.
+- Resolution at request time: excluded means off for that agent. Own values
+  mean on for that agent with those values, whether or not the instance switch
+  is on; measures the agent does not set take the instance value. Inherit
+  follows the instance switch. This allows piloting on one agent before turning
+  the instance switch on, and running a sensitive agent more cautiously.
+- "Optimization was on" in the ledger is the resolved state for that turn.
+
+**2.2 Measures.** Each has an id, a description shown in the UI, one control,
+a default taken from the evaluation, and a ledger entry.
+
+| Measure | What it does | Control |
+|---|---|---|
+| Repeated search hits | A chunk already present, uncollapsed, earlier in the session is replaced by a short reference to that earlier occurrence | on/off |
+| Search result size | Caps the tokens of one search result; lowest-ranked chunks beyond the cap are dropped and the model is told how many were omitted | slider, tokens |
+| Old tool outputs | Tool outputs older than N turns are collapsed to a short preview plus recovery pointer; done in batches to protect the cache | number of turns |
+| Earlier summarizing | Runs the existing compaction automatically when the history exceeds a share of the context window, instead of only blocking at 95 % | slider, percent of window |
+| Stored reasoning | Reasoning parts from earlier turns are not sent again | on/off |
+| Utility model | Auxiliary calls (search routing, suggestions, task label) use a cheaper configured model instead of the agent's model | model picker |
+
+Notes:
+
+- "Old tool outputs" acts across turns only. Collapsing inside a running tool
+  loop stays with the existing context guard, because a loop cannot be replayed
+  without the live sandbox and tools.
+- "Stored reasoning" needs a check that Gemini does not require earlier thought
+  signatures; if it does, the measure is limited to providers where it is safe.
+- "Utility model" has no effect on the main answer path but can change
+  retrieval routing; it is evaluated on the retrieval fixtures. It only fills
+  in where neither the search tool nor the agent has a utility model set
+  (`ee/agentic-retrieval/pipeline/config.ts:80`); an explicit setting there
+  wins. It removes no tokens, so its row shows the number of calls moved to the
+  cheaper model, not a token percentage, and it does not enter the token total.
+- "Repeated search hits" identifies a chunk by a hash of its content, not by
+  its id, so it also works for agents with hidden sources, where ids and names
+  are stripped. The reference names the earlier occurrence by position ("same
+  as hit 3 of an earlier search in this conversation").
+- A repeated-hit reference is never rewritten later. If "Old tool outputs" has
+  since collapsed the earlier result, the reference stays as it is; its wording
+  tells the model to search again if the earlier hit is no longer visible. The
+  late-turn fixtures cover this case.
+- Per-agent daily totals go into `tracking` using its existing columns (agent
+  in `label`); the table has no agent dimension of its own.
+
+**2.3 The UI.** In the admin settings:
+
+```
+Session optimization                                  [ ON ]
+Lowers token consumption automatically. Answers may differ
+slightly in rare cases.
+
+Last 30 days:  -38 % input tokens  ·  approx. 12-90 kWh saved (estimate)
+
+v Details
+  Search results
+   [x] Do not resend hits already delivered              -9 %
+   Size per search       [====|------]  20k tokens      -14 %
+  History
+   Collapse old tool outputs after  [ 3 ] turns          -8 %
+   Summarize history from  [===|-------]  40 % of window -5 %
+   [x] Do not resend stored reasoning                    -1 %
+  Auxiliary calls
+   Utility model for routing and suggestions [ ... v ]   -1 %
+```
+
+Figures are placeholders. Each row shows its own saved share from the ledger.
+The fixed Stage 1 corrections are listed below the Details section as "always
+on", with their savings, so the customer sees them too. In the agent
+configuration: a three-way choice (use instance setting, exclude this agent, own
+values) that opens the same controls.
+
+**2.4 Replay evaluation.** The gate for every lossy measure and for the
+defaults.
+
+- Fixture: a recorded session cut at an assistant turn. It contains the stored
+  history up to and including that turn's tool results.
+- Two arms per fixture, both generated fresh so that model variance cancels:
+  baseline (history as sent today, after Stage 1) and candidate (history after
+  the measure under test). Tool results are replayed from the recording; no live
+  tools run. Only the final answer is generated.
+- Scoring: a blind pairwise judgement by a model (which answer is better, or
+  equivalent, order randomized), plus deterministic checks: every source cited
+  in the baseline answer is still citable in the candidate, and identifiers
+  that appear in the baseline answer (part numbers, document names, file names)
+  appear in the candidate.
+- Fixture sets: Newlift retrieval turns (416 positive and 140 negative labelled
+  turns exist from the feedback table), ALGI multi-turn sessions with long tool
+  histories, and a set of late-turn fixtures (turn 7 and later) to exercise
+  history measures. ALGI has no eval sets or test cases, only 76 feedback rows,
+  so its fixtures come from recorded sessions.
+- A measure's default is the most aggressive setting at which the candidate is
+  not judged worse more often than the baseline beyond the agreed tolerance,
+  and the deterministic checks pass. Proposed tolerance: the candidate loses at
+  most 3 percentage points more pairwise comparisons than it wins, on at least
+  150 fixtures per set.
+- Runs sequentially, one process, resumable, with a fixed budget stated before
+  each run.
+- Lives as a script in the backend repo; fixtures and results live outside it.
+
+### Stage 3: Energy estimate
+
+- Input: the ledger's saved tokens per period, split into the classes the
+  ledger can distinguish: input tokens that would have been read from cache and
+  input tokens that would have been processed fresh. The split uses the cache
+  share actually observed on the same turns.
+- Coefficients: a small versioned table with a low and a high value in Wh per
+  million tokens for each class and model family, each with its source. No
+  provider publishes per-token energy; the table is built from published
+  per-prompt figures and measured figures for open models, and the spread
+  between low and high reflects that.
+- Output: a range in kWh, always labelled as an estimate, with a "How is this
+  calculated?" note naming the method, the sources, the table version and the
+  limits (no validated figure exists for cached tokens; closed-model hardware is
+  undisclosed).
+- Shown in the switch header and on the usage dashboard.
+- A changed coefficient table changes future figures only; past periods keep the
+  version they were computed with.
+
+## Left to the builder
+
+- Exact shape of the volatile context block and how it is attached to the newest
+  user message without being persisted.
+- How image parts get a stable representation across turns.
+- Batch rule for collapsing old tool outputs (how much uncollapsed old output
+  accumulates before a batch runs).
+- Wording of the collapse preview, the repeated-hit reference and the omitted-
+  chunks notice.
+- Slider ranges and steps.
+- Whether routines, channels and the non-streaming path get Stage 1 in the same
+  change or a follow-up. They share `generate-stream.ts` in part; the
+  non-streaming path currently ignores `reasoning_effort`, which is a separate
+  defect worth a note but not part of this work.
+- Frontend placement inside the existing admin settings and agent configuration
+  screens.
+
+## Decisions by Daniel (2026-12-12)
+
+1. The switch (Stage 2) and the energy estimate (Stage 3) are a licensed EE
+   feature, gated through `ee/entitlements.ts`. The Stage 1 corrections and the
+   ledger are core and apply to every instance.
+2. Evaluation tolerance accepted: the candidate loses at most 3 percentage
+   points more pairwise comparisons than it wins, on at least 150 fixtures per
+   set.
+3. Replay budget: 100 EUR in model cost in total, run against the Newlift
+   gateway. The harness tracks spend and stops before exceeding it.
+4. No separate config rollout of cache markers to Newlift and ai.open. The
+   in-request markers of Stage 1.2 are the fix; a config change is only
+   revisited if a gap remains after the module is in use.
+5. Daniel approves the energy coefficient table before Stage 3 ships.
+
+## Calls made by Claude
+
+- Three stages in this order, with the lossless corrections outside the switch.
+- The six measures, their controls and that defaults come from the evaluation.
+- "Old tool outputs" acts across turns only.
+- Savings counted per request in which content would have been sent.
+- Ledger stored in message metadata and in `tracking`.
+- Replay design: two fresh arms, replayed tool results, final answer only, blind
+  pairwise judge plus deterministic checks.
+- Energy as a kWh range with a versioned coefficient table; no CO2 in this
+  version.
+- Chat stream path first.
+- After the builder check: the volatile block is stored hidden and replayed;
+  the replay harness is built inside Stage 1; own values on an agent turn
+  optimization on for that agent even when the instance switch is off; the
+  utility-model measure only fills gaps and shows moved calls instead of
+  tokens; repeated hits are matched by content hash and their references are
+  never rewritten.
+
+## Stage 1 evaluation (2026-12-13)
+
+Replay of recorded turns through the request layout before Stage 1 ("today") and the Stage 1
+layout, answers judged blind by `vertex-gemini-3.8-flash`. Harness: `scripts/replay-eval/`.
+
+Method, as changed during the evaluation with Daniel's approval:
+
+- Every answer pair is judged in both orders. A verdict counts only when both orders agree;
+  otherwise the pair is a tie. The first single-order run showed a position lean (side B 60,
+  side A 45).
+- Pass rule: a set fails when the baseline's lead minus 1.645 standard errors is above
+  3 points (one-sided 95 %). The fixed "at most 3 points" rule could not be met reliably even
+  by identical arms at n = 160. Unchanged: at least 150 fixtures, no citation failure, no
+  unresolved error, no fixture left unrun, identifier-loss difference at most 3 points.
+- A control run (today against today) measures how often the judge separates two answers to
+  the same request.
+
+Results:
+
+| Set | n | today wins | Stage 1 wins | ties | citation failures |
+|---|---|---|---|---|---|
+| ALGI multi-turn | 160 | 47 | 33 | 80 | 0 |
+| ALGI multi-turn, control (today vs today) | 160 | 19 | 18 | 123 | 0 |
+| Newlift retrieval | 129 | 32 | 34 | 63 | 0 |
+
+- ALGI passes the rule (lead 8.8 points, standard error 5.5). The set can only flag a lead of
+  about 12 points or more.
+- Newlift is balanced, also on `claude-sonnet-5` (10 / 13 / 20). Requests were 10.9 % smaller
+  in input tokens. The set is short of the 150 fixtures agreed: the budget ran out, 6
+  fixtures errored (gateway timeouts, a Vertex 429, the gateway's own budget), 15 were not run.
+- A read-only diagnosis of all 160 ALGI request pairs and 63 answer pairs found no lost
+  information and no harness defect. The system prompt without clock and memory is
+  byte-identical in both layouts, and the memory block reappears unchanged in the turn
+  context. Answers are paraphrases; the judge follows length (Stage 1 answer more than 10 %
+  shorter: today 26, Stage 1 6; more than 10 % longer: Stage 1 20, today 10).
+- The control understates noise for models that answer deterministically at temperature 0:
+  identical requests give identical answers, which tie trivially.
+- The evaluation found one real defect: search results stored May to July 2026 keep their
+  chunks in `steps[].chunks`, and the slimming emptied them. Fixed in d031b251.
+
+Not measured:
+
+- Late-turn sets on both instances (too few sessions for one cut per session; the extractor
+  now supports several cuts per session, the run was not funded).
+- A weak signal on ALGI: in turns without knowledge search and without memory (31 fixtures),
+  the Stage 1 answer is more often the shorter one (19 against 4). Not confirmed, not refuted.
+  The test would be two layout variants: the turn-context block on the current message only,
+  and the block after the question text instead of before it.
+- A control with a meaning-free change (clock format only), which would give the noise floor
+  for deterministic models.
+
+Spend: EUR 99.87 booked of the EUR 100 cap; about EUR 90 are recorded call costs, the rest are
+reservations kept for calls that errored.
+
+Sign-off: Daniel released Stage 1 on 2026-12-13 with these results and these gaps.
+
+## Roadmap
+
+- **Memory blocks in the history.** With memory on, every earlier user message keeps the
+  memory block of its own turn (about 27,000 characters after three turns at ALGI), so some
+  requests grow instead of shrinking. The blocks keep the prompt prefix byte-stable; dropping
+  them from earlier messages changes the last user message of the previous turn and breaks
+  the cache from there on, including that turn's tool results. To design: keep only the
+  current block, cap the block, or move memory to the end of the request. Decided by Daniel
+  on 2026-12-13 as a roadmap item, not part of Stage 1.
+- **Turn-context placement.** Test the two layout variants named under "Not measured" when
+  eval budget is available.
+- **Late-turn evaluation.** Run the late-turn sets with several cuts per session.
+- **Replay harness.** A call that errors keeps its full reservation in the budget file;
+  release it for a 429 and reserve less, and retry timeouts once after a pause.

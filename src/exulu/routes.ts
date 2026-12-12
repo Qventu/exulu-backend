@@ -72,9 +72,11 @@ import { getChunksTableName,
 import type { ExuluEval } from "./evals.ts";
 import type { STATISTICS_LABELS } from "@EXULU_TYPES/statistics.ts";
 import { updateStatistic } from "./statistics.ts";
+import { recordLedgerStatistics, snapshotSafely } from "./optimization-ledger.ts";
 import { generateStream,
   generateSync,
   saveChat } from "./generate-stream.ts";
+import { stripInternalMessageMetadata } from "./internal-message-metadata";
 import { generateSuggestions } from "./suggestions.ts";
 import { resolveModel,
   ResolveModelError } from "./resolve-model.ts";
@@ -985,6 +987,7 @@ export const createExpressRoutes = async (
         const turnStartedAt = Date.now();
         let result: Awaited<ReturnType<typeof generateStream>>;
         try {
+          const catalogEntry = await findLiteLLMModel(resolvedModelId);
           result = await generateStream({
             contexts: contexts,
             agent: agent,
@@ -1003,6 +1006,9 @@ export const createExpressRoutes = async (
             req: req,
             contextWindow,
             disabledTools,
+            // A Claude model behind a neutral name gets cache markers too (cache-markers.ts).
+            modelProvider: catalogEntry?.provider ?? undefined,
+            modelUpstream: catalogEntry?.upstream_model ?? undefined,
           });
         } catch (err) {
           if (headers.session) clearStreamActive(headers.session as string);
@@ -1088,7 +1094,7 @@ export const createExpressRoutes = async (
             }
             if (part.type === "finish") {
               return {
-                ...finishTurnMetadata({ totalUsage: part.totalUsage, startedAt: turnStartedAt }),
+                ...finishTurnMetadata({ totalUsage: part.totalUsage, startedAt: turnStartedAt, optimization: snapshotSafely(result.ledger) }),
                 // The public surface is a guest surface even for a signed-in visitor:
                 // the page renders in guest mode, so the data has to follow.
                 ...recalledMemoriesMetadata({ recall: result.recall, agent, isGuest: isGuestTurn }),
@@ -1219,6 +1225,18 @@ export const createExpressRoutes = async (
                   ]
                   : []),
               ]);
+            }
+            // Savings ledger: one counter per measure that saved tokens this turn.
+            // Next to the turn's other statistics; never affects the answer.
+            if (result.ledger) {
+              await recordLedgerStatistics({
+                ledger: result.ledger,
+                agentId: agent.id,
+                trigger: statistics?.trigger ?? "agent",
+                user: user?.id,
+                role: user?.role?.id,
+                update: updateStatistic,
+              });
             }
           },
         });
@@ -5441,7 +5459,9 @@ export const createExpressRoutes = async (
       const messagesBySession = new Map<string, any[]>();
       for (const m of messages) {
         const list = messagesBySession.get(m.session) ?? [];
-        list.push(m);
+        // The stored turn context (memory recall, file listing) is model input, not the
+        // user's conversation; it stays on the server (internal-message-metadata.ts).
+        list.push(typeof m.content === "string" ? { ...m, content: stripInternalMessageMetadata(m.content) } : m);
         messagesBySession.set(m.session, list);
       }
       const sessionsWithMessages = sessions.map((s: any) => ({

@@ -13,6 +13,8 @@ import { resolveLiteLLMTarget } from "./env";
 export type LiteLLMCatalogEntry = {
   model_name: string;
   upstream_model: string | null;
+  /** LiteLLM's provider of the model (model_info.litellm_provider), e.g. "vertex_ai-anthropic_models". */
+  provider: string | null;
   tags: string[];
   type: string | null;
   brand: string | null;
@@ -95,6 +97,7 @@ const fetchFullCatalog = async (): Promise<LiteLLMCatalogEntry[]> => {
       // filter out trailing * from model_name
       model_name: m.model_name.replace(/\*$/, ''),
       upstream_model: m.litellm_params?.model ?? null,
+      provider: m.model_info?.litellm_provider ?? null,
       tags: Array.isArray(m.model_info?.tags) ? m.model_info.tags : [],
       brand: m.model_info?.brand ?? null,
       type: m.model_info?.type ?? null,
