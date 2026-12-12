@@ -9,9 +9,11 @@ import { answerText } from "./fixture";
 import { buildJudgeContext, buildJudgePrompt, parseVerdict, swapSides } from "./judge";
 import {
     BudgetStop,
+    GatewayBudgetExhausted,
     MAX_CONSECUTIVE_ERRORS,
     MissingCostError,
     createCaller,
+    type CallerOptions,
     readResultLines,
     readSwappedFile,
     safeName,
@@ -32,6 +34,8 @@ export type RejudgeInput = {
     usdEur: number;
     /** Progress output: ids and counts only, never fixture content. */
     log?: (line: string) => void;
+    /** The pause before a timeout retry (default: a real 30 s wait). */
+    sleep?: CallerOptions["sleep"];
 };
 
 export type RejudgeOutcome = { done: number; skipped: number; errors: number; stopped: StopReason };
@@ -48,7 +52,7 @@ export async function runRejudge(input: RejudgeInput): Promise<RejudgeOutcome> {
     const byId = new Map(input.fixtures.map((f) => [f.id, f]));
     const all = readResultLines(input.resultsFile);
     const pending = pendingRejudges(input.resultsFile);
-    const call = createCaller(input.budget, input.usdEur);
+    const call = createCaller(input.budget, input.usdEur, { sleep: input.sleep });
     let done = 0;
     let errors = 0;
     let consecutiveErrors = 0;
@@ -90,6 +94,10 @@ export async function runRejudge(input: RejudgeInput): Promise<RejudgeOutcome> {
             if (error instanceof BudgetStop) {
                 log("[rejudge] stopping: the budget cannot cover the next call.");
                 return { done, skipped, errors, stopped: "budget" };
+            }
+            if (error instanceof GatewayBudgetExhausted) {
+                log(`[rejudge] stopping: ${error.message}`);
+                return { done, skipped, errors, stopped: "gateway-budget" };
             }
             if (error instanceof MissingCostError) {
                 log(`[rejudge] stopping: ${error.message}`);

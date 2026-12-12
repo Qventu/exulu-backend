@@ -307,3 +307,100 @@ describe("replay arms", () => {
         expect(ARMS.stage1.id).toBe("stage1");
     });
 });
+
+describe("stage 2a arms (cap, dedupe, both)", () => {
+    // Content must differ per chunk, or the dedupe would see repeats inside one result.
+    const hit = (i: number, score?: number, size = 40) => ({
+        chunk_content: `Chunk ${i}: ` + `Inhalt ${i} `.repeat(size),
+        chunk_id: `chunk-${i}`,
+        chunk_index: i,
+        item_id: `item-${i}`,
+        item_name: `Handbuch ${i}.pdf`,
+        context: "handbooks",
+        embedding: [0.1, 0.2],
+        ...(score === undefined ? {} : { rerank_score: score }),
+    });
+    const part = (id: string, hits: object[]) => ({
+        type: "tool-Context_Search",
+        toolCallId: id,
+        state: "output-available",
+        input: { query: "q" },
+        output: { result: JSON.stringify({ chunks: hits }) },
+    });
+    const withSearches = (...searches: object[][]) =>
+        fixture({
+            history: [],
+            turnToolParts: searches.map((hits, i) => part(`call-${i}`, hits)),
+        });
+    const json = (req: ArmRequest) => JSON.stringify(req);
+    /** The request text with the hit_ref tags removed, escaped or not. */
+    const withoutTags = (text: string) => text.replace(/(\\*")hit_ref\1:\1h[0-9a-f]{8}\1,/g, "");
+
+    test("dedupe differs from stage1 only by the hit_ref tags for a single search", async () => {
+        const f = withSearches([hit(1), hit(2), hit(3)]);
+        const stage1 = json(await ARMS.stage1.build(f));
+        const dedupe = json(await ARMS.dedupe.build(f));
+        expect(dedupe).not.toBe(stage1);
+        expect(dedupe).toMatch(/hit_ref/);
+        expect(dedupe).not.toContain("same_as");
+        expect(withoutTags(dedupe)).toBe(stage1);
+    });
+
+    test("for two overlapping searches the second result carries same_as references to the first", async () => {
+        const f = withSearches([hit(1), hit(2), hit(3)], [hit(2), hit(3), hit(4)]);
+        const stage1 = json(await ARMS.stage1.build(f));
+        const dedupe = json(await ARMS.dedupe.build(f));
+        expect(stage1).not.toContain("same_as");
+        expect(dedupe.match(/same_as/g)).toHaveLength(2);
+        expect(dedupe.length).toBeLessThan(stage1.length + 300);
+        // The repeated content is sent once.
+        expect(dedupe.match(/Chunk 2: /g)).toHaveLength(1);
+        expect(stage1.match(/Chunk 2: /g)).toHaveLength(2);
+    });
+
+    test("cap20k equals stage1 for a small result and omits the weakest hits of a large scored one", async () => {
+        const small = withSearches([hit(1, 0.9), hit(2, 0.5)]);
+        expect(await ARMS.cap20k.build(small)).toEqual(await ARMS.stage1.build(small));
+
+        // 12 hits of ~3k tokens each: far above the 20k cap.
+        const large = withSearches(Array.from({ length: 12 }, (_, i) => hit(i, 1 - i / 20, 1500)));
+        const stage1 = json(await ARMS.stage1.build(large));
+        const capped = json(await ARMS.cap20k.build(large));
+        expect(stage1).not.toContain("omitted_hits");
+        expect(capped).toMatch(/omitted_hits\\*"+:\d+/);
+        expect(capped).toContain("Chunk 0: ");
+        expect(capped).not.toContain("Chunk 11: ");
+        expect(capped.length).toBeLessThan(stage1.length);
+    });
+
+    test("stage2a is the cap first, then the dedupe", async () => {
+        const large = withSearches(
+            Array.from({ length: 12 }, (_, i) => hit(i, 1 - i / 20, 1500)),
+            Array.from({ length: 12 }, (_, i) => hit(i, 1 - i / 20, 1500)),
+        );
+        const both = await ARMS.stage2a.build(large);
+        const text = json(both);
+        expect(text).toMatch(/omitted_hits/);
+        expect(text).toMatch(/same_as/);
+        expect(text).toMatch(/hit_ref/);
+        // Not what dedupe alone gives (it has no omitted hits), nor the cap alone (no references).
+        expect(text).not.toBe(json(await ARMS.dedupe.build(large)));
+        expect(text).not.toBe(json(await ARMS.cap20k.build(large)));
+        // Dedupe on top of the capped hits: removing tags leaves the cap arm's request except for the references.
+        expect(text.match(/Chunk 0: /g)).toHaveLength(1);
+    });
+
+    test.each(["cap20k", "dedupe", "stage2a"] as const)("%s is deterministic and does not mutate the stored fixture", async (id) => {
+        const f = withSearches(Array.from({ length: 12 }, (_, i) => hit(i, 1 - i / 20, 1500)), [hit(1, 0.9), hit(30, 0.4)]);
+        const before = JSON.stringify(f);
+        const first = await ARMS[id].build(f);
+        const second = await ARMS[id].build(f);
+        expect(second).toEqual(first);
+        expect(json(second)).toBe(json(first));
+        expect(JSON.stringify(f)).toBe(before);
+    });
+
+    test("the arm ids are selectable by name", () => {
+        for (const id of ["cap20k", "dedupe", "stage2a"] as const) expect(ARMS[id].id).toBe(id);
+    });
+});

@@ -140,3 +140,29 @@ test("progress output has ids and verdicts only", async () => {
     await runRejudge({ ...setup([f], [resultLine(f)]), log: (l) => logged.push(l) });
     expect(logged.join("\n")).not.toContain(MARKER);
 });
+
+test("the rejudge loop shares the 429 release, the timeout retry and the gateway-budget stop", async () => {
+    const f = fixture(1);
+    const input = setup([f], [resultLine(f)]);
+    let n = 0;
+    const sleep = jest.fn(async () => undefined);
+    const judge: Judge = async () => {
+        n += 1;
+        if (n === 1) throw Object.assign(new Error("Too many requests"), { statusCode: 429 });
+        if (n === 2) throw new Error("Timeout");
+        return { text: "TIE", costUsd: 0.1 };
+    };
+    // 429 on the first line attempt: error, reservation released.
+    expect(await runRejudge({ ...input, judge, sleep })).toMatchObject({ done: 0, errors: 1, stopped: "complete" });
+    expect(input.budget.spentEur()).toBe(0);
+    // Next run: timeout, 30 s pause, retry succeeds.
+    expect(await runRejudge({ ...input, judge, sleep })).toMatchObject({ done: 1, errors: 0 });
+    expect(sleep).toHaveBeenCalledWith(30_000);
+
+    const g = fixture(2);
+    const exhausted = setup([g], [resultLine(g)], {
+        judge: async () => { throw new Error("Budget has been exceeded! Current cost: 5"); },
+        budget: createBudget(path.join(dir, "b4.json"), 100),
+    });
+    expect(await runRejudge(exhausted)).toMatchObject({ done: 0, errors: 0, stopped: "gateway-budget" });
+});
