@@ -27,8 +27,12 @@ Open **Details** to set each measure individually.
 
 | Measure | What it does | Setting |
 | --- | --- | --- |
-| **Do not resend hits already delivered** | When a knowledge search returns a passage that an earlier search in the same conversation already returned, the model gets a short reference to the earlier passage instead of the full text again. The source details needed for citing are kept. | On or off. On by default. |
-| **Size per search** | Caps one search result at a token budget. The lowest-ranked passages beyond the budget are left out, and the model is told how many were omitted, so it can search again more narrowly. At least three passages are always kept. | Slider from 5,000 to 60,000 tokens. Default 20,000. |
+| **Do not resend hits already delivered** | When a knowledge search returns a passage that an earlier search in the same conversation already returned, the model gets a short reference to the earlier passage instead of the full text again. The source details needed for citing are kept. Every search hit gets a short reference tag so later searches can point to it. The tags add a few characters per hit, but the figure for this measure is never negative. | On or off. On by default. |
+| **Size per search** | Caps one search result at a token budget. The lowest-ranked passages beyond the budget are left out, and the model is told how many were omitted, so it can search again more narrowly. At least three passages are always kept. | Own checkbox, **off by default**. When on, a slider from 5,000 to 60,000 tokens sets the budget. Default budget 20,000. |
+
+<Warning>
+**Size per search** can leave out passages an answer needs, because it drops passages by rank and lower-ranked passages are sometimes the ones an answer cites. Turn it on only after you have checked the answers of your own agents on this instance.
+</Warning>
 
 ## Always on
 
@@ -43,7 +47,7 @@ Stored conversations are never changed. The chat history, citations, and files i
 
 ## Figures
 
-The page shows, for the last 30 days, the share of input tokens saved in total and per measure. The figures cover chat conversations only, both the tokens saved and the input tokens they are compared with. They start counting from the moment the feature is rolled out to the instance, so there is no history from before. Until there has been traffic, the page shows "No data yet".
+The page shows, for the last 30 days, the share of input tokens saved in total and per measure. The figures cover chat conversations only (this includes API clients that use the streaming chat endpoint), both the tokens saved and the input tokens they are compared with. They start counting from the moment the feature is rolled out to the instance, so there is no history from before. Until there has been traffic, the page shows "no data yet".
 
 <Warning>
 The figures count tokens that were removed from requests. They are not a bill. They do not include indirect effects, for example a model searching again after a result was capped.
@@ -59,7 +63,7 @@ In the agent editor, the **Session optimization** section offers three choices:
 | **Exclude this agent** | The agent is never optimized. |
 | **Own values** | The agent is optimized with its own settings, even while the instance switch is off. |
 
-Any setting the agent does not set follows the instance value. "Own values" is useful for piloting on one agent, or for running a sensitive agent more cautiously.
+Anyone who may edit an agent can set this section for that agent. Any setting the agent does not set follows the instance value. "Own values" is useful for piloting on one agent, or for running a sensitive agent more cautiously.
 
 ## Scope
 
@@ -78,6 +82,10 @@ Session optimization applies to chat conversations. Routines, channels, and the 
     Once you are satisfied, turn on the switch on the Session optimization page.
   </Step>
 </Steps>
+
+## Rollout
+
+Update the backend first and let it apply its schema changes before you update the frontend. The new frontend on an older backend does not load the agent editor.
 
 ## Coming later
 
