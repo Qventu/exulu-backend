@@ -7,15 +7,15 @@ export type AgentSetting =
     | { mode: "own"; measures: Partial<MeasureValues> };
 export type ResolvedOptimization = {
     enabled: boolean;
-    measures: MeasureValues;
+    measures: Readonly<MeasureValues>;
     source: "off" | "instance" | "agent";
 };
 
-export const OPTIMIZATION_OFF: ResolvedOptimization = {
+export const OPTIMIZATION_OFF: Readonly<ResolvedOptimization> = Object.freeze({
     enabled: false,
     measures: DEFAULT_MEASURES,
-    source: "off",
-};
+    source: "off" as const,
+});
 
 /** A json column may arrive as a parsed object or as text; anything else is unusable. */
 function toRecord(raw: unknown): Record<string, unknown> | null {

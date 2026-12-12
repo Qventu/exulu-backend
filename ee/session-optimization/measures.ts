@@ -8,10 +8,10 @@ export type MeasureValues = {
     search_result_cap_tokens: number;
 };
 
-export const DEFAULT_MEASURES: MeasureValues = {
+export const DEFAULT_MEASURES: Readonly<MeasureValues> = Object.freeze({
     dedupe_search_hits: true,
     search_result_cap_tokens: 20000,
-};
+});
 
 export const CAP_RANGE = { min: 5000, max: 60000, step: 1000 } as const;
 

@@ -104,3 +104,25 @@ describe("parseAgentSetting", () => {
         }
     });
 });
+
+describe("shared defaults are immutable", () => {
+    it("rejects mutation of DEFAULT_MEASURES and OPTIMIZATION_OFF, so a later resolve is unaffected", () => {
+        expect(Object.isFrozen(DEFAULT_MEASURES)).toBe(true);
+        expect(Object.isFrozen(OPTIMIZATION_OFF)).toBe(true);
+        expect(Object.isFrozen(OPTIMIZATION_OFF.measures)).toBe(true);
+        expect(() => {
+            (DEFAULT_MEASURES as any).search_result_cap_tokens = 1;
+        }).toThrow(TypeError);
+        expect(() => {
+            (OPTIMIZATION_OFF as any).enabled = true;
+        }).toThrow(TypeError);
+        expect(() => {
+            (OPTIMIZATION_OFF.measures as any).dedupe_search_hits = false;
+        }).toThrow(TypeError);
+
+        const off = resolveOptimization({ licensed: false, instance: { enabled: true, measures: {} }, agent: null });
+        expect(off.enabled).toBe(false);
+        expect(off.measures.search_result_cap_tokens).toBe(20000);
+        expect(off.measures.dedupe_search_hits).toBe(true);
+    });
+});
