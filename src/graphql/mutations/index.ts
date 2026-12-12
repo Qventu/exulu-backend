@@ -49,6 +49,12 @@ import {
   filterLivePresets,
 } from "@SRC/exulu/transcripts-settings";
 import { parseSettingsInput } from "./transcripts-settings-input";
+import { parseSessionOptimizationInput } from "./session-optimization-input";
+import {
+  buildSessionOptimizationInfo,
+  saveInstanceSetting,
+} from "@EE/session-optimization/settings";
+import { sessionOptimizationLicensed } from "@EE/session-optimization/licence";
 import { markSessionSeenForViewer } from "./mark-session-seen";
 import { assertSuperAdminKeyGrants, newApiKeyCredentials } from "./create-api-key";
 import { canWritePublicSkill } from "@SRC/skills/skill-access";
@@ -1995,6 +2001,22 @@ export function createMutations(
     }
     await saveTranscriptsSettings(parseSettingsInput(args.input));
     return buildTranscriptsSettingsInfo();
+  };
+
+  mutations["setSessionOptimizationSettings"] = async (_, args, context) => {
+    if (!context.user) {
+      throw new Error("Authentication required to change the session optimization settings.");
+    }
+    if (!context.user.super_admin) {
+      throw new Error("Only a super admin can change the session optimization settings.");
+    }
+    if (!sessionOptimizationLicensed()) {
+      throw new Error(
+        "Session optimization requires an enterprise licence that includes the session-optimization feature.",
+      );
+    }
+    await saveInstanceSetting(parseSessionOptimizationInput(args.input));
+    return buildSessionOptimizationInfo();
   };
 
   // Tables that reserve their generic writes for super admins (core-schema
