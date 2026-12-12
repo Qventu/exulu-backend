@@ -308,6 +308,19 @@ describe("search result cap", () => {
     expect(seen[0]).toBeGreaterThan(0);
   });
 
+  test("a cap that would send more characters than it saves keeps every hit", () => {
+    const chunks = [
+      ...[0, 1, 2].map((i) => ({ chunk_content: `big${i}-`.padEnd(7000, "x"), chunk_id: `c${i}`, rerank_score: 0.9 - i * 0.01 })),
+      { chunk_content: "tiny".padEnd(40, "y"), chunk_id: "c3", rerank_score: 0.1 },
+    ];
+    const uncapped = slimRetrievalOutput(raw(chunks));
+    const out = slimRetrievalOutput(raw(chunks), { capTokens: 5000 });
+    expect(out.text).toBe(uncapped.text);
+    expect(out).not.toHaveProperty("cappedChars");
+    expect(JSON.parse(out.text)).not.toHaveProperty("omitted_hits");
+    expect(ids(out.text)).toEqual(["c0", "c1", "c2", "c3"]);
+  });
+
   test("capChunks with an empty list does nothing", () => {
     expect(capChunks([], 10)).toEqual({ chunks: [], omitted: 0, savedChars: 0 });
   });

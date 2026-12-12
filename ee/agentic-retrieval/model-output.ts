@@ -98,19 +98,23 @@ export function capChunks(chunks: ChunkWithRank[], capTokens: number): CapResult
       return b.index - a.index;
     });
   const dropped = new Set<number>();
-  const keptJson = () => JSON.stringify(chunks.filter((_, i) => !dropped.has(i)).map((c) => c.chunk));
-  const total = keptJson();
-  let current = total;
+  // JSON length of the kept array without re-serializing it: brackets, commas and each chunk's own length.
+  const lengths = chunks.map((c) => (JSON.stringify(c.chunk) ?? "null").length);
+  let kept = chunks.length;
+  let sum = lengths.reduce((n, l) => n + l, 0);
+  const keptLength = () => 2 + sum + Math.max(0, kept - 1);
+  const totalLength = keptLength();
   for (const { index } of dropOrder) {
-    if (estimateTokens(current) <= capTokens) break;
-    if (chunks.length - dropped.size <= MIN_KEPT_CHUNKS) break;
+    if (Math.ceil(keptLength() / 4) <= capTokens) break;
+    if (kept <= MIN_KEPT_CHUNKS) break;
     dropped.add(index);
-    current = keptJson();
+    kept -= 1;
+    sum -= lengths[index] ?? 0;
   }
   return {
     chunks: chunks.filter((_, i) => !dropped.has(i)).map((c) => c.chunk),
     omitted: dropped.size,
-    savedChars: Math.max(0, total.length - current.length),
+    savedChars: Math.max(0, totalLength - keptLength()),
   };
 }
 
@@ -177,7 +181,9 @@ export function slimRetrievalOutput(
     omitted_hits: n,
     omitted_note: `${n} lower-ranked hits were left out to save tokens. Search again with a narrower query if the answer is not in the hits above.`,
   });
-  return { text: cappedText, savedChars, cappedChars: Math.max(0, text.length - cappedText.length) };
+  // The note can cost more than a tiny omitted hit saves: then keep every hit.
+  if (cappedText.length >= text.length) return { text, savedChars };
+  return { text: cappedText, savedChars, cappedChars: text.length - cappedText.length };
 }
 
 /**
