@@ -72,6 +72,7 @@ import { getChunksTableName,
 import type { ExuluEval } from "./evals.ts";
 import type { STATISTICS_LABELS } from "@EXULU_TYPES/statistics.ts";
 import { updateStatistic } from "./statistics.ts";
+import { recordLedgerStatistics, snapshotSafely } from "./optimization-ledger.ts";
 import { generateStream,
   generateSync,
   saveChat } from "./generate-stream.ts";
@@ -1088,7 +1089,7 @@ export const createExpressRoutes = async (
             }
             if (part.type === "finish") {
               return {
-                ...finishTurnMetadata({ totalUsage: part.totalUsage, startedAt: turnStartedAt }),
+                ...finishTurnMetadata({ totalUsage: part.totalUsage, startedAt: turnStartedAt, optimization: snapshotSafely(result.ledger) }),
                 // The public surface is a guest surface even for a signed-in visitor:
                 // the page renders in guest mode, so the data has to follow.
                 ...recalledMemoriesMetadata({ recall: result.recall, agent, isGuest: isGuestTurn }),
@@ -1219,6 +1220,18 @@ export const createExpressRoutes = async (
                   ]
                   : []),
               ]);
+            }
+            // Savings ledger: one counter per measure that saved tokens this turn.
+            // Next to the turn's other statistics; never affects the answer.
+            if (result.ledger) {
+              await recordLedgerStatistics({
+                ledger: result.ledger,
+                agentId: agent.id,
+                trigger: statistics?.trigger ?? "agent",
+                user: user?.id,
+                role: user?.role?.id,
+                update: updateStatistic,
+              });
             }
           },
         });

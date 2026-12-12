@@ -1,4 +1,6 @@
+import { createTurnLedger } from "@SRC/exulu/optimization-ledger";
 import {
+  buildToolModelOutput,
   convertExuluToolsToAiSdkTools,
   OUTPUT_OFFLOAD_EXEMPT_TOOL_IDS,
 } from "./convert-exulu-tools-to-ai-sdk-tools";
@@ -945,5 +947,31 @@ describe("buildToolModelOutput", () => {
     expect(JSON.parse(out.value)).toEqual({
       chunks: [{ chunk_content: "a", chunk_id: "c1", chunk_index: 0 }],
     });
+  });
+});
+
+describe("buildToolModelOutput savings callback", () => {
+  const chunk = { chunk_content: "c", chunk_id: "1", chunk_index: 0, junk: "j".repeat(4000) };
+  const arg = (toolCallId: string) => ({ toolCallId, input: {}, output: { result: JSON.stringify({ chunks: [chunk] }) } });
+  const searchTool = { id: "agentic_context_search" } as never;
+
+  it("reports the saved tokens with the tool call id, and converting the same result twice counts once", () => {
+    const ledger = createTurnLedger();
+    const out = buildToolModelOutput(searchTool, (n, id) => ledger.addResident("slim_search_output", n, id));
+    out(arg("call-1"));
+    out(arg("call-1")); // the SDK may convert the same result again within the turn
+    out(arg("call-2"));
+    ledger.onStep();
+    const once = ledger.snapshot(false).saved.slim_search_output;
+    const single = createTurnLedger();
+    const out2 = buildToolModelOutput(searchTool, (n, id) => single.addResident("slim_search_output", n, id));
+    out2(arg("call-1"));
+    single.onStep();
+    expect(once).toBe(2 * single.snapshot(false).saved.slim_search_output);
+    expect(once).toBeGreaterThan(0);
+  });
+
+  it("works without a callback", () => {
+    expect(buildToolModelOutput(searchTool)(arg("c")).type).toBe("text");
   });
 });

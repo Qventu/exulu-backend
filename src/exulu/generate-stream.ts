@@ -22,6 +22,8 @@ import {
 } from "ai";
 import type { ExuluContext } from "./context.ts";
 import { contextGuard, composePrepareSteps } from "./context-guard";
+import { createTurnLedger, type TurnLedger, ledgerStep, estimateToolTokens } from "./optimization-ledger";
+import { estimateTokens } from "./context-budget";
 import type { ExuluConfig } from "./app";
 import type { ExuluTool } from "./tool";
 import type { ExuluSkill } from "@EXULU_TYPES/skill";
@@ -815,6 +817,7 @@ export const generateStream = async ({
     originalMessages: UIMessage[];
     previousMessages: UIMessage[];
     recall?: RecallCollector;
+    ledger?: TurnLedger;
 }> => {
 
     if (!message) {
@@ -974,6 +977,7 @@ export const generateStream = async ({
 
     const memoryDecisions = collectMemoryDecisions(messages);
     const skillDecisions = collectSkillDecisions(messages);
+    const ledger = createTurnLedger();
     // The `routine` object tools receive when this turn is part of a routine
     // run — the worker's run, or a person continuing that run's session.
     const routineHandleFactory =
@@ -1010,6 +1014,7 @@ export const generateStream = async ({
         routineHandleFactory,
         resolvedProject,
         inRoutineRun,
+        { onRetrievalSaved: (n, toolCallId) => ledger.addResident("slim_search_output", n, toolCallId) },
     )
     console.log("[EXULU] Converted tools", Object.keys(tools));
 
@@ -1065,6 +1070,8 @@ export const generateStream = async ({
     );
     const turnBudget = resolveTurnStepBudget(maxStepCount, agent);
 
+    ledger.setSizes({ systemTokens: estimateTokens(system), toolTokens: estimateToolTokens(tools) });
+
     const result = streamText({
         temperature: 0, // TODO Make this configurable
         model: model, // Should be a LanguageModelV1
@@ -1087,7 +1094,7 @@ export const generateStream = async ({
         // Log only — throwing here crashed the process (see stream-error.ts).
         onError: onChatStreamError,
         // todo allow configuring the step budget per skill
-        prepareStep: composePrepareSteps(contextGuard(contextWindow), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
+        prepareStep: composePrepareSteps(ledgerStep(ledger), contextGuard(contextWindow), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
         stopWhen: [stepCountIs(turnBudget), hasToolCall("image_generation")],
     });
 
@@ -1096,5 +1103,6 @@ export const generateStream = async ({
         originalMessages: messages,
         previousMessages: previousMessagesContent,
         recall: memoryRecall.collector,
+        ledger,
     };
 };
