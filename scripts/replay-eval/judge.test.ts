@@ -1,0 +1,30 @@
+import { assignSides, buildJudgePrompt, parseVerdict } from "./judge";
+
+test("sides are stable for an id and differ across ids", () => {
+    expect(assignSides("x:1:2")).toEqual(assignSides("x:1:2"));
+    const firsts = new Set(Array.from({ length: 200 }, (_, i) => assignSides(`inst:s${i}:m${i}`).a));
+    expect(firsts).toEqual(new Set(["baseline", "candidate"]));
+    const s = assignSides("x:1:2");
+    expect(s.a).not.toBe(s.b);
+});
+
+test("the prompt never names which answer is the candidate", () => {
+    const prompt = buildJudgePrompt({ question: "How do I reset the unit?", a: "Press reset.", b: "Hold reset for 5 s." });
+    expect(prompt).not.toMatch(/baseline|candidate|optimi/i);
+    expect(prompt).toContain("Press reset.");
+    expect(prompt).toContain("TIE");
+});
+
+test("parseVerdict maps A/B/TIE through the side assignment and returns null on anything else", () => {
+    const flipped = { a: "candidate", b: "baseline" } as const;
+    const straight = { a: "baseline", b: "candidate" } as const;
+    expect(parseVerdict("A", straight)).toBe("baseline");
+    expect(parseVerdict("A", flipped)).toBe("candidate");
+    expect(parseVerdict(" b\n", flipped)).toBe("baseline");
+    expect(parseVerdict("TIE.", straight)).toBe("tie");
+    expect(parseVerdict("tie", flipped)).toBe("tie");
+    expect(parseVerdict("**A**", straight)).toBe("baseline");
+    expect(parseVerdict("Answer A is better", straight)).toBeNull();
+    expect(parseVerdict("", straight)).toBeNull();
+    expect(parseVerdict("C", straight)).toBeNull();
+});
