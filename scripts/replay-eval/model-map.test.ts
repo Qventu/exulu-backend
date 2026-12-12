@@ -78,3 +78,24 @@ describe("fixtures without a model", () => {
         expect(mapModel(parseModelMap(["(none)=m", "*=z"]), "other")).toBe("z");
     });
 });
+
+describe("--assume-available", () => {
+    test("an unlisted model passes the check when it is assumed, answer and judge alike", () => {
+        const listed = new Set(["claude-auto"]);
+        expect(checkAvailability(["claude-sonnet-5"], undefined, "claude-sonnet-5", listed)).toEqual({
+            missing: [{ model: "claude-sonnet-5", fixtures: 1 }],
+            judgeMissing: true,
+        });
+        expect(checkAvailability(["claude-sonnet-5"], undefined, "claude-sonnet-5", listed, new Set(["claude-sonnet-5"]))).toEqual({ missing: [], judgeMissing: false });
+        // Assuming one model does not cover another.
+        expect(checkAvailability(["other"], undefined, "claude-sonnet-5", listed, new Set(["claude-sonnet-5"]))).toEqual({ missing: [{ model: "other", fixtures: 1 }], judgeMissing: false });
+    });
+
+    test("the table shows 'assumed' for it, 'available' for a listed one and MISSING for the rest", () => {
+        const text = formatModelTable(["a", "b", "c"], undefined, new Set(["a"]), new Set(["b"]));
+        expect(text).toContain("a -> a: 1 fixtures, available");
+        expect(text).toContain("b -> b: 1 fixtures, assumed");
+        expect(text).toContain("c -> c: 1 fixtures, MISSING");
+        expect(formatModelTable(["a"], undefined, new Set(["a"]), new Set(["a"]))).toContain("available");
+    });
+});

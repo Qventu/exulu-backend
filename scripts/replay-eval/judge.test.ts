@@ -1,4 +1,4 @@
-import { assignSides, buildJudgeContext, buildJudgePrompt, parseVerdict } from "./judge";
+import { assignSides, buildJudgeContext, buildJudgePrompt, combineVerdicts, parseVerdict, swapSides, type Verdict } from "./judge";
 
 test("sides are stable for an id and differ across ids", () => {
     expect(assignSides("x:1:2")).toEqual(assignSides("x:1:2"));
@@ -54,4 +54,23 @@ test("parseVerdict maps A/B/TIE through the side assignment and returns null on 
     expect(parseVerdict("Answer A is better", straight)).toBeNull();
     expect(parseVerdict("", straight)).toBeNull();
     expect(parseVerdict("C", straight)).toBeNull();
+});
+
+test.each<[Verdict, Verdict, Verdict]>([
+    ["baseline", "baseline", "baseline"],
+    ["candidate", "candidate", "candidate"],
+    ["tie", "tie", "tie"],
+    ["baseline", "candidate", "tie"],
+    ["candidate", "baseline", "tie"],
+    ["baseline", "tie", "tie"],
+    ["tie", "baseline", "tie"],
+    ["candidate", "tie", "tie"],
+    ["tie", "candidate", "tie"],
+])("combineVerdicts(%s, %s) is %s", (first, swapped, expected) => {
+    expect(combineVerdicts(first, swapped)).toBe(expected);
+});
+
+test("swapSides exchanges the two labels", () => {
+    expect(swapSides({ a: "baseline", b: "candidate" })).toEqual({ a: "candidate", b: "baseline" });
+    expect(swapSides(swapSides(assignSides("x:1:2")))).toEqual(assignSides("x:1:2"));
 });

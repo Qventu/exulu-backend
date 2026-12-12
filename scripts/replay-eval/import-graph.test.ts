@@ -87,7 +87,7 @@ const violations = (entry: string, rules: Array<(key: string) => boolean>): stri
     .map(([, chain]) => chain.join(" -> "));
 
 describe("replay-eval import graph", () => {
-  test.each(["arms.ts", "fixture.ts", "run-loop.ts", "judge.ts", "checks.ts", "report.ts", "budget.ts"])(
+  test.each(["arms.ts", "fixture.ts", "run-loop.ts", "rejudge-loop.ts", "judge.ts", "checks.ts", "report.ts", "budget.ts"])(
     "%s reaches no database, queue, app or dotenv module",
     (entry) => {
       expect(violations(entry, BACKEND_FORBIDDEN)).toEqual([]);

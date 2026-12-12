@@ -76,3 +76,11 @@ export function parseVerdict(raw: string, sides: Sides): Verdict | null {
     if (token === "B") return sides.b;
     return null;
 }
+
+/** The two sides with their labels exchanged: the second judge call shows the answers the other way round. */
+export const swapSides = (sides: Sides): Sides => ({ a: sides.b, b: sides.a });
+
+/** The verdict that holds in both orders; any disagreement (including a tie in one order only) is a tie. */
+export function combineVerdicts(first: Verdict, swapped: Verdict): Verdict {
+    return first === swapped ? first : "tie";
+}

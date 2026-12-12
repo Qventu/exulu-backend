@@ -4,13 +4,16 @@ import path from "node:path";
 import type { Arm, ArmRequest } from "./arms";
 import { createBudget } from "./budget";
 import type { Fixture } from "./fixture";
+import { assignSides, swapSides } from "./judge";
 import { formatSummary, passes } from "./report";
 import {
     MAX_CONSECUTIVE_ERRORS,
     MissingCostError,
     costFromHeaders,
     readResultLines,
+    readSwappedFile,
     runLoop,
+    swappedFileFor,
     summarizeResults,
     type Generate,
     type Judge,
@@ -102,7 +105,7 @@ test("calls happen strictly one after another", async () => {
         return { text, costUsd: 0.01 };
     };
     await runLoop(makeInput({ fixtures: [fixture(1), fixture(2), fixture(3)], generate: () => tick("a"), judge: () => tick("A") }));
-    expect(calls).toBe(9);
+    expect(calls).toBe(12); // per fixture: two answers and the judge in both orders
     expect(overlap).toBe(false);
 });
 
@@ -184,9 +187,9 @@ describe("crash window: spend is booked before the call", () => {
     });
 
     test("a successful call is reconciled from the estimate to the actual cost", async () => {
-        const input = makeInput({ fixtures: [fixture(1)] }); // 0.1 + 0.1 + 0.01 USD
+        const input = makeInput({ fixtures: [fixture(1)] }); // 0.1 + 0.1 + 0.01 + 0.01 USD
         await runLoop(input);
-        expect(input.budget.spentEur()).toBeCloseTo(0.21 * 0.92, 10);
+        expect(input.budget.spentEur()).toBeCloseTo(0.22 * 0.92, 10);
     });
 });
 
@@ -275,4 +278,143 @@ test("without a map the fixture model is used and recorded twice", async () => {
     const input = makeInput({ fixtures: [fixture(1)] });
     await runLoop(input);
     expect(readResultLines(input.resultsFile)[0]).toMatchObject({ fixtureModel: "model-x", usedModel: "model-x" });
+});
+
+describe("both judging orders", () => {
+    const byArm: Generate = async (request) => ({ text: request.system === "today" ? "BASELINE-ANSWER" : "CANDIDATE-ANSWER", costUsd: 0.1 });
+
+    test("the judge is called twice per fixture, the second time with the answers in the other places, and both calls are budgeted", async () => {
+        const prompts: string[] = [];
+        const judge: Judge = async (prompt) => {
+            prompts.push(prompt);
+            return { text: "A", costUsd: 0.01, usage: { inputTokens: 1, outputTokens: 1 } };
+        };
+        const input = makeInput({ fixtures: [fixture(1)], generate: byArm, judge });
+        await runLoop(input);
+        expect(prompts).toHaveLength(2);
+        const sides = assignSides(fixture(1).id);
+        const text = { baseline: "BASELINE-ANSWER", candidate: "CANDIDATE-ANSWER" };
+        const slot = (prompt: string, label: "a" | "b") => prompt.split(`<answer_${label}>\n`)[1]!.split(`\n</answer_${label}>`)[0];
+        expect([slot(prompts[0]!, "a"), slot(prompts[0]!, "b")]).toEqual([text[sides.a], text[sides.b]]);
+        const swapped = swapSides(sides);
+        expect([slot(prompts[1]!, "a"), slot(prompts[1]!, "b")]).toEqual([text[swapped.a], text[swapped.b]]);
+        expect(slot(prompts[1]!, "a")).toBe(slot(prompts[0]!, "b"));
+
+        // "A" always: the first order picks sides.a, the swapped order picks sides.b.
+        const [line] = readResultLines(input.resultsFile);
+        expect(line).toMatchObject({ verdict: sides.a, verdictSwapped: sides.b });
+        expect(line!.costEur.judgeSwapped).toBeCloseTo(0.01 * 0.92, 10);
+        expect(line!.costEur.total).toBeCloseTo(line!.costEur.baseline + line!.costEur.candidate + line!.costEur.judge + line!.costEur.judgeSwapped, 10);
+        expect(line!.usage.judgeSwapped).toEqual({ inputTokens: 1, outputTokens: 1 });
+        expect(input.budget.spentEur()).toBeCloseTo(line!.costEur.total, 10);
+    });
+
+    test("the swapped judge call needs budget too: the run stops between the two judge calls and writes no line", async () => {
+        // Each call costs 0.3 EUR; with a cap of 1.0 the fourth call (the swapped judge) cannot be reserved.
+        const budget = createBudget(path.join(dir, "budget.json"), 1);
+        const judge = jest.fn<ReturnType<Judge>, Parameters<Judge>>(async () => ({ text: "TIE", costUsd: 0.3 / 0.92 }));
+        const input = makeInput({ fixtures: [fixture(1)], budget, generate: async () => ({ text: "a", costUsd: 0.3 / 0.92 }), judge });
+        const outcome = await runLoop(input);
+        expect(outcome).toMatchObject({ done: 0, stopped: "budget" });
+        expect(judge).toHaveBeenCalledTimes(1);
+        expect(readResultLines(input.resultsFile)).toEqual([]);
+    });
+
+    test("an unparseable reply to the swapped call is an error line", async () => {
+        let n = 0;
+        const judge: Judge = async () => ({ text: (n += 1) === 1 ? "TIE" : "maybe", costUsd: 0.01 });
+        const input = makeInput({ fixtures: [fixture(1)], judge });
+        expect(await runLoop(input)).toMatchObject({ done: 0, errors: 1 });
+        expect(readResultLines(input.resultsFile)).toEqual([]);
+    });
+
+    test("a run's own lines tally with the combined verdict and no single-order fixture", async () => {
+        const input = makeInput({ fixtures: [fixture(1), fixture(2)], generate: byArm, judge: async () => ({ text: "A", costUsd: 0.01 }) });
+        await runLoop(input);
+        // "A" in both orders always picks the side shown first, so the two orders disagree on every pair.
+        expect(summarizeResults("retrieval", input.resultsFile, input.fixtures.map((f) => f.id))).toMatchObject({
+            n: 2, ties: 2, orderDisagreements: 2, singleOrder: 0,
+        });
+    });
+});
+
+describe("the sidecar of swapped verdicts", () => {
+    const oldLine = (id: string, verdict: string) => ({
+        id, set: "retrieval", fixtureModel: "m", usedModel: "m", verdict, sides: { a: "baseline", b: "candidate" },
+        citations: { ok: true, missing: [] },
+        identifiers: { candidateLoss: { ok: true, missing: [] }, baselineLoss: { ok: true, missing: [] } },
+        costEur: { baseline: 1, candidate: 1, judge: 1, total: 3 }, usage: {},
+    });
+    const write = (file: string, lines: object[]) => {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    };
+
+    test("an old line without a swapped verdict is singleOrder; the sidecar completes it", () => {
+        const file = path.join(dir, "results", "old.jsonl");
+        write(file, [oldLine("a", "baseline"), oldLine("b", "baseline"), oldLine("c", "tie")]);
+        const ids = ["a", "b", "c"];
+        expect(summarizeResults("retrieval", file, ids)).toMatchObject({ n: 0, singleOrder: 3, baselineWins: 0, ties: 0 });
+
+        write(swappedFileFor(file), [
+            { id: "a", verdictSwapped: "baseline", costEur: 0.1 },
+            { id: "b", verdictSwapped: "candidate", costEur: 0.1 },
+        ]);
+        expect(summarizeResults("retrieval", file, ids)).toMatchObject({ n: 2, baselineWins: 1, ties: 1, orderDisagreements: 1, singleOrder: 1 });
+    });
+
+    test("a line's own swapped verdict wins over the sidecar, a torn or invalid sidecar line is ignored, the last entry of an id wins", () => {
+        const file = path.join(dir, "results", "mixed.jsonl");
+        write(file, [{ ...oldLine("a", "baseline"), verdictSwapped: "baseline" }]);
+        write(swappedFileFor(file), [{ id: "a", verdictSwapped: "candidate", costEur: 1 }]);
+        expect(summarizeResults("retrieval", file, ["a"])).toMatchObject({ baselineWins: 1, orderDisagreements: 0 });
+
+        const sidecar = swappedFileFor(file);
+        fs.writeFileSync(sidecar, [JSON.stringify({ id: "x", verdictSwapped: "tie" }), JSON.stringify({ id: "x", verdictSwapped: "candidate" }), JSON.stringify({ id: "y", verdictSwapped: "bogus" }), '{"id":"z","verd'].join("\n"));
+        expect([...readSwappedFile(sidecar)]).toEqual([["x", "candidate"]]);
+        expect(readSwappedFile(path.join(dir, "missing.swapped.jsonl")).size).toBe(0);
+        expect(swappedFileFor("/r/run.jsonl")).toBe("/r/run.swapped.jsonl");
+    });
+});
+
+describe("--reuse-baseline-from", () => {
+    test("no baseline call is made, its cost is 0 and the stored text is the baseline answer", async () => {
+        const generate = jest.fn<ReturnType<Generate>, Parameters<Generate>>(async () => ({ text: "fresh candidate", costUsd: 0.1, usage: { inputTokens: 1 } }));
+        const input = makeInput({ fixtures: [fixture(1)], generate, storedBaseline: () => "stored baseline" });
+        await runLoop(input);
+        expect(generate).toHaveBeenCalledTimes(1);
+        expect(generate.mock.calls[0]![0].system).toBe("stage1");
+        const [line] = readResultLines(input.resultsFile);
+        expect(line!.costEur.baseline).toBe(0);
+        expect(line!.usage.baseline).toBeUndefined();
+        expect(JSON.parse(fs.readFileSync(path.join(input.answersDir, fs.readdirSync(input.answersDir)[0]!), "utf8"))).toEqual({ baseline: "stored baseline", candidate: "fresh candidate" });
+        // The judge calls are still reserved and paid.
+        expect(line!.costEur.total).toBeCloseTo(0.1 * 0.92 + 2 * 0.01 * 0.92, 10);
+    });
+
+    test("a fixture without a stored answer is an error line, not a silent skip, and the loop goes on", async () => {
+        const generate = jest.fn<ReturnType<Generate>, Parameters<Generate>>(async () => ({ text: "c", costUsd: 0.1 }));
+        const input = makeInput({ fixtures: [fixture(1), fixture(2)], generate, storedBaseline: (f) => (f.id === fixture(1).id ? undefined : "stored") });
+        const outcome = await runLoop(input);
+        expect(outcome).toMatchObject({ done: 1, errors: 1, stopped: "complete" });
+        const lines = fs.readFileSync(input.resultsFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+        expect(lines[0]).toMatchObject({ id: fixture(1).id, error: expect.stringContaining("No stored baseline answer") });
+        expect(generate).toHaveBeenCalledTimes(1);
+        expect(summarizeResults("retrieval", input.resultsFile, input.fixtures.map((f) => f.id))).toMatchObject({ n: 1, errors: 1 });
+    });
+});
+
+describe("the A/A control (the same layout on both sides)", () => {
+    test("both arms may be the same; a baseline answer's citations are found in the identical candidate request", async () => {
+        const same = arm("today");
+        const generate: Generate = async (request) => ({
+            text: `see {item_name: x, chunk_id: ${(request.messages[0] as { content: string }).content.split(" ")[1]}} and more`,
+            costUsd: 0.1,
+        });
+        const input = makeInput({ fixtures: [fixture(1)], baseline: same, candidate: same, generate });
+        expect(await runLoop(input)).toMatchObject({ done: 1, errors: 0 });
+        const [line] = readResultLines(input.resultsFile);
+        expect(line!.citations).toEqual({ ok: true, missing: [] });
+        expect(line!.identifiers.candidateLoss.ok).toBe(true);
+    });
 });

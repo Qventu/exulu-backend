@@ -10,7 +10,7 @@ import { citationCheck, identifierCheck } from "./checks";
 import type { Fixture } from "./fixture";
 import { mapModel, type ModelMap } from "./model-map";
 import { answerText } from "./fixture";
-import { assignSides, buildJudgeContext, buildJudgePrompt, parseVerdict, type Verdict } from "./judge";
+import { assignSides, buildJudgeContext, buildJudgePrompt, parseVerdict, swapSides, type Verdict } from "./judge";
 import { tally, type JudgedLine, type SetResult } from "./report";
 
 export type Usage = { inputTokens?: number; outputTokens?: number };
@@ -49,14 +49,17 @@ export type ResultLine = {
     /** The model the turn was recorded with, and the one that answered in this run (after --model-map). */
     fixtureModel: string;
     usedModel: string;
+    /** Verdict of the first judging order (answers shown as `sides`). Lines from before both orders existed have no `verdictSwapped`. */
     verdict: Verdict;
+    /** Verdict of the swapped order (A and B exchanged). */
+    verdictSwapped: Verdict;
     sides: { a: "baseline" | "candidate"; b: "baseline" | "candidate" };
     /** Zero-tolerance: every chunk the baseline answer cites is in the candidate request. */
     citations: { ok: boolean; missing: string[] };
     /** Identifiers of the baseline answer missing from the candidate answer, and the reverse. */
     identifiers: { candidateLoss: { ok: boolean; missing: string[] }; baselineLoss: { ok: boolean; missing: string[] } };
-    costEur: { baseline: number; candidate: number; judge: number; total: number };
-    usage: { baseline?: Usage; candidate?: Usage; judge?: Usage };
+    costEur: { baseline: number; candidate: number; judge: number; judgeSwapped: number; total: number };
+    usage: { baseline?: Usage; candidate?: Usage; judge?: Usage; judgeSwapped?: Usage };
 };
 export type ErrorLine = { id: string; set: string; error: string };
 
@@ -83,24 +86,80 @@ export function readResultsFile(file: string): { judged: ResultLine[]; errorIds:
 /** The judged lines of a results file (error lines and unreadable lines are not results). */
 export const readResultLines = (file: string): ResultLine[] => readResultsFile(file).judged;
 
-const toJudged = (l: ResultLine): JudgedLine => ({
+const toJudged = (l: ResultLine, swapped: Verdict | undefined): JudgedLine => ({
     id: l.id,
     verdict: l.verdict,
+    ...((l.verdictSwapped ?? swapped) !== undefined ? { verdictSwapped: (l.verdictSwapped ?? swapped)! } : {}),
     citationsOk: l.citations.ok,
     candidateLostIdentifiers: !l.identifiers.candidateLoss.ok,
     baselineLostIdentifiers: !l.identifiers.baselineLoss.ok,
 });
 
-/** The verdict inputs of a run: only fixtures of the current list count; errors are shown, not hidden. */
-export function summarizeResults(set: string, resultsFile: string, fixtureIds: Iterable<string>): SetResult {
-    const { judged, errorIds } = readResultsFile(resultsFile);
-    return tally(set, judged.map(toJudged), errorIds, fixtureIds);
+/** A swapped-order judgement made later for a line written before both orders existed. */
+export type SwappedLine = { id: string; verdictSwapped: Verdict; costEur: number };
+
+/** `<run>.jsonl` -> `<run>.swapped.jsonl`, the sidecar rejudge.ts appends to. */
+export const swappedFileFor = (resultsFile: string): string => resultsFile.replace(/\.jsonl$/, "") + ".swapped.jsonl";
+
+const VERDICTS: readonly string[] = ["baseline", "candidate", "tie"];
+
+/** The sidecar's verdicts by fixture id (the last entry of an id wins); a missing file or a torn line is not an error. */
+export function readSwappedFile(file: string): Map<string, Verdict> {
+    const out = new Map<string, Verdict>();
+    if (!fs.existsSync(file)) return out;
+    for (const raw of fs.readFileSync(file, "utf8").split("\n")) {
+        if (!raw.trim()) continue;
+        try {
+            const parsed = JSON.parse(raw) as Partial<SwappedLine> | null;
+            if (parsed && typeof parsed.id === "string" && typeof parsed.verdictSwapped === "string" && VERDICTS.includes(parsed.verdictSwapped)) {
+                out.set(parsed.id, parsed.verdictSwapped);
+            }
+        } catch {
+            // A torn last line: that fixture is simply rejudged.
+        }
+    }
+    return out;
 }
 
-const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, "_");
+/**
+ * The verdict inputs of a run: only fixtures of the current list count; errors are shown, not hidden.
+ * A judged line counts with the verdict both judging orders share (its own `verdictSwapped`, or the
+ * sidecar's); one without a swapped verdict is counted in `singleOrder` and not tallied.
+ */
+export function summarizeResults(set: string, resultsFile: string, fixtureIds: Iterable<string>): SetResult {
+    const { judged, errorIds } = readResultsFile(resultsFile);
+    const sidecar = readSwappedFile(swappedFileFor(resultsFile));
+    return tally(set, judged.map((l) => toJudged(l, sidecar.get(l.id))), errorIds, fixtureIds);
+}
+
+export const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, "_");
 const userText = (message: UIMessage): string => answerText(message);
 
 export type StopReason = "complete" | "budget" | "errors" | "missing-cost";
+
+/** Thrown by a caller when the budget cannot cover the next call. */
+export class BudgetStop extends Error {}
+
+/**
+ * The budgeted call wrapper shared by the replay loops. The estimate (the largest single call so
+ * far, or DEFAULT_ESTIMATE_EUR) is booked as spent BEFORE the call and reconciled to the real cost
+ * after it. If anything throws in between (a crash, a timeout, a 5xx, an unusable cost), the
+ * reservation stays booked: the gateway may have billed, so the cap errs on the safe side.
+ */
+export function createCaller(budget: Budget, usdEur: number): (fn: () => Promise<Generated>) => Promise<{ result: Generated; costEur: number }> {
+    let largestCallEur = 0;
+    return async (fn) => {
+        const reserved = largestCallEur || DEFAULT_ESTIMATE_EUR;
+        if (!budget.canSpend(reserved)) throw new BudgetStop();
+        budget.add(reserved);
+        const result = await fn();
+        const costEur = result.costUsd * usdEur;
+        if (!Number.isFinite(costEur) || costEur <= 0) throw new MissingCostError();
+        budget.reconcile(reserved, costEur);
+        largestCallEur = Math.max(largestCallEur, costEur);
+        return { result, costEur };
+    };
+}
 
 export type LoopInput = {
     fixtures: Fixture[];
@@ -115,6 +174,11 @@ export type LoopInput = {
     usdEur: number;
     /** --model-map: answers are generated with the mapped model name. */
     modelMap?: ModelMap;
+    /**
+     * --reuse-baseline-from: the stored baseline answer of a fixture. When given, no baseline call
+     * is made; a fixture it returns undefined for is an error line, never a silent skip.
+     */
+    storedBaseline?: (fixture: Fixture) => string | undefined;
     /** Progress output: ids and counts only, never fixture content. */
     log?: (line: string) => void;
 };
@@ -128,30 +192,11 @@ export async function runLoop(input: LoopInput): Promise<LoopOutcome> {
     fs.mkdirSync(answersDir, { recursive: true });
     const already = new Set(readResultLines(resultsFile).map((l) => l.id));
 
-    let largestCallEur = 0;
+    const call = createCaller(budget, usdEur);
     let done = 0;
     let skipped = 0;
     let errors = 0;
     let consecutiveErrors = 0;
-
-    class BudgetStop extends Error {}
-
-    /**
-     * One call. The estimate is booked as spent BEFORE the call and reconciled to the real cost
-     * after it. If anything throws in between (a crash, a timeout, a 5xx, an unusable cost), the
-     * reservation stays booked: the gateway may have billed, so the cap errs on the safe side.
-     */
-    const call = async (fn: () => Promise<Generated>): Promise<{ result: Generated; costEur: number }> => {
-        const reserved = largestCallEur || DEFAULT_ESTIMATE_EUR;
-        if (!budget.canSpend(reserved)) throw new BudgetStop();
-        budget.add(reserved);
-        const result = await fn();
-        const costEur = result.costUsd * usdEur;
-        if (!Number.isFinite(costEur) || costEur <= 0) throw new MissingCostError();
-        budget.reconcile(reserved, costEur);
-        largestCallEur = Math.max(largestCallEur, costEur);
-        return { result, costEur };
-    };
 
     for (const fixture of fixtures) {
         if (already.has(fixture.id)) {
@@ -161,7 +206,14 @@ export async function runLoop(input: LoopInput): Promise<LoopOutcome> {
         try {
             const usedModel = mapModel(input.modelMap, fixture.model);
             const [baseRequest, candRequest] = [await input.baseline.build(fixture), await input.candidate.build(fixture)];
-            const base = await call(() => input.generate(baseRequest, usedModel));
+            let base: { result: Generated; costEur: number };
+            if (input.storedBaseline) {
+                const stored = input.storedBaseline(fixture);
+                if (stored === undefined) throw new Error("No stored baseline answer to reuse for this fixture.");
+                base = { result: { text: stored, costUsd: 0 }, costEur: 0 };
+            } else {
+                base = await call(() => input.generate(baseRequest, usedModel));
+            }
             const cand = await call(() => input.generate(candRequest, usedModel));
 
             const citations = citationCheck(base.result.text, candRequest, baseRequest);
@@ -177,6 +229,13 @@ export async function runLoop(input: LoopInput): Promise<LoopOutcome> {
             const verdict = parseVerdict(judged.result.text, sides);
             if (verdict === null) throw new Error("The judge reply was not A, B or TIE.");
 
+            // The same pair again with A and B exchanged, so the judge's lean to one side cancels.
+            const swappedSides = swapSides(sides);
+            const swappedPrompt = buildJudgePrompt({ context: buildJudgeContext(fixture.history), question: userText(fixture.userMessage), a: answers[swappedSides.a], b: answers[swappedSides.b] });
+            const judgedSwapped = await call(() => input.judge(swappedPrompt, input.judgeModel));
+            const verdictSwapped = parseVerdict(judgedSwapped.result.text, swappedSides);
+            if (verdictSwapped === null) throw new Error("The judge reply was not A, B or TIE.");
+
             // Answers stay with the fixtures, in their own file; the results line holds none.
             fs.writeFileSync(path.join(answersDir, `${safeName(fixture.id)}.json`), JSON.stringify(answers, null, 2));
             const line: ResultLine = {
@@ -185,6 +244,7 @@ export async function runLoop(input: LoopInput): Promise<LoopOutcome> {
                 fixtureModel: fixture.model,
                 usedModel,
                 verdict,
+                verdictSwapped,
                 sides,
                 citations,
                 identifiers,
@@ -192,14 +252,15 @@ export async function runLoop(input: LoopInput): Promise<LoopOutcome> {
                     baseline: base.costEur,
                     candidate: cand.costEur,
                     judge: judged.costEur,
-                    total: base.costEur + cand.costEur + judged.costEur,
+                    judgeSwapped: judgedSwapped.costEur,
+                    total: base.costEur + cand.costEur + judged.costEur + judgedSwapped.costEur,
                 },
-                usage: { baseline: base.result.usage, candidate: cand.result.usage, judge: judged.result.usage },
+                usage: { baseline: base.result.usage, candidate: cand.result.usage, judge: judged.result.usage, judgeSwapped: judgedSwapped.result.usage },
             };
             fs.appendFileSync(resultsFile, JSON.stringify(line) + "\n");
             done += 1;
             consecutiveErrors = 0;
-            log(`[replay] ${fixture.id}: ${verdict}`);
+            log(`[replay] ${fixture.id}: ${verdict}/${verdictSwapped}`);
         } catch (error) {
             if (error instanceof BudgetStop) {
                 log("[replay] stopping: the budget cannot cover the next call.");

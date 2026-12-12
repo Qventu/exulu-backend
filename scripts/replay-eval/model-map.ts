@@ -61,8 +61,10 @@ export function checkAvailability(
     fixtureModels: readonly (string | null | undefined)[],
     map: ModelMap | undefined,
     judgeModel: string,
-    available: ReadonlySet<string>,
+    listed: ReadonlySet<string>,
+    assumed: ReadonlySet<string> = new Set(),
 ): { missing: { model: string; fixtures: number }[]; judgeMissing: boolean } {
+    const available = new Set([...listed, ...assumed]);
     return { missing: missingModels(usedModelCounts(fixtureModels, map), available), judgeMissing: !available.has(judgeModel) };
 }
 
@@ -76,8 +78,16 @@ export function formatMissingModels(missing: { model: string; fixtures: number }
     return parts.join("\n");
 }
 
-/** Answer-model table; `available` is undefined when nothing was checked. */
-export function formatModelTable(fixtureModels: readonly (string | null | undefined)[], map: ModelMap | undefined, available?: ReadonlySet<string>): string {
+/**
+ * Answer-model table; `available` is undefined when nothing was checked. A model in `assumed`
+ * that the gateway does not list is shown as "assumed" (--assume-available).
+ */
+export function formatModelTable(
+    fixtureModels: readonly (string | null | undefined)[],
+    map: ModelMap | undefined,
+    available?: ReadonlySet<string>,
+    assumed: ReadonlySet<string> = new Set(),
+): string {
     const byFixture = new Map<string, number>();
     for (const raw of fixtureModels) {
         const m = modelKey(raw);
@@ -85,7 +95,7 @@ export function formatModelTable(fixtureModels: readonly (string | null | undefi
     }
     const rows = [...byFixture].map(([from, n]) => {
         const to = mapModel(map, from);
-        const state = available === undefined ? "unchecked" : available.has(to) ? "available" : "MISSING";
+        const state = available === undefined ? "unchecked" : available.has(to) ? "available" : assumed.has(to) ? "assumed" : "MISSING";
         return `  ${from} -> ${to}: ${n} fixtures, ${state}`;
     });
     return rows.length ? rows.join("\n") : "  -";
