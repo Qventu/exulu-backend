@@ -129,6 +129,37 @@ describe("replay arms", () => {
         expect(textOf(questionMessage(await ARMS.stage1.build(off)).content)).not.toContain("Response language");
     });
 
+    test("stage1 keeps the evidence of a search result stored in the older step-based shape", async () => {
+        const legacyPart = (id: string) => ({
+            type: "tool-Context_Search",
+            toolCallId: id,
+            state: "output-available",
+            input: { query: "Tragkraft" },
+            output: {
+                result: JSON.stringify({
+                    chunks: [],
+                    steps: [
+                        { name: "search", chunks: [1, 2].map((i) => ({ ...bulkyChunk(i), chunk_content: `Legacy Inhalt ${i}` })) },
+                        { name: "rerank", chunks: [{ ...bulkyChunk(2), chunk_content: "Legacy Inhalt 2" }] },
+                    ],
+                }),
+            },
+        });
+        const f = fixture({
+            history: [
+                { id: "u1", role: "user", parts: [{ type: "text", text: "Welche Anlagen gibt es?" }] },
+                { id: "a1", role: "assistant", parts: [{ type: "step-start" }, legacyPart("call-0"), { type: "step-start" }, { type: "text", text: "Zwei." }] },
+            ] as UIMessage[],
+            turnToolParts: [],
+        });
+        const flat = JSON.stringify((await ARMS.stage1.build(f)).messages);
+        expect(flat).toContain("Legacy Inhalt 1");
+        expect(flat).toContain("Legacy Inhalt 2");
+        expect(flat).toContain("chunk-1");
+        expect(flat).toContain("chunk-2");
+        expect(flat).not.toContain("embedding");
+    });
+
     test("stage1 request is smaller than today for a fixture with a search result", async () => {
         const today = await ARMS.today.build(fixture());
         const stage1 = await ARMS.stage1.build(fixture());
