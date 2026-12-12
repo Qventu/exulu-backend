@@ -906,3 +906,44 @@ actions:
     expect([...createMock.mock.calls[0][0].connectedContextIds]).toEqual([]);
   });
 });
+
+describe("buildToolModelOutput", () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { buildToolModelOutput } = require("./convert-exulu-tools-to-ai-sdk-tools");
+  const search = {
+    chunks: [{ chunk_content: "a", chunk_id: "c1", chunk_index: 0, rerank_score: 1 }],
+    steps: [{ name: "s" }],
+  };
+  const authTool = {
+    id: "agentic_context_search",
+    authentication: { authType: "oauth", provider: "google" },
+  } as any;
+  const plainTool = { id: "agentic_context_search" } as any;
+  const call = (tool: any, output: unknown) =>
+    buildToolModelOutput(tool)({ toolCallId: "t", input: {}, output });
+
+  it("auth plus a credentialRequest output gives the scrub text, never slimmed chunks", () => {
+    const out = call(authTool, {
+      credentialRequest: { provider: "moco", nonce: "n", submitUrl: "u" },
+      result: JSON.stringify(search),
+    });
+    expect(out.type).toBe("text");
+    expect(out.value).not.toContain("chunks");
+    expect(out.value).not.toContain("submitUrl");
+  });
+
+  it("auth plus a normal search result gives slimmed chunks", () => {
+    const out = call(authTool, { result: JSON.stringify(search) });
+    expect(out.type).toBe("text");
+    expect(JSON.parse(out.value)).toEqual({
+      chunks: [{ chunk_content: "a", chunk_id: "c1", chunk_index: 0 }],
+    });
+  });
+
+  it("non-auth plus a search result gives slimmed chunks", () => {
+    const out = call(plainTool, { result: JSON.stringify(search) });
+    expect(JSON.parse(out.value)).toEqual({
+      chunks: [{ chunk_content: "a", chunk_id: "c1", chunk_index: 0 }],
+    });
+  });
+});

@@ -67,6 +67,20 @@ const isReadingProgress = (value: unknown): boolean => {
 };
 import { extractClientInfo } from "@SRC/exulu/audit/client-info";
 
+// Model-facing output for a tool: the auth builder (scrub text) wraps the retrieval
+// slimmer, so an auth-wrapped search tool keeps both. Task 6 connects onSaved.
+export const buildToolModelOutput = (tool: ExuluTool) => {
+  const retrieval = tool.id === "agentic_context_search" ? buildRetrievalModelOutput() : undefined;
+  const auth = tool.authentication ? buildAuthToolModelOutput(tool) : undefined;
+  return (arg: { toolCallId: string; input: unknown; output: any }) => {
+    if (auth) {
+      const out = auth(arg);
+      if (out.type === "text" || !retrieval) return out;
+    }
+    return retrieval ? retrieval(arg) : { type: "json" as const, value: arg.output ?? null };
+  };
+};
+
 /**
  * Tools whose outputs are consumed inline by the model and must NOT be
  * offloaded to session files. Agentic retrieval chunks feed the answer and
@@ -85,20 +99,6 @@ import { extractClientInfo } from "@SRC/exulu/audit/client-info";
  * for: every gate green, no log line. The coupling is asserted in
  * convert-exulu-tools-to-ai-sdk-tools.test.ts so it fails loudly instead.
  */
-// Model-facing output for a tool: the auth builder (scrub text) wraps the retrieval
-// slimmer, so an auth-wrapped search tool keeps both. Task 6 connects onSaved.
-const buildToolModelOutput = (tool: ExuluTool) => {
-  const retrieval = tool.id === "agentic_context_search" ? buildRetrievalModelOutput() : undefined;
-  const auth = tool.authentication ? buildAuthToolModelOutput(tool) : undefined;
-  return (arg: { toolCallId: string; input: unknown; output: any }) => {
-    if (auth) {
-      const out = auth(arg);
-      if (out.type === "text" || !retrieval) return out;
-    }
-    return retrieval ? retrieval(arg) : { type: "json" as const, value: arg.output ?? null };
-  };
-};
-
 export const OUTPUT_OFFLOAD_EXEMPT_TOOL_IDS = new Set(["agentic_context_search"]);
 
 
