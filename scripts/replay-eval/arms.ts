@@ -17,7 +17,7 @@ import {
 } from "../../src/exulu/system-prompt";
 import { buildTurnContext, withTurnContext } from "../../src/exulu/turn-context";
 import { finalAnswerGuard } from "../../src/exulu/resolve-max-steps";
-import { buildMemoryPromptBlock, type RecalledMemory } from "../../src/exulu/memory/recall-collector";
+import { buildMemoryPromptBlock, type RecalledMemory } from "../../src/exulu/memory/memory-prompt";
 import { previousUserTexts } from "../../src/exulu/memory/recall-query";
 import { responseLanguageInstruction } from "../../src/exulu/response-language";
 import { sanitizeAuthPayloadsInUiMessages } from "../../src/exulu/auth/sanitize-ui-messages";

@@ -1,24 +1,21 @@
 import type { User } from "@EXULU_TYPES/models/user";
 import { creatorId } from "./creator-id";
-import type { ExuluRightsMode } from "@EXULU_TYPES/rbac-rights-modes";
 import type { VectorSearchChunkResult } from "@SRC/graphql/resolvers/vector-search";
 import type { ExuluContext } from "@SRC/exulu/context";
 import { applyAccessControl } from "@SRC/graphql/utilities/access-control";
 import { convertContextToTableDefinition } from "@SRC/graphql/utilities/convert-context-to-table-definition";
 import { getTableName } from "@SRC/exulu/table-names";
+import type { ExuluRightsMode } from "@EXULU_TYPES/rbac-rights-modes";
+import type { RecallSource, RecalledMemory } from "./memory-prompt";
 
-export type RecallSource = "prefetch" | "knowledge_search" | "follow_up";
+// The prompt text lives in memory-prompt.ts, which imports nothing that touches the database
+// (the replay eval renders memory blocks with it); re-exported for existing callers.
+export { buildMemoryPromptBlock, memoryPromptLine, type RecallSource, type RecalledMemory } from "./memory-prompt";
 
 export type MemoryItemRow = {
   id: string; name?: string | null; information?: string | null; description?: string | null;
   type?: string | null; rights_mode?: string | null; created_by?: number | string | null;
   createdAt?: string | Date | null; updatedAt?: string | Date | null;
-};
-
-export type RecalledMemory = {
-  id: string; contextId: string; title: string; information: string; type?: string;
-  rights_mode: ExuluRightsMode; createdBy: { id: number; name: string } | null;
-  createdAt: string; updatedAt: string; source: RecallSource;
 };
 
 type UserRow = { id: number; firstname?: string | null; lastname?: string | null; email?: string | null };
@@ -98,24 +95,4 @@ export function createRecallCollector(context: ExuluContext, user: User | undefi
     loadItems: (ids) => loadVisibleMemoryRows(context, ids, user, db),
     loadUsers: (ids) => db("users").whereIn("id", ids).select("id", "firstname", "lastname", "email"),
   });
-}
-
-const cite = (s: string) => s.replace(/[{}",]/g, " ").replace(/\s+/g, " ").trim();
-
-/** Model-visible block (spec §3.1). Citation objects match the frontend regex. */
-/** One memory as the model reads it: citation object, content, who saved it and when. */
-export function memoryPromptLine(m: RecalledMemory): string {
-  const who = m.createdBy ? `saved by ${m.createdBy.name}` : "saved earlier";
-  const when = m.createdAt ? ` on ${m.createdAt.slice(0, 10)}` : "";
-  return `- {item_name: "${cite(m.title)}", item_id: "${m.id}", context: "${m.contextId}"} ${m.information} (${who}${when}, ${m.rights_mode})`;
-}
-
-export function buildMemoryPromptBlock(memories: RecalledMemory[]): string {
-  if (memories.length === 0) return "";
-  const lines = memories.map(memoryPromptLine);
-  return [
-    "Memories: facts people saved earlier for this assistant. Use them where relevant and cite each memory you rely on",
-    "with its citation object exactly as given, e.g. {item_name: <title>, item_id: <id>, context: <contextId>}",
-    ...lines,
-  ].join("\n");
 }
