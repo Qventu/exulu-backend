@@ -1,4 +1,4 @@
-import { flagValue } from "./args";
+import { flagValue, flagValues } from "./args";
 
 const argv = (...args: string[]) => ["node", "script.ts", ...args];
 
@@ -24,5 +24,17 @@ describe("flagValue", () => {
 
     test("refuses an empty inline value", () => {
         expect(() => flagValue(argv("--limit="), "limit")).toThrow("--limit needs a value");
+    });
+});
+
+describe("flagValues", () => {
+    test("collects every occurrence in both spellings, in order", () => {
+        expect(flagValues(argv("--model-map", "a=b", "--x", "1", "--model-map=c=d"), "model-map")).toEqual(["a=b", "c=d"]);
+    });
+
+    test("absent is empty; a missing value is refused", () => {
+        expect(flagValues(argv("--x", "1"), "model-map")).toEqual([]);
+        expect(() => flagValues(argv("--model-map"), "model-map")).toThrow("--model-map needs a value");
+        expect(() => flagValues(argv("--model-map", "--yes"), "model-map")).toThrow("needs a value");
     });
 });

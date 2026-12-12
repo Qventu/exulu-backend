@@ -260,3 +260,19 @@ describe("summarizeResults", () => {
         expect(passes({ set: "s", n: 150, baselineWins: 0, candidateWins: 0, ties: 150, checkFailures: 0, errors: 0, candidateIdentifierLoss: 1, baselineIdentifierLoss: 0 }).ok).toBe(true);
     });
 });
+
+test("answers are generated with the mapped model and the results line records both names", async () => {
+    const generate = jest.fn<ReturnType<Generate>, Parameters<Generate>>(async () => ({ text: "a", costUsd: 0.1 }));
+    const judge = jest.fn<ReturnType<Judge>, Parameters<Judge>>(async () => ({ text: "TIE", costUsd: 0.01 }));
+    const input = makeInput({ fixtures: [fixture(1)], generate, judge, modelMap: { exact: new Map([["model-x", "gateway-y"]]) } });
+    await runLoop(input);
+    expect(generate.mock.calls.map((c) => c[1])).toEqual(["gateway-y", "gateway-y"]);
+    expect(judge.mock.calls[0]![1]).toBe("judge-model"); // the judge is never mapped
+    expect(readResultLines(input.resultsFile)[0]).toMatchObject({ fixtureModel: "model-x", usedModel: "gateway-y" });
+});
+
+test("without a map the fixture model is used and recorded twice", async () => {
+    const input = makeInput({ fixtures: [fixture(1)] });
+    await runLoop(input);
+    expect(readResultLines(input.resultsFile)[0]).toMatchObject({ fixtureModel: "model-x", usedModel: "model-x" });
+});

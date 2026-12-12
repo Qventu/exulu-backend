@@ -21,3 +21,24 @@ export function flagValue(argv: readonly string[], name: string): string | undef
     if (value.startsWith("--")) throw new Error(`${flag} needs a value, got the flag "${value}"`);
     return value;
 }
+
+/** Every value of a repeatable `--name value` / `--name=value` flag, in order (empty when absent). */
+export function flagValues(argv: readonly string[], name: string): string[] {
+    const flag = `--${name}`;
+    const values: string[] = [];
+    for (let i = 0; i < argv.length; i += 1) {
+        const a = argv[i]!;
+        if (a.startsWith(`${flag}=`)) {
+            const value = a.slice(flag.length + 1);
+            if (value === "") throw new Error(`${flag} needs a value`);
+            values.push(value);
+        } else if (a === flag) {
+            const value = argv[i + 1];
+            if (value === undefined || value === "") throw new Error(`${flag} needs a value`);
+            if (value.startsWith("--")) throw new Error(`${flag} needs a value, got the flag "${value}"`);
+            values.push(value);
+            i += 1;
+        }
+    }
+    return values;
+}

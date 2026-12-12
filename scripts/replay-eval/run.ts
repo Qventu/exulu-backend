@@ -1,6 +1,7 @@
 // Replays recorded turns through two request layouts and judges the answers blind.
 // Usage: npx tsx scripts/replay-eval/run.ts --instance newlift --set retrieval \
-//          [--baseline today] [--candidate stage1] [--limit 150] --judge-model <model> [--yes]
+//          [--baseline today] [--candidate stage1] [--limit 150] --judge-model <model> \
+//          [--model-map <from>=<to>]... [--model-map '*=<to>'] [--yes]
 //
 // Environment: REPLAY_FIXTURE_DIR (fixtures, results and the shared budget file live there),
 // REPLAY_LITELLM_BASE_URL and REPLAY_LITELLM_KEY (the gateway; the key is sent in the header
@@ -19,8 +20,9 @@ import { generateText } from "ai";
 import { ARMS } from "./arms";
 import { createBudget } from "./budget";
 import { FIXTURE_SETS, type Fixture, type FixtureSet } from "./fixture";
-import { flagValue } from "./args";
+import { flagValue, flagValues } from "./args";
 import { formatPreRunSummary, gatewayAuth } from "./gateway";
+import { formatMissingModels, formatModelTable, missingModels, parseModelList, parseModelMap, usedModelCounts } from "./model-map";
 import { resolveFixtureDir } from "./guard";
 import { formatSummary } from "./report";
 import { DEFAULT_USD_EUR, costFromHeaders, runLoop, summarizeResults, type Generate, type Judge } from "./run-loop";
@@ -68,6 +70,7 @@ async function main() {
     const limit = limitRaw ? Number(limitRaw) : undefined;
     if (limit !== undefined && (!Number.isInteger(limit) || limit <= 0)) throw new Error("--limit must be a positive integer.");
 
+    const modelMap = parseModelMap(flagValues(process.argv, "model-map"));
     const baseUrl = process.env.REPLAY_LITELLM_BASE_URL?.trim().replace(/\/+$/, "");
     const apiKey = process.env.REPLAY_LITELLM_KEY?.trim();
     if (!baseUrl || !apiKey) throw new Error("REPLAY_LITELLM_BASE_URL and REPLAY_LITELLM_KEY must be set.");
@@ -82,7 +85,7 @@ async function main() {
     const resultsFile = path.join(dir, "results", `${runId}.jsonl`);
     const answersDir = path.join(dir, "results", runId, "answers");
 
-    const models = [...new Set(fixtures.map((f) => f.model))];
+    const models = fixtures.map((f) => f.model);
     const auth = gatewayAuth(apiKey, process.env.REPLAY_LITELLM_AUTH_HEADER);
     console.log(
         formatPreRunSummary({
@@ -92,13 +95,19 @@ async function main() {
             fixtureCount: fixtures.length,
             spentEur: budget.spentEur(),
             capEur,
-            extra: `[replay] answer models ${models.join(", ") || "-"}`,
+            extra: `[replay] answer models (availability is checked only with --yes):\n${formatModelTable(models, modelMap)}`,
         }),
     );
     if (!process.argv.includes("--yes")) {
         console.log("[replay] nothing was called: pass --yes to run.");
         return;
     }
+
+    // One read of the gateway's model list, before any answer is generated.
+    const listResponse = await fetch(`${baseUrl}/v1/models`, { headers: auth.requestHeaders });
+    if (!listResponse.ok) throw new Error(`The gateway's /v1/models answered HTTP ${listResponse.status}.`);
+    const missing = missingModels(usedModelCounts(models, modelMap), parseModelList(await listResponse.json()));
+    if (missing.length > 0) throw new Error(formatMissingModels(missing));
 
     const provider = createOpenAICompatible({ name: "replay-litellm", baseURL: `${baseUrl}/v1`, apiKey: auth.apiKey, headers: auth.headers });
     const generate: Generate = async (request, model) => {
@@ -129,6 +138,7 @@ async function main() {
         judge,
         judgeModel,
         usdEur,
+        modelMap,
         log: console.log,
     });
 

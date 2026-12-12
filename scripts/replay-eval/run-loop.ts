@@ -8,6 +8,7 @@ import type { Arm, ArmRequest } from "./arms";
 import type { Budget } from "./budget";
 import { citationCheck, identifierCheck } from "./checks";
 import type { Fixture } from "./fixture";
+import { mapModel, type ModelMap } from "./model-map";
 import { answerText } from "./fixture";
 import { assignSides, buildJudgeContext, buildJudgePrompt, parseVerdict, type Verdict } from "./judge";
 import { tally, type JudgedLine, type SetResult } from "./report";
@@ -45,6 +46,9 @@ export function costFromHeaders(headers: Record<string, string> | Headers | unde
 export type ResultLine = {
     id: string;
     set: string;
+    /** The model the turn was recorded with, and the one that answered in this run (after --model-map). */
+    fixtureModel: string;
+    usedModel: string;
     verdict: Verdict;
     sides: { a: "baseline" | "candidate"; b: "baseline" | "candidate" };
     /** Zero-tolerance: every chunk the baseline answer cites is in the candidate request. */
@@ -109,6 +113,8 @@ export type LoopInput = {
     judge: Judge;
     judgeModel: string;
     usdEur: number;
+    /** --model-map: answers are generated with the mapped model name. */
+    modelMap?: ModelMap;
     /** Progress output: ids and counts only, never fixture content. */
     log?: (line: string) => void;
 };
@@ -153,9 +159,10 @@ export async function runLoop(input: LoopInput): Promise<LoopOutcome> {
             continue;
         }
         try {
+            const usedModel = mapModel(input.modelMap, fixture.model);
             const [baseRequest, candRequest] = [await input.baseline.build(fixture), await input.candidate.build(fixture)];
-            const base = await call(() => input.generate(baseRequest, fixture.model));
-            const cand = await call(() => input.generate(candRequest, fixture.model));
+            const base = await call(() => input.generate(baseRequest, usedModel));
+            const cand = await call(() => input.generate(candRequest, usedModel));
 
             const citations = citationCheck(base.result.text, candRequest, baseRequest);
             const identifiers = {
@@ -175,6 +182,8 @@ export async function runLoop(input: LoopInput): Promise<LoopOutcome> {
             const line: ResultLine = {
                 id: fixture.id,
                 set: fixture.set,
+                fixtureModel: fixture.model,
+                usedModel,
                 verdict,
                 sides,
                 citations,
