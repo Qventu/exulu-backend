@@ -211,6 +211,9 @@ import { clearSessionCurrentTask } from "./task-description.ts";
 import { checkApiKeyScope } from "@SRC/utils/check-api-key-scope.ts";
 import { exuluApp } from "./app/singleton.ts";
 import { checkLicense } from "@EE/entitlements.ts";
+import { OPTIMIZATION_OFF, parseAgentSetting, resolveOptimization, type ResolvedOptimization } from "@EE/session-optimization/resolve";
+import { sessionOptimizationLicensed } from "@EE/session-optimization/licence";
+import { getInstanceSetting } from "@EE/session-optimization/settings";
 import { getEnabledSkills } from "@SRC/utils/enabled-skills.ts";
 import { refreshSessionSkills } from "@EE/invoke-skills/create-sandbox";
 import type { ExuluSkill } from "@EXULU_TYPES/skill.ts";
@@ -985,6 +988,17 @@ export const createExpressRoutes = async (
         // Not awaited — a badge must never delay an answer.
         void markSessionGenerating(db, headers.session as string);
         const turnStartedAt = Date.now();
+        // Once per turn. A failure here must never fail the turn: fall back to off.
+        let optimization: ResolvedOptimization = OPTIMIZATION_OFF;
+        try {
+          optimization = resolveOptimization({
+            licensed: sessionOptimizationLicensed(),
+            instance: await getInstanceSetting(),
+            agent: parseAgentSetting(agent.session_optimization),
+          });
+        } catch (err) {
+          console.warn("[EXULU] Could not resolve session optimization, running without it:", (err as Error).message);
+        }
         let result: Awaited<ReturnType<typeof generateStream>>;
         try {
           const catalogEntry = await findLiteLLMModel(resolvedModelId);
@@ -1009,6 +1023,7 @@ export const createExpressRoutes = async (
             // A Claude model behind a neutral name gets cache markers too (cache-markers.ts).
             modelProvider: catalogEntry?.provider ?? undefined,
             modelUpstream: catalogEntry?.upstream_model ?? undefined,
+            optimization,
           });
         } catch (err) {
           if (headers.session) clearStreamActive(headers.session as string);
@@ -1094,7 +1109,7 @@ export const createExpressRoutes = async (
             }
             if (part.type === "finish") {
               return {
-                ...finishTurnMetadata({ totalUsage: part.totalUsage, startedAt: turnStartedAt, optimization: snapshotSafely(result.ledger) }),
+                ...finishTurnMetadata({ totalUsage: part.totalUsage, startedAt: turnStartedAt, optimization: snapshotSafely(result.ledger, optimization.enabled) }),
                 // The public surface is a guest surface even for a signed-in visitor:
                 // the page renders in guest mode, so the data has to follow.
                 ...recalledMemoriesMetadata({ recall: result.recall, agent, isGuest: isGuestTurn }),

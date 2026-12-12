@@ -1,4 +1,5 @@
 import type { User } from "@EXULU_TYPES/models/user";
+import { OPTIMIZATION_OFF, type ResolvedOptimization } from "@EE/session-optimization/resolve";
 import { classifyFilePart } from "./file-part";
 import { dropEmptyMessages } from "./stored-messages";
 import { mayResignStoredFileKey, resolveFreshFileUrl } from "./stored-file-url";
@@ -790,6 +791,7 @@ export const generateStream = async ({
     routineRun,
     modelProvider,
     modelUpstream,
+    optimization = OPTIMIZATION_OFF,
 }: {
     user?: User;
     session?: string;
@@ -819,6 +821,8 @@ export const generateStream = async ({
     modelProvider?: string;
     /** The catalog entry's upstream model name; tells a Bedrock/Vertex-hosted Claude from a router alias. */
     modelUpstream?: string;
+    /** The turn's resolved session optimization (chat route only); defaults to off. */
+    optimization?: ResolvedOptimization;
 }): Promise<{
     stream: ReturnType<typeof streamText>;
     originalMessages: UIMessage[];
