@@ -86,9 +86,21 @@ describe("withOneRetry", () => {
         expect(noSleep).toHaveBeenCalledWith(2000);
     });
 
+    test("the first error's message is logged on one line before the retry, nothing else of the error", async () => {
+        const error = Object.assign(new Error("Connection terminated\nunexpectedly"), { parameters: ["secret"] });
+        const fn = jest.fn().mockRejectedValueOnce(error).mockResolvedValueOnce("ok");
+        const log = jest.fn();
+        await withOneRetry(fn, 2000, noSleep, log);
+        expect(log).toHaveBeenCalledTimes(1);
+        const line = log.mock.calls[0][0] as string;
+        expect(line).toContain("Connection terminated unexpectedly");
+        expect(line).not.toContain("\n");
+        expect(line).not.toContain("secret");
+    });
+
     test("a second failure is thrown, with no third attempt", async () => {
         const fn = jest.fn().mockRejectedValue(new Error("down"));
-        await expect(withOneRetry(fn, 2000, noSleep)).rejects.toThrow("down");
+        await expect(withOneRetry(fn, 2000, noSleep, jest.fn())).rejects.toThrow("down");
         expect(fn).toHaveBeenCalledTimes(2);
     });
 });

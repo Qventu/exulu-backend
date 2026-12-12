@@ -64,10 +64,18 @@ export async function pageCandidates<T>(args: {
 }
 
 /** Runs `fn`; if it throws, waits and tries exactly once more (the first tunnel connection may be dropped). */
-export async function withOneRetry<T>(fn: () => Promise<T>, delayMs: number = RETRY_DELAY_MS, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<T> {
+export async function withOneRetry<T>(
+    fn: () => Promise<T>,
+    delayMs: number = RETRY_DELAY_MS,
+    sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+    log: (line: string) => void = console.error,
+): Promise<T> {
     try {
         return await fn();
-    } catch {
+    } catch (error) {
+        // The message only, on one line: a driver error object can carry query parameters.
+        const message = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, " ").trim();
+        log(`[replay] first attempt failed (${message}); retrying once in ${delayMs} ms.`);
         await sleep(delayMs);
         return fn();
     }
