@@ -42,7 +42,13 @@ export function createTurnLedger(): TurnLedger {
       toolTokens = sizes.toolTokens;
     },
     addResident(measure, savedTokens, key) {
-      if (!Number.isFinite(savedTokens) || savedTokens <= 0) return;
+      if (!Number.isFinite(savedTokens) || savedTokens < 0) return;
+      if (savedTokens === 0) {
+        // A keyed zero resets an earlier amount; an unkeyed or unknown one is nothing.
+        const existing = key === undefined ? undefined : resident.get(measure);
+        if (existing?.has(key as string)) existing.set(key as string, 0);
+        return;
+      }
       let entries = resident.get(measure);
       if (!entries) resident.set(measure, (entries = new Map()));
       entries.set(key ?? `#${anonymous++}`, savedTokens);

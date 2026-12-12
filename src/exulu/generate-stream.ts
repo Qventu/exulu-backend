@@ -25,6 +25,7 @@ import type { ExuluContext } from "./context.ts";
 import { contextGuard, composePrepareSteps } from "./context-guard";
 import { createTurnLedger, type TurnLedger, ledgerStep, estimateToolTokens } from "./optimization-ledger";
 import { estimateTokens } from "./context-budget";
+import { dedupeSearchHitsStep } from "@EE/session-optimization/dedupe-search-hits";
 import type { ExuluConfig } from "./app";
 import type { ExuluTool } from "./tool";
 import type { ExuluSkill } from "@EXULU_TYPES/skill";
@@ -1114,7 +1115,7 @@ export const generateStream = async ({
         onError: onChatStreamError,
         // todo allow configuring the step budget per skill
         // cacheMarkerStep last: it marks the step's final last message, after every other step ran.
-        prepareStep: composePrepareSteps(ledgerStep(ledger), contextGuard(contextWindow), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard(), cacheMarkerStep(cacheTarget)) as never,
+        prepareStep: composePrepareSteps(...(optimization.enabled && optimization.measures.dedupe_search_hits ? [dedupeSearchHitsStep(ledger)] : []), ledgerStep(ledger), contextGuard(contextWindow), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard(), cacheMarkerStep(cacheTarget)) as never,
         stopWhen: [stepCountIs(turnBudget), hasToolCall("image_generation")],
     });
 

@@ -81,3 +81,11 @@ describe("recordLedgerStatistics", () => {
     spy.mockRestore();
   });
 });
+
+test("a keyed zero resets an earlier amount for that key", () => {
+  const l = createTurnLedger();
+  l.addResident("m", 50, "k");
+  l.addResident("m", 0, "k");
+  l.onStep();
+  expect(l.snapshot(false).saved).toEqual({});
+});
