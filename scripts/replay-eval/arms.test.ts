@@ -196,6 +196,81 @@ describe("replay arms", () => {
         expect(JSON.stringify(f)).toBe(before);
     });
 
+    describe("stage1 turn-context blocks on history user messages", () => {
+        const blocksIn = (req: ArmRequest) =>
+            req.messages
+                .filter((m) => m.role === "user" && Array.isArray(m.content))
+                .map((m) => textOf(m.content))
+                .filter((t) => t.startsWith(TURN_CONTEXT_OPEN));
+        const threeTurns = (over: Partial<Fixture> = {}) =>
+            fixture({
+                history: [
+                    { id: "u1", role: "user", parts: [{ type: "text", text: "Welche Anlagen gibt es?" }] },
+                    { id: "a1", role: "assistant", parts: [{ type: "step-start" }, searchPart("call-0", 1), { type: "text", text: "Drei." }], metadata: { recalledMemories: [{ ...memory, id: "mem-old" }] } },
+                    { id: "u2", role: "user", parts: [{ type: "text", text: "Und welche ist die neueste?" }] },
+                    { id: "a2", role: "assistant", parts: [{ type: "text", text: "Anlage 3." }] },
+                ] as UIMessage[],
+                historyTimes: { u1: "2026-11-01T08:05:00.000Z", a1: "2026-11-01T08:06:00.000Z", u2: "2026-11-02T09:10:00.000Z", a2: "2026-11-02T09:11:00.000Z" },
+                ...over,
+            });
+
+        test("each of the three user messages carries its own block, the cut message's last", async () => {
+            const req = await ARMS.stage1.build(threeTurns());
+            const blocks = blocksIn(req);
+            expect(blocks).toHaveLength(3);
+            expect(blocks[0]).toContain("The current date is 2026-11-01 and the current time is 08:05 UTC.");
+            expect(blocks[1]).toContain("The current date is 2026-11-02 and the current time is 09:10 UTC.");
+            expect(blocks[2]).toContain("The current date is 2026-11-03 and the current time is 14:25 UTC.");
+            // Each turn's own memories: the first turn's answer recorded mem-old, the second none.
+            expect(blocks[0]).toContain('item_id: "mem-old"');
+            expect(blocks[0]).not.toContain('item_id: "mem-1"');
+            expect(blocks[1]).not.toContain("Memories:");
+            expect(blocks[2]).toContain('item_id: "mem-1"');
+            // The cut message's block is the last one in the request, on the cut question.
+            const lastBlockMessage = [...req.messages].reverse().find((m) => m.role === "user" && Array.isArray(m.content) && textOf(m.content).startsWith(TURN_CONTEXT_OPEN))!;
+            expect(textOf(lastBlockMessage.content)).toContain("Wie hoch ist die Tragkraft der Anlage 1?");
+            // Today is unchanged: no blocks, one clock (the current one) in the system prompt.
+            const today = await ARMS.today.build(threeTurns());
+            expect(blocksIn(today)).toHaveLength(0);
+            expect(today.system).toContain("11/3/2026");
+            expect(today.system).not.toContain("11/1/2026");
+        });
+
+        test("each history block states its own turn's answer language", async () => {
+            const req = await ARMS.stage1.build(threeTurns({ agent: { id: "a", name: "n", instructions: "x", response_language: "auto" } }));
+            const blocks = blocksIn(req);
+            expect(blocks).toHaveLength(3);
+            for (const block of blocks) expect(block).toContain("Response language: The user's latest message is written in German.");
+        });
+
+        test("a history user message with a stored block is passed through byte-identical", async () => {
+            const stored = "<turn-context>\n\nstored block from the live turn\n\n</turn-context>";
+            const f = threeTurns();
+            f.history[0] = { ...f.history[0]!, metadata: { turnContext: stored } } as UIMessage;
+            const blocks = blocksIn(await ARMS.stage1.build(f));
+            expect(blocks).toHaveLength(3);
+            expect(blocks[0]).toBe(stored + "\nWelche Anlagen gibt es?");
+            expect(blocks[1]).toContain("2026-11-02");
+        });
+
+        test("a history user message without a recorded time gets no block", async () => {
+            const f = threeTurns({ historyTimes: { a1: "2026-11-01T08:06:00.000Z", u2: "2026-11-02T09:10:00.000Z" } });
+            const req = await ARMS.stage1.build(f);
+            const blocks = blocksIn(req);
+            expect(blocks).toHaveLength(2);
+            expect(blocks[0]).toContain("2026-11-02");
+            expect(JSON.stringify(req.messages)).not.toContain("2026-11-01");
+            // No times at all: only the cut message has a block.
+            expect(blocksIn(await ARMS.stage1.build(threeTurns({ historyTimes: undefined })))).toHaveLength(1);
+        });
+
+        test("building a three-turn fixture twice gives identical requests", async () => {
+            const first = await ARMS.stage1.build(threeTurns());
+            const second = await ARMS.stage1.build(threeTurns());
+            expect(JSON.stringify(second)).toBe(JSON.stringify(first));
+        });
+    });
+
     test("the two arms have the ids today and stage1", () => {
         expect(ARMS.today.id).toBe("today");
         expect(ARMS.stage1.id).toBe("stage1");

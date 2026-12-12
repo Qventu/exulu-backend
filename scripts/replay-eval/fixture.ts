@@ -20,6 +20,8 @@ export type Fixture = {
     model: string;
     askedAt: string; // ISO time of the user message
     history: UIMessage[]; // everything before the cut turn's user message
+    /** message id -> ISO createdAt of the stored row, for every history message that has one. */
+    historyTimes?: Record<string, string>;
     userMessage: UIMessage;
     turnToolParts: unknown[]; // tool parts of the cut assistant turn, as stored
     recordedAnswer: string; // kept for reference only, never used as an arm
@@ -169,6 +171,16 @@ export function cutFixture(rows: StoredMessageRow[], assistantMessageId: string,
     if (userIndex === -1) return null;
     const { message: userMessage, row: userRow } = parsed[userIndex]!;
 
+    const before = parsed.slice(0, userIndex);
+    const history = sliceHistoryAtCheckpoint(before.map((p) => p.message));
+    const kept = new Set(history.map((m) => m.id));
+    const historyTimes: Record<string, string> = {};
+    for (const { message, row } of before) {
+        if (!kept.has(message.id) || row.createdAt == null) continue;
+        const at = new Date(row.createdAt);
+        if (!Number.isNaN(at.getTime())) historyTimes[message.id] = at.toISOString();
+    }
+
     const recalled = (answer.metadata as { recalledMemories?: unknown } | undefined)?.recalledMemories;
     return {
         id: `${meta.instance}:${answerRow.session}:${answer.id}`,
@@ -177,7 +189,8 @@ export function cutFixture(rows: StoredMessageRow[], assistantMessageId: string,
         agent: meta.agent,
         model: answerRow.model ?? "",
         askedAt: toIso(userRow.createdAt),
-        history: sliceHistoryAtCheckpoint(parsed.slice(0, userIndex).map((p) => p.message)),
+        history,
+        ...(Object.keys(historyTimes).length > 0 ? { historyTimes } : {}),
         userMessage,
         turnToolParts: answer.parts.filter(isToolPart),
         recordedAnswer: answerText(answer),

@@ -64,6 +64,7 @@ describe("cutFixture", () => {
         expect(fixture.model).toBe("vertex-gemini-2.5-flash");
         expect(fixture.askedAt).toBe(rows[2]!.createdAt);
         expect(fixture.history.map((m) => m.id)).toEqual(["u1", "a1"]);
+        expect(fixture.historyTimes).toEqual({ u1: rows[0]!.createdAt, a1: rows[1]!.createdAt });
         expect(fixture.userMessage.id).toBe("u2");
         expect(fixture.turnToolParts).toEqual([searchPart("call-1")]);
         expect(fixture.recordedAnswer).toBe(LONG);
@@ -115,6 +116,8 @@ describe("cutFixture", () => {
         ];
         const fixture = cutFixture(rows, "a3", meta)!;
         expect(fixture.history.map((m) => m.id)).toEqual(["cp", "u2", "a2"]);
+        // Times only for the messages the history keeps.
+        expect(Object.keys(fixture.historyTimes!).sort()).toEqual(["a2", "cp", "u2"]);
     });
 
     test("rows are put in createdAt order before cutting", () => {
@@ -128,6 +131,7 @@ describe("cutFixture", () => {
         const fixture = cutFixture([row(user("u1", "q")), row(assistant("a1", LONG))], "a1", meta)!;
         expect("recalledMemories" in fixture).toBe(false);
         expect("feedback" in fixture).toBe(false);
+        expect("historyTimes" in fixture).toBe(false);
         expect(fixture.turnToolParts).toEqual([]);
     });
 });

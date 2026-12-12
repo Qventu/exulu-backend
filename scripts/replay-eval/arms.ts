@@ -47,23 +47,62 @@ function prefetchMemoryBlock(recalled: unknown[] | undefined): string {
     return buildMemoryPromptBlock(memories);
 }
 
-function replayInputs(fixture: Fixture): ReplayInputs {
-    const searched = [...fixture.history.flatMap((m) => m.parts as unknown[]), ...fixture.turnToolParts].some(isContextSearchPart);
-    const current = (fixture.userMessage.parts as { type: string; text?: string }[])
+const userText = (message: UIMessage): string =>
+    (message.parts as { type: string; text?: string }[])
         .filter((p) => p.type === "text" && typeof p.text === "string")
         .map((p) => p.text!)
         .join("\n");
+
+/** The answer-language line for the user message that ends `conversation`, as the chat path derives it. */
+const answerLanguageFor = (fixture: Fixture, conversation: UIMessage[]): string =>
+    responseLanguageInstruction({
+        agent: fixture.agent,
+        current: userText(conversation[conversation.length - 1]!),
+        previousUserTexts: previousUserTexts(conversation),
+    });
+
+function replayInputs(fixture: Fixture): ReplayInputs {
+    const searched = [...fixture.history.flatMap((m) => m.parts as unknown[]), ...fixture.turnToolParts].some(isContextSearchPart);
     return {
         instructions: fixture.agent.instructions,
         askedAt: new Date(fixture.askedAt),
         memoryBlock: prefetchMemoryBlock(fixture.recalledMemories),
         contextCitation: searched,
-        answerLanguage: responseLanguageInstruction({
-            agent: fixture.agent,
-            current,
-            previousUserTexts: previousUserTexts([...fixture.history, fixture.userMessage]),
-        }),
+        answerLanguage: answerLanguageFor(fixture, [...fixture.history, fixture.userMessage]),
     };
+}
+
+const storedTurnContext = (message: UIMessage): unknown => (message.metadata as { turnContext?: unknown } | undefined)?.turnContext;
+
+/**
+ * Stage 1 in steady state: every earlier user message carries the block built when it was
+ * sent (its own time, the memories recalled for it, its own answer language). History user
+ * messages recorded before Stage 1 have none, so one is built from what the fixture recorded;
+ * a stored block is kept as is, and a message without a recorded time gets none.
+ */
+function withHistoryTurnContexts(fixture: Fixture, history: UIMessage[]): UIMessage[] {
+    return history.map((message, i) => {
+        if (message.role !== "user") return message;
+        const stored = storedTurnContext(message);
+        if (typeof stored === "string" && stored.length > 0) return message;
+        const time = fixture.historyTimes?.[message.id];
+        if (!time) return message;
+        // The memories recalled for this turn are recorded on the assistant message that answered it.
+        let answeredBy: UIMessage | undefined;
+        for (let j = i + 1; j < fixture.history.length && fixture.history[j]!.role !== "user"; j++) {
+            if (fixture.history[j]!.role === "assistant") {
+                answeredBy = fixture.history[j];
+                break;
+            }
+        }
+        const recalled = (answeredBy?.metadata as { recalledMemories?: unknown } | undefined)?.recalledMemories;
+        const block = buildTurnContext({
+            now: new Date(time),
+            memoryContext: prefetchMemoryBlock(Array.isArray(recalled) ? recalled : undefined) || undefined,
+            answerLanguage: answerLanguageFor(fixture, fixture.history.slice(0, i + 1)) || undefined,
+        });
+        return { ...message, metadata: { ...((message.metadata as object | undefined) ?? {}), turnContext: block } };
+    });
 }
 
 /**
@@ -163,8 +202,9 @@ const today: Arm = {
 };
 
 // ---------------------------------------------------------------------------------------------
-// Stage 1 layout: stable system prompt, volatile content in the turn context on the cut user
-// message, search output slimmed in history and in the cut turn.
+// Stage 1 layout: stable system prompt, volatile content in turn-context blocks (one per user
+// message, each from its own turn; only the newest is current), search output slimmed in
+// history and in the cut turn.
 // ---------------------------------------------------------------------------------------------
 
 const stage1: Arm = {
@@ -183,9 +223,13 @@ const stage1: Arm = {
         });
         // The cut user message sits right after the history (replayMessages keeps that order).
         const questionIndex = fixture.history.length;
-        const messages = replayMessages(fixture, true).map((m, i) =>
-            i === questionIndex ? { ...m, metadata: { ...((m.metadata as object | undefined) ?? {}), turnContext: block } } : m,
-        );
+        const replayed = replayMessages(fixture, true);
+        const messages = [
+            ...withHistoryTurnContexts(fixture, replayed.slice(0, questionIndex)),
+            ...replayed.slice(questionIndex).map((m, i) =>
+                i === 0 ? { ...m, metadata: { ...((m.metadata as object | undefined) ?? {}), turnContext: block } } : m,
+            ),
+        ];
         return { system, messages: await finalAnswerMessages(withTurnContext(messages)) };
     },
 };
