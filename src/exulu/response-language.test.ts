@@ -245,28 +245,34 @@ describe("responseLanguageInstruction", () => {
 /**
  * Source gate, as chat-route-wiring.test.ts does for routes.ts: the two
  * functions that build the system prompt are long closures no test constructs.
- * The line only works as the closing lines of the prompt, so nothing may be
- * appended to `system` after it.
+ * The line only works as the closing lines of what the model reads, so in the
+ * sync path nothing may be appended to `system` after it. The streaming path
+ * keeps the system prompt stable across turns and sends the line as the last
+ * section of the turn context block instead (turn-context.test.ts pins that
+ * order); there, nothing is appended to `system` at all.
  */
-describe("generate-stream — the answer language closes the system prompt", () => {
+describe("generate-stream — the answer language closes the prompt", () => {
   const source = (): string => readFileSync(join(__dirname, "generate-stream.ts"), "utf8");
+  const streamStart = (lines: string[]) => lines.findIndex((line) => /^export const generateStream = /.test(line));
 
-  it("is appended in both the sync and the streaming path", () => {
-    expect(source().match(/if \(answerLanguage\) system \+= "\\n\\n" \+ answerLanguage;/g)).toHaveLength(2);
-  });
-
-  it("is the last thing appended before each model call", () => {
+  it("is appended once, in the sync path, as the last thing before the model call", () => {
     const lines = source().split("\n");
+    const stream = streamStart(lines);
     const appends = lines.flatMap((line, i) => (/\bsystem \+=/.test(line) ? [i] : []));
     const ours = lines.flatMap((line, i) => (line.includes("system += \"\\n\\n\" + answerLanguage") ? [i] : []));
     const starts = lines.flatMap((line, i) => (/^\s*let system =/.test(line) ? [i] : []));
-    expect(starts).toHaveLength(2);
-    expect(ours).toHaveLength(2);
-    // Each prompt is built between its `let system` and the next one (or the end of the file).
-    starts.forEach((start, n) => {
-      const end = starts[n + 1] ?? lines.length;
-      const last = Math.max(...appends.filter((i) => i > start && i < end));
-      expect(last).toBe(ours[n]);
-    });
+    expect(stream).toBeGreaterThan(0);
+    expect(starts).toHaveLength(1);
+    expect(ours).toHaveLength(1);
+    expect(starts[0]).toBeLessThan(stream);
+    const last = Math.max(...appends.filter((i) => i > starts[0]! && i < stream));
+    expect(last).toBe(ours[0]);
+  });
+
+  it("goes into the turn context in the streaming path, never into its system prompt", () => {
+    const lines = source().split("\n");
+    const stream = lines.slice(streamStart(lines)).join("\n");
+    expect(stream).not.toMatch(/\bsystem \+=/);
+    expect(stream).toMatch(/buildTurnContext\(\{[^}]*\banswerLanguage\b[^}]*\}\)/);
   });
 });

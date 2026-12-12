@@ -47,3 +47,16 @@ export function withTurnContext(messages: UIMessage[]): UIMessage[] {
         return { ...message, parts: [{ type: "text", text: block }, ...message.parts] };
     });
 }
+
+/**
+ * Returns the messages with `block` stored as `metadata.turnContext` on the final message, when
+ * that message is a user message (the one this turn sends). A turn whose final message is not a
+ * user message (an approval continuation ends on the assistant message) gets no new block: earlier
+ * user messages keep the block stored with them. Never mutates the input.
+ */
+export function attachTurnContext(messages: UIMessage[], block: string): UIMessage[] {
+    const last = messages[messages.length - 1];
+    if (!last || last.role !== "user") return messages;
+    const metadata = (last.metadata && typeof last.metadata === "object" ? last.metadata : {}) as Record<string, unknown>;
+    return [...messages.slice(0, -1), { ...last, metadata: { ...metadata, turnContext: block } }];
+}

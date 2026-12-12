@@ -40,6 +40,8 @@ export type ChatMessageMetadata = Partial<ReturnType<typeof finishTurnMetadata>>
   lastStepOutputTokens?: number;
   recalledMemories?: RecalledMemory[];
   claimCheck?: ClaimCheckTrigger;
+  /** On a user message: the per-turn context block (turn-context.ts) sent with it. */
+  turnContext?: string;
 };
 
 /** The chat's UIMessage, carrying the metadata type above. */
