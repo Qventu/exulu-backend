@@ -8,7 +8,8 @@
 // customer content, so this script prints counts only, never content.
 //
 // The selection and cutting logic lives in fixture.ts (unit-tested); this file only queries,
-// one statement at a time, and writes.
+// one statement at a time, and writes. Candidate sessions are paged (paging.ts); whether a
+// session has a context-search tool part is decided in JS, never by a content scan in SQL.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -16,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import knexFactory from "knex";
 import { flagValue } from "./args";
 import { readOnlyPgConfig, resolveFixtureDir } from "./guard";
+import { pageCandidates, withOneRetry, type PagingResult, type QueryFn } from "./paging";
 import {
     FIXTURE_SETS,
     cutFixture,
@@ -29,8 +31,6 @@ import {
 
 /** Messages a session needs before it can hold a turn of the set (user + assistant per turn). */
 const MIN_MESSAGES: Record<FixtureSet, number> = { retrieval: 2, "multi-turn": 6, "late-turn": 14 };
-/** Sessions read per wanted fixture: not every candidate session yields one. */
-const SESSIONS_PER_FIXTURE = 3;
 const MAX_MESSAGES_PER_SESSION = 500;
 
 const arg = (name: string): string | undefined => flagValue(process.argv, name);
@@ -67,43 +67,20 @@ async function main() {
     const pg = readOnlyPgConfig(process.env);
     const db = knexFactory({ client: "pg", connection: pg, pool: { min: 0, max: 1 } });
 
+    let paging: PagingResult = { examined: 0, rejected: 0, written: 0, batches: 0 };
     const counts = { sessions: 0, written: 0, sessionsWithoutTurn: 0, sessionsWithoutAgent: 0 };
     try {
-        const readOnly = await db.raw("SHOW default_transaction_read_only");
+        const readOnly = await withOneRetry(() => db.raw("SHOW default_transaction_read_only"));
         if (readOnly.rows?.[0]?.default_transaction_read_only !== "on") {
             throw new Error("The database session is not read-only; refusing to continue.");
         }
 
-        const searchFilter =
-            set === "retrieval"
-                ? `AND EXISTS (SELECT 1 FROM agent_messages m2 WHERE m2.session = s.id::text AND m2.content ILIKE '%context\\_search%')`
-                : "";
-        const feedbackFirst = set === "retrieval" ? `(fb.score IS NOT NULL) DESC,` : "";
-        const sessions: SessionRow[] = (
-            await db.raw(
-                `SELECT s.id::text AS session, s.agent::text AS agent, fb.score AS feedback
-                 FROM agent_sessions s
-                 JOIN LATERAL (
-                     SELECT count(*) AS n, max(m."createdAt") AS last_at
-                     FROM agent_messages m WHERE m.session = s.id::text
-                 ) msgs ON true
-                 LEFT JOIN LATERAL (
-                     SELECT min(f.score) AS score FROM feedback f WHERE f.session::text = s.id::text
-                 ) fb ON true
-                 WHERE msgs.n >= ? ${searchFilter}
-                 ORDER BY ${feedbackFirst} msgs.last_at DESC, s.id
-                 LIMIT ?`,
-                [MIN_MESSAGES[set], limit * SESSIONS_PER_FIXTURE],
-            )
-        ).rows;
-
         const agents = new Map<string, Fixture["agent"] | null>();
-        for (const session of sessions) {
-            if (counts.written >= limit) break;
+        const handle = async (session: SessionRow): Promise<boolean> => {
             counts.sessions += 1;
             if (!session.agent) {
                 counts.sessionsWithoutAgent += 1;
-                continue;
+                return false;
             }
             if (!agents.has(session.agent)) {
                 const row = (await db.raw(`SELECT * FROM agents WHERE id::text = ? LIMIT 1`, [session.agent])).rows[0];
@@ -122,7 +99,7 @@ async function main() {
             const agent = agents.get(session.agent);
             if (!agent) {
                 counts.sessionsWithoutAgent += 1;
-                continue;
+                return false;
             }
 
             const rows: StoredMessageRow[] = (
@@ -137,6 +114,7 @@ async function main() {
             const feedback = score === 0 || score === 1 ? score : undefined;
 
             // One fixture per session (the first qualifying turn), so a few long sessions cannot fill a set.
+            // For the retrieval set the context-search test happens here, in selectAssistantTurns.
             let fixture: Fixture | null = null;
             for (const id of selectAssistantTurns(set, messages)) {
                 fixture = cutFixture(rows, id, { instance, set, agent, ...(feedback !== undefined ? { feedback } : {}) });
@@ -144,13 +122,17 @@ async function main() {
             }
             if (!fixture) {
                 counts.sessionsWithoutTurn += 1;
-                continue;
+                return false;
             }
             const file = fixtureFilePath(fixtureDir, fixture);
             fs.mkdirSync(path.dirname(file), { recursive: true });
             fs.writeFileSync(file, JSON.stringify(fixture, null, 2));
-            counts.written += 1;
-        }
+            return true;
+        };
+
+        const query: QueryFn = async (sql, bindings) => (await db.raw(sql, bindings)).rows;
+        paging = await pageCandidates<SessionRow>({ set, minMessages: MIN_MESSAGES[set], limit, query, handle });
+        counts.written = paging.written;
     } finally {
         await db.destroy();
     }
@@ -159,6 +141,7 @@ async function main() {
         `[replay] ${instance}/${set}: ${counts.written} fixtures written from ${counts.sessions} sessions ` +
             `(${counts.sessionsWithoutTurn} without a qualifying turn, ${counts.sessionsWithoutAgent} without an agent).`,
     );
+    console.log(`[replay] candidates: ${paging.examined} examined, ${paging.rejected} rejected, in ${paging.batches} batches.`);
 }
 
 main().catch((error) => {
