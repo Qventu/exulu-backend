@@ -60,8 +60,7 @@ describe("recordLedgerStatistics", () => {
 
   test("writes one counter per measure with savings", async () => {
     const update = jest.fn().mockResolvedValue(undefined);
-    await recordLedgerStatistics({ ledger: ledger(), agentId: "a1", trigger: "agent", user: 3, role: "r", update });
-    expect(update).toHaveBeenCalledTimes(1);
+    await recordLedgerStatistics({ ledger: ledger(), agentId: "a1", trigger: "agent", user: 3, role: "r", inputTokens: 900, update });
     expect(update).toHaveBeenCalledWith({
       name: "optimization_saved_tokens",
       label: "a1:slim_search_output",
@@ -97,9 +96,9 @@ describe("recordLedgerStatistics", () => {
     expect(update).toHaveBeenCalledWith(inputCall(50));
   });
 
-  test.each([0, undefined, NaN, -4])("does not write the input-token counter for %p", async (value) => {
+  test.each([0, undefined, NaN, -4])("writes nothing, saved counters included, without a usable input-token count (%p)", async (value) => {
     const update = jest.fn().mockResolvedValue(undefined);
-    await recordLedgerStatistics({ ledger: createTurnLedger(), agentId: "a1", trigger: "agent", inputTokens: value, update });
+    await recordLedgerStatistics({ ledger: ledger(), agentId: "a1", trigger: "agent", inputTokens: value, update });
     expect(update).not.toHaveBeenCalled();
   });
 
@@ -114,7 +113,7 @@ describe("recordLedgerStatistics", () => {
   test("a failing statistics call is swallowed", async () => {
     const spy = jest.spyOn(console, "error").mockImplementation(() => {});
     const update = jest.fn().mockRejectedValue(new Error("db down"));
-    await expect(recordLedgerStatistics({ ledger: ledger(), agentId: "a1", trigger: "agent", update })).resolves.toBeUndefined();
+    await expect(recordLedgerStatistics({ ledger: ledger(), agentId: "a1", trigger: "agent", inputTokens: 900, update })).resolves.toBeUndefined();
     expect(spy).toHaveBeenCalled();
     spy.mockRestore();
   });

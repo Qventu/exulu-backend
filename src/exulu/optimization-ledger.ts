@@ -120,7 +120,7 @@ export async function recordLedgerStatistics(opts: {
   ledger: TurnLedger;
   agentId: string;
   trigger: STATISTICS_LABELS;
-  /** The turn's input tokens: the denominator of the savings share, recorded by the same path as the savings. */
+  /** The turn's input tokens: the denominator of the savings share. Without a positive figure nothing is written. */
   inputTokens?: number;
   user?: number;
   role?: string;
@@ -137,20 +137,20 @@ export async function recordLedgerStatistics(opts: {
   try {
     const { saved } = opts.ledger.snapshot(false);
     const inputTokens = opts.inputTokens;
-    const inputCounter =
-      typeof inputTokens === "number" && Number.isFinite(inputTokens) && inputTokens > 0
-        ? [
-            opts.update({
-              name: "optimization_input_tokens",
-              label: opts.agentId,
-              type: STATISTICS_TYPE_ENUM.AGENT_RUN as STATISTICS_TYPE,
-              trigger: opts.trigger,
-              count: inputTokens,
-              user: opts.user,
-              role: opts.role,
-            }),
-          ]
-        : [];
+    // Saved counters and their denominator must cover the same turns: without a usable
+    // input-token count the turn is not counted at all.
+    if (typeof inputTokens !== "number" || !Number.isFinite(inputTokens) || inputTokens <= 0) return;
+    const inputCounter = [
+      opts.update({
+        name: "optimization_input_tokens",
+        label: opts.agentId,
+        type: STATISTICS_TYPE_ENUM.AGENT_RUN as STATISTICS_TYPE,
+        trigger: opts.trigger,
+        count: inputTokens,
+        user: opts.user,
+        role: opts.role,
+      }),
+    ];
     await Promise.all([
       ...inputCounter,
       ...Object.entries(saved)

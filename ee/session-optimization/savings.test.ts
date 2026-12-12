@@ -132,12 +132,19 @@ describe("readSavings", () => {
         expect(callsOf("tracking")).not.toContainEqual({ method: "where", args: [{ label: expect.anything() }] });
     });
 
-    it("has share 0 when an agent has savings but no denominator rows", async () => {
+    it("has share 0 and no input tokens when the denominator total is null", async () => {
         savedRows = [{ label: "a:search_result_cap", total: 0 }];
         inputRow = { total: null };
         const r = await readSavings({ days: 30, agentId: "a" });
         expect(r.savedShare).toBe(0);
         expect(r.inputTokens).toBe(0);
+    });
+
+    it("clamps the share to 1 when there are savings but a zero denominator", async () => {
+        savedRows = [{ label: "a:search_result_cap", total: 100 }];
+        inputRow = { total: 0 };
+        const r = await readSavings({ days: 30, agentId: "a" });
+        expect(r.savedShare).toBe(1);
     });
 
     it("counts negative totals as 0 and keeps the share within [0, 1]", async () => {
