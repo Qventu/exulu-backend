@@ -14,6 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import knexFactory from "knex";
+import { flagValue } from "./args";
 import { readOnlyPgConfig, resolveFixtureDir } from "./guard";
 import {
     FIXTURE_SETS,
@@ -32,14 +33,7 @@ const MIN_MESSAGES: Record<FixtureSet, number> = { retrieval: 2, "multi-turn": 6
 const SESSIONS_PER_FIXTURE = 3;
 const MAX_MESSAGES_PER_SESSION = 500;
 
-const arg = (name: string): string | undefined => {
-    const inline = process.argv.find((a) => a.startsWith(`--${name}=`));
-    if (inline !== undefined) return inline.slice(`--${name}=`.length);
-    const i = process.argv.indexOf(`--${name}`);
-    const value = i === -1 ? undefined : process.argv[i + 1];
-    if (value !== undefined && value.startsWith("--")) throw new Error(`--${name} needs a value, got the flag "${value}"`);
-    return value;
-};
+const arg = (name: string): string | undefined => flagValue(process.argv, name);
 
 function parseArgs(): { instance: string; set: FixtureSet; limit: number } {
     const instance = arg("instance");

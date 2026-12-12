@@ -18,14 +18,12 @@ import { generateText } from "ai";
 import { ARMS } from "./arms";
 import { createBudget } from "./budget";
 import { FIXTURE_SETS, type Fixture, type FixtureSet } from "./fixture";
+import { flagValue } from "./args";
 import { resolveFixtureDir } from "./guard";
 import { formatSummary } from "./report";
 import { DEFAULT_USD_EUR, costFromHeaders, runLoop, summarizeResults, type Generate, type Judge } from "./run-loop";
 
-const arg = (name: string): string | undefined => {
-    const i = process.argv.indexOf(`--${name}`);
-    return i === -1 ? undefined : process.argv[i + 1];
-};
+const arg = (name: string): string | undefined => flagValue(process.argv, name);
 
 function repoRoots(): string[] {
     const here = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
