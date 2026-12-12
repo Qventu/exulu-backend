@@ -1,7 +1,7 @@
 ---
 title: "Session optimization"
 description: "Lower the number of input tokens sent to the model on each chat turn, with per-measure settings, per-agent overrides, and 30-day figures."
-icon: "gauge"
+icon: "sliders"
 ---
 
 import { RightsCallout } from "/snippets/rights-callout.mdx";
@@ -18,7 +18,7 @@ The **Session optimization** page, in the admin area of the app, has one switch 
 When it is on, answers may differ slightly in rare cases. The measures behind the switch leave out content the model has already received or is unlikely to need.
 
 <Note>
-Session optimization is a licensed (Enterprise) feature. Without a licence, the switch and its settings are locked. The "always on" corrections described below apply to every instance, licensed or not. See [Editions](/get-started/editions).
+Without a licence, the switch and its settings are locked. The "always on" corrections described below apply to every instance, licensed or not. See [Editions](/get-started/editions).
 </Note>
 
 ## Measures
@@ -43,7 +43,7 @@ Stored conversations are never changed. The chat history, citations, and files i
 
 ## Figures
 
-The page shows, for the last 30 days, the share of input tokens saved in total and per measure. Until there has been traffic, it shows "No data yet".
+The page shows, for the last 30 days, the share of input tokens saved in total and per measure. The figures cover chat conversations only, both the tokens saved and the input tokens they are compared with. They start counting from the moment the feature is rolled out to the instance, so there is no history from before. Until there has been traffic, the page shows "No data yet".
 
 <Warning>
 The figures count tokens that were removed from requests. They are not a bill. They do not include indirect effects, for example a model searching again after a result was capped.
@@ -55,11 +55,11 @@ In the agent editor, the **Session optimization** section offers three choices:
 
 | Choice | Effect |
 | --- | --- |
-| **Use the instance setting** | The agent follows the instance switch and its values. |
+| **Use the instance setting** | The agent follows the instance switch and values. |
 | **Exclude this agent** | The agent is never optimized. |
 | **Own values** | The agent is optimized with its own settings, even while the instance switch is off. |
 
-Settings the agent does not set follow the instance values. "Own values" is useful for piloting on one agent, or for running a sensitive agent more cautiously.
+Any setting the agent does not set follows the instance value. "Own values" is useful for piloting on one agent, or for running a sensitive agent more cautiously.
 
 ## Scope
 
