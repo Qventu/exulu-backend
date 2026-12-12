@@ -3,7 +3,8 @@
 //          [--baseline today] [--candidate stage1] [--limit 150] --judge-model <model> [--yes]
 //
 // Environment: REPLAY_FIXTURE_DIR (fixtures, results and the shared budget file live there),
-// REPLAY_LITELLM_BASE_URL and REPLAY_LITELLM_KEY (the gateway), REPLAY_BUDGET_EUR (default 100),
+// REPLAY_LITELLM_BASE_URL and REPLAY_LITELLM_KEY (the gateway; the key is sent in the header
+// named by REPLAY_LITELLM_AUTH_HEADER, default exulu-api-key, or as Bearer when that is "authorization"), REPLAY_BUDGET_EUR (default 100),
 // REPLAY_USD_EUR (default 0.92). Without --yes the script only prints host, models, fixture
 // count and budget, then exits without a single model call. Output is counts only, never
 // fixture content; answers are written next to the fixtures.
@@ -19,6 +20,7 @@ import { ARMS } from "./arms";
 import { createBudget } from "./budget";
 import { FIXTURE_SETS, type Fixture, type FixtureSet } from "./fixture";
 import { flagValue } from "./args";
+import { formatPreRunSummary, gatewayAuth } from "./gateway";
 import { resolveFixtureDir } from "./guard";
 import { formatSummary } from "./report";
 import { DEFAULT_USD_EUR, costFromHeaders, runLoop, summarizeResults, type Generate, type Judge } from "./run-loop";
@@ -81,16 +83,24 @@ async function main() {
     const answersDir = path.join(dir, "results", runId, "answers");
 
     const models = [...new Set(fixtures.map((f) => f.model))];
+    const auth = gatewayAuth(apiKey, process.env.REPLAY_LITELLM_AUTH_HEADER);
     console.log(
-        `[replay] gateway ${new URL(baseUrl).host}; answer models ${models.join(", ") || "-"}; judge ${judgeModel}; ` +
-            `${fixtures.length} fixtures; spent EUR ${budget.spentEur().toFixed(2)}, remaining EUR ${(capEur - budget.spentEur()).toFixed(2)} of ${capEur}.`,
+        formatPreRunSummary({
+            host: new URL(baseUrl).host,
+            headerName: auth.headerName,
+            judgeModel,
+            fixtureCount: fixtures.length,
+            spentEur: budget.spentEur(),
+            capEur,
+            extra: `[replay] answer models ${models.join(", ") || "-"}`,
+        }),
     );
     if (!process.argv.includes("--yes")) {
         console.log("[replay] nothing was called: pass --yes to run.");
         return;
     }
 
-    const provider = createOpenAICompatible({ name: "replay-litellm", baseURL: `${baseUrl}/v1`, apiKey });
+    const provider = createOpenAICompatible({ name: "replay-litellm", baseURL: `${baseUrl}/v1`, apiKey: auth.apiKey, headers: auth.headers });
     const generate: Generate = async (request, model) => {
         const result = await generateText({ model: provider(model), system: request.system, messages: request.messages, temperature: 0, maxRetries: 0 });
         return {
