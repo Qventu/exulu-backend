@@ -957,18 +957,46 @@ describe("buildToolModelOutput savings callback", () => {
 
   it("reports the saved tokens with the tool call id, and converting the same result twice counts once", () => {
     const ledger = createTurnLedger();
-    const out = buildToolModelOutput(searchTool, (n, id) => ledger.addResident("slim_search_output", n, id));
+    const out = buildToolModelOutput(searchTool, { onRetrievalSaved: (n, id) => ledger.addResident("slim_search_output", n, id) });
     out(arg("call-1"));
     out(arg("call-1")); // the SDK may convert the same result again within the turn
     out(arg("call-2"));
     ledger.onStep();
     const once = ledger.snapshot(false).saved.slim_search_output;
     const single = createTurnLedger();
-    const out2 = buildToolModelOutput(searchTool, (n, id) => single.addResident("slim_search_output", n, id));
+    const out2 = buildToolModelOutput(searchTool, { onRetrievalSaved: (n, id) => single.addResident("slim_search_output", n, id) });
     out2(arg("call-1"));
     single.onStep();
     expect(once).toBe(2 * single.snapshot(false).saved.slim_search_output);
     expect(once).toBeGreaterThan(0);
+  });
+
+  it("a cap leaves out hits, tells the model, and counts once per tool call id", () => {
+    const hits = Array.from({ length: 8 }, (_, i) => ({
+      chunk_content: `h${i}`.padEnd(400, "x"), chunk_id: `c${i}`, chunk_index: i, rerank_score: 1 - i * 0.1,
+    }));
+    const a = (id: string) => ({ toolCallId: id, input: {}, output: { result: JSON.stringify({ chunks: hits }) } });
+    const ledger = createTurnLedger();
+    const out = buildToolModelOutput(searchTool, {
+      onRetrievalCapped: (n, id) => ledger.addResident("search_result_cap", n, id),
+      retrievalCapTokens: 300,
+    });
+    const first = out(a("call-1"));
+    out(a("call-1"));
+    ledger.onStep();
+    const parsed = JSON.parse(first.value);
+    expect(parsed.omitted_hits).toBeGreaterThan(0);
+    expect(parsed.chunks.length + parsed.omitted_hits).toBe(8);
+    const once = ledger.snapshot(false).saved.search_result_cap;
+    expect(once).toBeGreaterThan(0);
+    const single = createTurnLedger();
+    const out2 = buildToolModelOutput(searchTool, {
+      onRetrievalCapped: (n, id) => single.addResident("search_result_cap", n, id),
+      retrievalCapTokens: 300,
+    });
+    out2(a("call-1"));
+    single.onStep();
+    expect(once).toBe(single.snapshot(false).saved.search_result_cap);
   });
 
   it("works without a callback", () => {

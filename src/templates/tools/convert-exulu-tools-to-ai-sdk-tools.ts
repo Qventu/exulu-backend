@@ -71,17 +71,23 @@ import { extractClientInfo } from "@SRC/exulu/audit/client-info";
 // slimmer, so an auth-wrapped search tool keeps both. `onRetrievalSaved` reports
 // the tokens a slimmed search result saved, with the tool call id so a caller can
 // tell a repeated conversion of the same result from a new one.
-export const buildToolModelOutput = (
-  tool: ExuluTool,
-  onRetrievalSaved?: (savedTokens: number, toolCallId: string) => void,
-) => {
+export type RetrievalHooks = {
+  onRetrievalSaved?: (savedTokens: number, toolCallId: string) => void;
+  onRetrievalCapped?: (cappedTokens: number, toolCallId: string) => void;
+  /** Token budget for the hits a search result shows the model; absent = no cap. */
+  retrievalCapTokens?: number;
+};
+
+export const buildToolModelOutput = (tool: ExuluTool, hooks?: RetrievalHooks) => {
   // The retrieval builder is synchronous, so the id set just before it runs is the id it reports for.
   let currentCallId = "";
   const retrieval =
     tool.id === "agentic_context_search"
-      ? buildRetrievalModelOutput(
-          onRetrievalSaved ? (n) => onRetrievalSaved(n, currentCallId) : undefined,
-        )
+      ? buildRetrievalModelOutput({
+          onSaved: hooks?.onRetrievalSaved ? (n) => hooks.onRetrievalSaved!(n, currentCallId) : undefined,
+          onCapped: hooks?.onRetrievalCapped ? (n) => hooks.onRetrievalCapped!(n, currentCallId) : undefined,
+          capTokens: hooks?.retrievalCapTokens,
+        })
       : undefined;
   const auth = tool.authentication ? buildAuthToolModelOutput(tool) : undefined;
   return (arg: { toolCallId: string; input: unknown; output: any }) => {
@@ -218,7 +224,7 @@ export const convertExuluToolsToAiSdkTools = async (
   /** One decision per turn (generate-stream computes it): this turn is part of a routine run. */
   inRoutineRun?: boolean,
   /** Chat stream only: lets the turn's savings ledger hear about slimmed search results. */
-  hooks?: { onRetrievalSaved?: (savedTokens: number, toolCallId: string) => void },
+  hooks?: RetrievalHooks,
 ): Promise<Record<string, Tool>> => {
   if (!currentTools) return {};
 
@@ -660,7 +666,7 @@ export const convertExuluToolsToAiSdkTools = async (
           // credentialRequest/oauth payload; the UI stream keeps the raw
           // output (spec 2026-07-22 §1.2).
           ...(cur.authentication || cur.id === "agentic_context_search"
-            ? { toModelOutput: buildToolModelOutput(cur, hooks?.onRetrievalSaved) }
+            ? { toModelOutput: buildToolModelOutput(cur, hooks) }
             : {}),
           async *execute(inputs: any, options: any) {
             // generator function allows to use yield to stream tool call results

@@ -75,13 +75,62 @@ function legacyChunks(parsed: Record<string, unknown>): unknown[] {
   return out;
 }
 
+export type SlimChunk = unknown;
+/** A slimmed chunk with the `rerank_score` it had before slimming (undefined when it had none). */
+export type ChunkWithRank = { chunk: SlimChunk; score: number | undefined };
+export type CapResult = { chunks: SlimChunk[]; omitted: number; savedChars: number };
+
+const MIN_KEPT_CHUNKS = 3;
+
+/**
+ * Drops chunks until the JSON of the kept chunks is within capTokens (estimateTokens).
+ * Lowest rerank score goes first; chunks without a score go after every scored one;
+ * among equals the later chunk goes first. Kept chunks keep their order. At least
+ * MIN_KEPT_CHUNKS stay, and a single chunk larger than the cap is kept whole.
+ */
+export function capChunks(chunks: ChunkWithRank[], capTokens: number): CapResult {
+  const dropOrder = chunks
+    .map((c, index) => ({ index, score: c.score }))
+    .sort((a, b) => {
+      const as = a.score === undefined ? Infinity : a.score;
+      const bs = b.score === undefined ? Infinity : b.score;
+      if (as !== bs) return as - bs;
+      return b.index - a.index;
+    });
+  const dropped = new Set<number>();
+  const keptJson = () => JSON.stringify(chunks.filter((_, i) => !dropped.has(i)).map((c) => c.chunk));
+  const total = keptJson();
+  let current = total;
+  for (const { index } of dropOrder) {
+    if (estimateTokens(current) <= capTokens) break;
+    if (chunks.length - dropped.size <= MIN_KEPT_CHUNKS) break;
+    dropped.add(index);
+    current = keptJson();
+  }
+  return {
+    chunks: chunks.filter((_, i) => !dropped.has(i)).map((c) => c.chunk),
+    omitted: dropped.size,
+    savedChars: Math.max(0, total.length - current.length),
+  };
+}
+
+const rerankScore = (chunk: unknown): number | undefined =>
+  isRecord(chunk) && typeof chunk.rerank_score === "number" && Number.isFinite(chunk.rerank_score)
+    ? chunk.rerank_score
+    : undefined;
+
 /**
  * Reduce the serialized agentic-retrieval result to `{ chunks }` with only the
  * kept fields. Pure and deterministic: it also runs on stored history on every
  * later turn. An unexpected shape is returned unchanged, and so is any result
  * whose slimmed form would hold less chunk content than the input did.
+ * With `capTokens`, the weakest hits are then left out (see capChunks) and the
+ * result says how many.
  */
-export function slimRetrievalOutput(result: string): { text: string; savedChars: number } {
+export function slimRetrievalOutput(
+  result: string,
+  opts?: { capTokens?: number },
+): { text: string; savedChars: number; cappedChars?: number } {
   const unchanged = { text: result, savedChars: 0 };
   let parsed: unknown;
   try {
@@ -114,7 +163,21 @@ export function slimRetrievalOutput(result: string): { text: string; savedChars:
     return unchanged;
   }
   const text = JSON.stringify({ chunks });
-  return { text, savedChars: Math.max(0, result.length - text.length) };
+  const savedChars = Math.max(0, result.length - text.length);
+  if (opts?.capTokens === undefined) return { text, savedChars };
+
+  const capped = capChunks(
+    chunks.map((chunk, i) => ({ chunk, score: rerankScore(source[i]) })),
+    opts.capTokens,
+  );
+  if (capped.omitted === 0) return { text, savedChars };
+  const n = capped.omitted;
+  const cappedText = JSON.stringify({
+    chunks: capped.chunks,
+    omitted_hits: n,
+    omitted_note: `${n} lower-ranked hits were left out to save tokens. Search again with a narrower query if the answer is not in the hits above.`,
+  });
+  return { text: cappedText, savedChars, cappedChars: Math.max(0, text.length - cappedText.length) };
 }
 
 /**
@@ -125,15 +188,20 @@ export function slimRetrievalOutput(result: string): { text: string; savedChars:
  * values) get the SDK's default encoding.
  */
 export const buildRetrievalModelOutput =
-  (onSaved?: (savedTokens: number) => void) =>
+  (hooks?: {
+    onSaved?: (savedTokens: number) => void;
+    onCapped?: (cappedTokens: number) => void;
+    capTokens?: number;
+  }) =>
   (arg: unknown): ModelOutput => {
     const output =
       isRecord(arg) && "toolCallId" in arg && "output" in arg ? arg.output : arg;
     const result = isRecord(output) ? output.result : undefined;
     if (typeof result === "string") {
-      const { text, savedChars } = slimRetrievalOutput(result);
+      const { text, savedChars, cappedChars = 0 } = slimRetrievalOutput(result, { capTokens: hooks?.capTokens });
       if (savedChars > 0 || text !== result) {
-        if (onSaved && savedChars > 0) onSaved(estimateTokens("x".repeat(savedChars)));
+        if (hooks?.onSaved && savedChars > 0) hooks.onSaved(estimateTokens("x".repeat(savedChars)));
+        if (hooks?.onCapped && cappedChars > 0) hooks.onCapped(estimateTokens("x".repeat(cappedChars)));
         return { type: "text", value: text };
       }
     }

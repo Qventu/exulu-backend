@@ -1,7 +1,7 @@
 /**
- * Session optimization wiring (Stage 2a, task 4). No measure acts yet, so the request the model
- * receives must not depend on the `optimization` argument: absent, off, or enabled with default
- * measures all give the same bytes. Tasks 5 and 6 change the enabled case deliberately.
+ * Session optimization wiring (Stage 2a). Absent and OPTIMIZATION_OFF give the same bytes. An
+ * enabled optimization changes the request only where a measure acts: the search result cap
+ * (task 5) leaves hits out of the search result the model sees, never out of the stored message.
  *
  * The chat route itself is a closure no test builds, so its wiring is asserted against its text
  * (the approach chat-route-wiring.test.ts takes), and so is the routine caller in ee/workers.ts.
@@ -26,13 +26,18 @@ jest.mock("@SRC/templates/tools/convert-exulu-tools-to-ai-sdk-tools.ts", () => {
   const { tool } = jest.requireActual("ai");
   const { z } = jest.requireActual("zod");
   return {
-    convertExuluToolsToAiSdkTools: async () => ({
-      knowledge_search: tool({
-        description: "Searches the knowledge base.",
-        inputSchema: z.object({ query: z.string() }),
-        execute: async () => ({ ok: true }),
-      }),
-    }),
+    // The real model-output builder, so the hooks generateStream passes take effect.
+    convertExuluToolsToAiSdkTools: async (...args: unknown[]) => {
+      const { buildToolModelOutput } = jest.requireActual("@SRC/templates/tools/convert-exulu-tools-to-ai-sdk-tools.ts");
+      return {
+        knowledge_search: tool({
+          description: "Searches the knowledge base.",
+          inputSchema: z.object({ query: z.string() }),
+          execute: async () => ({ ok: true }),
+          toModelOutput: buildToolModelOutput({ id: "agentic_context_search" }, args[args.length - 1]),
+        }),
+      };
+    },
   };
 });
 
@@ -66,10 +71,15 @@ const history: UIMessage[] = [
         state: "output-available",
         input: { query: "FST-2 warranty" },
         output: {
-          results: [
-            { id: "c1", item_name: "FST-2 handbook", chunk_content: "The FST-2 carries a 24 month warranty." },
-            { id: "c2", item_name: "FST-2 handbook", chunk_content: "The warranty excludes wear parts." },
-          ],
+          result: JSON.stringify({
+            chunks: Array.from({ length: 6 }, (_, i) => ({
+              chunk_id: `c${i}`,
+              chunk_index: i,
+              item_name: "FST-2 handbook",
+              rerank_score: 1 - i * 0.1,
+              chunk_content: `Hit ${i}: The FST-2 carries a 24 month warranty. `.padEnd(800, "."),
+            })),
+          }),
         },
       },
       { type: "text", text: "It is 24 months." },
@@ -98,7 +108,7 @@ const promptFor = async (optimization?: ResolvedOptimization) => {
   return model.doStreamCalls[0]!.prompt;
 };
 
-describe("generateStream: the optimization argument changes nothing yet", () => {
+describe("generateStream: the optimization argument", () => {
   beforeEach(() => {
     jest.spyOn(console, "log").mockImplementation(() => undefined);
   });
@@ -106,16 +116,36 @@ describe("generateStream: the optimization argument changes nothing yet", () => 
     jest.restoreAllMocks();
   });
 
-  it("sends the same prompt with no argument, with OPTIMIZATION_OFF and with measures enabled", async () => {
+  it("sends the same prompt with no argument and with OPTIMIZATION_OFF", async () => {
     const absent = await promptFor();
     const off = await promptFor(OPTIMIZATION_OFF);
-    const enabled = await promptFor(ENABLED);
 
     // The fixture really carries the search result, so the comparison covers it.
     expect(JSON.stringify(absent)).toContain("24 month warranty");
+    expect(JSON.stringify(absent)).not.toContain("omitted_hits");
     expect(off).toEqual(absent);
-    expect(enabled).toEqual(absent);
-    expect(JSON.stringify(enabled)).toBe(JSON.stringify(absent));
+    expect(JSON.stringify(off)).toBe(JSON.stringify(absent));
+  });
+
+  it("an enabled optimization whose cap the result fits leaves the prompt as it was", async () => {
+    expect(JSON.stringify(await promptFor(ENABLED))).toBe(JSON.stringify(await promptFor()));
+  });
+
+  it("an enabled optimization with a small cap leaves hits out of the prompt, not out of the stored message", async () => {
+    const before = JSON.stringify(history);
+    const small: ResolvedOptimization = {
+      enabled: true,
+      measures: { ...DEFAULT_MEASURES, search_result_cap_tokens: 500 },
+      source: "instance",
+    };
+    const absent = JSON.stringify(await promptFor());
+    const capped = JSON.stringify(await promptFor(small));
+    expect(capped).not.toBe(absent);
+    expect(capped).toContain("omitted_hits");
+    expect(capped).toContain("lower-ranked hits were left out to save tokens");
+    expect(capped).toContain("Hit 0:");
+    expect(capped).not.toContain("Hit 5:");
+    expect(JSON.stringify(history)).toBe(before);
   });
 });
 
