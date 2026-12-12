@@ -609,7 +609,7 @@ export const generateSync = async ({
             // Stop after the image_generation tool fires — the widget IS the
             // assistant's response, no follow-up text turn is wanted (same
             // reasoning as question_ask: the UI artifact is the message).
-            prepareStep: composePrepareSteps(contextGuard(contextWindow), memoryRecallStep(memoryRecall, system), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
+            prepareStep: composePrepareSteps(contextGuard(contextWindow), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
             stopWhen: [stepCountIs(turnBudget), hasToolCall("image_generation")]
         });
         console.log("[EXULU] Output: " + JSON.stringify(output, null, 2));
@@ -696,7 +696,7 @@ export const generateSync = async ({
             }),
             maxRetries: 2,
             tools: tools,
-            prepareStep: composePrepareSteps(contextGuard(contextWindow), memoryRecallStep(memoryRecall, system), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
+            prepareStep: composePrepareSteps(contextGuard(contextWindow), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
             stopWhen: [stepCountIs(turnBudget), hasToolCall("image_generation")],
         });
 
@@ -1087,7 +1087,7 @@ export const generateStream = async ({
         // Log only — throwing here crashed the process (see stream-error.ts).
         onError: onChatStreamError,
         // todo allow configuring the step budget per skill
-        prepareStep: composePrepareSteps(contextGuard(contextWindow), memoryRecallStep(memoryRecall, system), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
+        prepareStep: composePrepareSteps(contextGuard(contextWindow), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
         stopWhen: [stepCountIs(turnBudget), hasToolCall("image_generation")],
     });
 
