@@ -190,56 +190,67 @@ export function isTimeoutError(error: unknown): boolean {
 
 export const isGatewayBudgetError = (error: unknown): boolean => errorChain(error).some((e) => /Budget has been exceeded/i.test(messageOf(e)));
 
+/** Answer generations and judge calls differ a lot in price, so each kind reserves from its own costs. */
+export type CallKind = "answer" | "judge";
+
 export type CallerOptions = {
     /** The pause before the timeout retry; injected so tests do not wait. */
     sleep?: (ms: number) => Promise<void>;
 };
 
 /**
- * The budgeted call wrapper shared by the replay loops. The estimate (the average of the last
- * RESERVATION_WINDOW real call costs times RESERVATION_FACTOR, or DEFAULT_ESTIMATE_EUR before any
- * call) is booked as spent BEFORE the call and reconciled to the real cost after it. If anything
+ * The budgeted call wrapper shared by the replay loops. The estimate (per call kind: the larger of RESERVATION_FACTOR times the average and the largest of the last
+ * RESERVATION_WINDOW real costs, or DEFAULT_ESTIMATE_EUR before the kind has a cost) is booked as spent BEFORE the call and reconciled to the real cost after it. If anything
  * throws in between (a crash, a 5xx, an unusable cost), the reservation stays booked: the gateway
  * may have billed, so the cap errs on the safe side. Exceptions: HTTP 429 releases it (a
  * rate-limited call is not billed); a timeout is retried once after a pause, keeping the first
- * reservation and reserving again; the gateway's own exhausted budget stops the run.
+ * reservation and reserving again; the gateway's own exhausted budget stops the run and releases the reservation too.
  */
 export function createCaller(
     budget: Budget,
     usdEur: number,
     options: CallerOptions = {},
-): (fn: () => Promise<Generated>) => Promise<{ result: Generated; costEur: number }> {
+): (kind: CallKind, fn: () => Promise<Generated>) => Promise<{ result: Generated; costEur: number }> {
     const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-    const recent: number[] = [];
-    const reservation = (): number => (recent.length ? (recent.reduce((a, b) => a + b, 0) / recent.length) * RESERVATION_FACTOR : DEFAULT_ESTIMATE_EUR);
+    const windows: Record<CallKind, number[]> = { answer: [], judge: [] };
+    const reservation = (kind: CallKind): number => {
+        const recent = windows[kind];
+        if (!recent.length) return DEFAULT_ESTIMATE_EUR;
+        return Math.max((recent.reduce((a, b) => a + b, 0) / recent.length) * RESERVATION_FACTOR, Math.max(...recent));
+    };
 
-    const attempt = async (fn: () => Promise<Generated>) => {
-        const reserved = reservation();
+    const attempt = async (kind: CallKind, fn: () => Promise<Generated>) => {
+        const reserved = reservation(kind);
         if (!budget.canSpend(reserved)) throw new BudgetStop();
         budget.add(reserved);
         let result: Generated;
         try {
             result = await fn();
         } catch (error) {
-            if (isGatewayBudgetError(error)) throw new GatewayBudgetExhausted();
+            // Refused by the gateway (429 or its own budget): nothing was billed, so the reservation is released.
+            if (isGatewayBudgetError(error)) {
+                budget.reconcile(reserved, 0);
+                throw new GatewayBudgetExhausted();
+            }
             if (isRateLimitError(error)) budget.reconcile(reserved, 0);
             throw error;
         }
         const costEur = result.costUsd * usdEur;
         if (!Number.isFinite(costEur) || costEur <= 0) throw new MissingCostError();
         budget.reconcile(reserved, costEur);
-        recent.push(costEur);
-        if (recent.length > RESERVATION_WINDOW) recent.shift();
+        windows[kind].push(costEur);
+        if (windows[kind].length > RESERVATION_WINDOW) windows[kind].shift();
         return { result, costEur };
     };
 
-    return async (fn) => {
+    return async (kind, fn) => {
         try {
-            return await attempt(fn);
+            return await attempt(kind, fn);
         } catch (error) {
             if (!isTimeoutError(error) || isRateLimitError(error)) throw error;
+            // A retry after a 504 can bill twice; it is bounded to one extra reservation.
             await sleep(TIMEOUT_RETRY_PAUSE_MS);
-            return attempt(fn);
+            return attempt(kind, fn);
         }
     };
 }
@@ -297,9 +308,9 @@ export async function runLoop(input: LoopInput): Promise<LoopOutcome> {
                 if (stored === undefined) throw new Error("No stored baseline answer to reuse for this fixture.");
                 base = { result: { text: stored, costUsd: 0 }, costEur: 0 };
             } else {
-                base = await call(() => input.generate(baseRequest, usedModel));
+                base = await call("answer", () => input.generate(baseRequest, usedModel));
             }
-            const cand = await call(() => input.generate(candRequest, usedModel));
+            const cand = await call("answer", () => input.generate(candRequest, usedModel));
 
             const citations = citationCheck(base.result.text, candRequest, baseRequest);
             const identifiers = {
@@ -310,14 +321,14 @@ export async function runLoop(input: LoopInput): Promise<LoopOutcome> {
             const sides = assignSides(fixture.id);
             const answers = { baseline: base.result.text, candidate: cand.result.text };
             const prompt = buildJudgePrompt({ context: buildJudgeContext(fixture.history), question: userText(fixture.userMessage), a: answers[sides.a], b: answers[sides.b] });
-            const judged = await call(() => input.judge(prompt, input.judgeModel));
+            const judged = await call("judge", () => input.judge(prompt, input.judgeModel));
             const verdict = parseVerdict(judged.result.text, sides);
             if (verdict === null) throw new Error("The judge reply was not A, B or TIE.");
 
             // The same pair again with A and B exchanged, so the judge's lean to one side cancels.
             const swappedSides = swapSides(sides);
             const swappedPrompt = buildJudgePrompt({ context: buildJudgeContext(fixture.history), question: userText(fixture.userMessage), a: answers[swappedSides.a], b: answers[swappedSides.b] });
-            const judgedSwapped = await call(() => input.judge(swappedPrompt, input.judgeModel));
+            const judgedSwapped = await call("judge", () => input.judge(swappedPrompt, input.judgeModel));
             const verdictSwapped = parseVerdict(judgedSwapped.result.text, swappedSides);
             if (verdictSwapped === null) throw new Error("The judge reply was not A, B or TIE.");
 

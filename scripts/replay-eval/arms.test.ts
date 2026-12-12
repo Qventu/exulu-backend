@@ -373,6 +373,22 @@ describe("stage 2a arms (cap, dedupe, both)", () => {
         expect(capped.length).toBeLessThan(stage1.length);
     });
 
+    test("cap20k also caps a large scored search result that sits in the stored history", async () => {
+        const large = Array.from({ length: 12 }, (_, i) => hit(i, 1 - i / 20, 1500));
+        const f = fixture({
+            history: [
+                { id: "u1", role: "user", parts: [{ type: "text", text: "Frage" }] },
+                { id: "a1", role: "assistant", parts: [{ type: "step-start" }, part("call-h", large), { type: "step-start" }, { type: "text", text: "Antwort" }] },
+            ] as UIMessage[],
+            turnToolParts: [],
+        });
+        const stage1 = json(await ARMS.stage1.build(f));
+        const capped = json(await ARMS.cap20k.build(f));
+        expect(stage1).not.toContain("omitted_hits");
+        expect(capped).toMatch(/omitted_hits\\*"+:\d+/);
+        expect(capped).not.toContain("Chunk 11: ");
+    });
+
     test("stage2a is the cap first, then the dedupe", async () => {
         const large = withSearches(
             Array.from({ length: 12 }, (_, i) => hit(i, 1 - i / 20, 1500)),

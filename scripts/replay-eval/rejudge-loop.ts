@@ -80,7 +80,7 @@ export async function runRejudge(input: RejudgeInput): Promise<RejudgeOutcome> {
                 a: answers[swapped.a] as string,
                 b: answers[swapped.b] as string,
             });
-            const judged = await call(() => input.judge(prompt, input.judgeModel));
+            const judged = await call("judge", () => input.judge(prompt, input.judgeModel));
             const verdictSwapped = parseVerdict(judged.result.text, swapped);
             if (verdictSwapped === null) throw new Error("The judge reply was not A, B or TIE.");
 
