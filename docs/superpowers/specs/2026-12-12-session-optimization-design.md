@@ -476,6 +476,54 @@ reservations kept for calls that errored.
 
 Sign-off: Daniel released Stage 1 on 2026-12-13 with these results and these gaps.
 
+## Stage 2a as built (2026-12-13)
+
+Plan: `docs/superpowers/plans/2026-12-13-session-optimization-stage-2a.md`. Built: the
+entitlement `session-optimization`, the instance setting and the per-agent field, the admin
+page, the agent editor section, the savings query, and two of the six measures of 2.2. The
+history measures and the utility model are plan 2b.
+
+Deviations from the Stage 2 text above, each decided during the build:
+
+- **Repeated search hits: references by tag, not by position.** Every hit the model sees
+  carries `hit_ref` ("h" plus 8 hex characters of the content hash); a repeat is replaced by
+  `same_as: <hit_ref>` plus its own citing fields. Position wording ("hit 3 of an earlier
+  search") could name a different hit than the model counts, because searches without hits
+  are not counted. Cost: about 22 characters per hit while the measure is on; the recorded
+  saving is net of that and never negative.
+- **Repeated search hits run after the context guard.** A result the guard collapsed is not
+  a target, so a reference never points at content the model cannot see. When the guard
+  collapses the owning result in a later step, the repeat is sent in full again.
+- **Search result size: by relevance score, and off by default.** The result list is not in
+  one rank order (main, fallback and memory blocks are appended), so the cap drops by
+  `rerank_score`. An offline check on recorded turns (no model calls) showed that dropping
+  whole hits by rank removes passages the recorded answer cited:
+
+  | Budget per search | Newlift retrieval (298 citing turns) | ALGI multi-turn (26 citing turns) |
+  |---|---|---|
+  | 60,000 tokens | 14 % of turns lose a cited hit | 0 % |
+  | 40,000 | 27 % | 0 % |
+  | 30,000 | 42 % | 0 % |
+  | 20,000 | 59 % | 8 % |
+  | 10,000 | 72 % | 31 % |
+
+  A quarter of cited hits rank in the bottom half of their result. Newlift results hold a
+  median of 11 hits and 67,000 tokens, about 6,000 tokens per hit. The measure therefore has
+  its own switch (`search_result_cap_enabled`, default off) and a warning in the UI. Request
+  size against Stage 1 on the same recordings: repeated hits alone 8 to 10 % smaller; with a
+  20,000-token budget 71 % smaller at Newlift and 34 % at ALGI, at the loss shown above.
+- **Savings share.** The denominator is its own counter (`optimization_input_tokens`, per
+  agent id), written by the chat route together with the saved counters, so both cover the
+  same turns. Figures start when the feature is rolled out.
+- **Who may set an agent's choice.** Anyone who may edit the agent. Own values turn
+  optimization on for that agent while the instance switch is off, as 2.1 intends.
+- **Settings query** is readable by any signed-in user (the agent editor needs the instance
+  values); changing the setting needs super admin and the licence.
+
+Not done: the replay evaluation of the two measures (no budget; arms `cap20k`, `dedupe`,
+`stage2a` exist in `scripts/replay-eval/`). Rollout order: backend, schema update, then
+frontend.
+
 ## Roadmap
 
 - **Memory blocks in the history.** With memory on, every earlier user message keeps the
@@ -488,5 +536,7 @@ Sign-off: Daniel released Stage 1 on 2026-12-13 with these results and these gap
 - **Turn-context placement.** Test the two layout variants named under "Not measured" when
   eval budget is available.
 - **Late-turn evaluation.** Run the late-turn sets with several cuts per session.
-- **Replay harness.** A call that errors keeps its full reservation in the budget file;
-  release it for a 429 and reserve less, and retry timeouts once after a pause.
+- **Search results: trim inside hits.** Dropping whole hits by rank loses cited passages
+  (see "Stage 2a as built"). A measure that keeps every hit but sends an excerpt around the
+  matching passage, with the full hit recoverable, would act where the tokens are (Newlift:
+  about 6,000 tokens per hit).
