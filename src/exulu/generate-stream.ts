@@ -51,6 +51,7 @@ import { updateStatistic } from "./statistics.ts";
 import { STATISTICS_TYPE_ENUM, type STATISTICS_TYPE } from "@EXULU_TYPES/enums/statistics.ts";
 import { recallMemories } from "./memory/recall";
 import { memoryRecallStep } from "./memory/recall-step";
+import { cacheMarkerStep, systemForModel } from "./cache-markers";
 import { isPublicSurface } from "./public-surface";
 import { previousUserTexts } from "./memory/recall-query";
 import { responseLanguageInstruction } from "./response-language";
@@ -787,6 +788,7 @@ export const generateStream = async ({
     contextWindow,
     disabledTools,
     routineRun,
+    modelProvider,
 }: {
     user?: User;
     session?: string;
@@ -812,6 +814,8 @@ export const generateStream = async ({
      * then resolved from the session metadata (routines/routine-handle.ts).
      */
     routineRun?: { jobResultId: string };
+    /** LiteLLM's provider of the model (catalog `provider`); tells cache-markers.ts a Claude model behind a neutral name. */
+    modelProvider?: string;
 }): Promise<{
     stream: ReturnType<typeof streamText>;
     originalMessages: UIMessage[];
@@ -1072,6 +1076,10 @@ export const generateStream = async ({
 
     ledger.setSizes({ systemTokens: estimateTokens(system), toolTokens: estimateToolTokens(tools) });
 
+    // Claude models cache only up to explicit breakpoints: one on the system prompt, one on
+    // the last message of each step (cache-markers.ts). Every other model gets the request as before.
+    const cacheTarget = { modelId: typeof model === "string" ? model : model.modelId, provider: modelProvider };
+
     const result = streamText({
         temperature: 0, // TODO Make this configurable
         model: model, // Should be a LanguageModelV1
@@ -1085,7 +1093,7 @@ export const generateStream = async ({
         }),
         // PrepareStep could be used here to set the model
         // for the first step or change other parameters.
-        system,
+        system: systemForModel(system, cacheTarget),
         maxRetries: 2,
         // OpenAI reasoning summaries + the agent's optional thinking budget
         // (agents.reasoning_effort → LiteLLM reasoning_effort).
@@ -1094,7 +1102,8 @@ export const generateStream = async ({
         // Log only — throwing here crashed the process (see stream-error.ts).
         onError: onChatStreamError,
         // todo allow configuring the step budget per skill
-        prepareStep: composePrepareSteps(ledgerStep(ledger), contextGuard(contextWindow), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
+        // cacheMarkerStep last: it marks the step's final last message, after every other step ran.
+        prepareStep: composePrepareSteps(ledgerStep(ledger), contextGuard(contextWindow), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard(), cacheMarkerStep(cacheTarget)) as never,
         stopWhen: [stepCountIs(turnBudget), hasToolCall("image_generation")],
     });
 

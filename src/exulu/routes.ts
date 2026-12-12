@@ -1005,6 +1005,8 @@ export const createExpressRoutes = async (
             req: req,
             contextWindow,
             disabledTools,
+            // A Claude model behind a neutral name gets cache markers too (cache-markers.ts).
+            modelProvider: (await findLiteLLMModel(resolvedModelId))?.provider ?? undefined,
           });
         } catch (err) {
           if (headers.session) clearStreamActive(headers.session as string);

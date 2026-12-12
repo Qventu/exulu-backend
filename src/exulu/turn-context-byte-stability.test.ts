@@ -23,6 +23,8 @@ type Row = { id: number; session: string; user: number; content: string; message
 const rows: Row[] = [];
 // Which turn of the test is running (1 or 2); the recall and listing stubs answer per turn.
 let mockTurn = 1;
+// Set by a test to make the in-turn memory follow-up find this memory (memory/recall-step.ts).
+let mockFollowUpMemory: unknown;
 let nextRowId = 1;
 
 const agentMessagesTable = () => ({
@@ -71,6 +73,7 @@ jest.mock("./memory/recall", () => ({
       mockTurn === 1
         ? "Memories:\n- The FST-2 part ships from Bremen."
         : "Memories:\n- The FST-2 part ships from Bremen.\n- The customer prefers invoices by mail.",
+    followUp: mockFollowUpMemory ? async () => [mockFollowUpMemory] : undefined,
   }),
 }));
 jest.mock("@SRC/templates/tools/convert-exulu-tools-to-ai-sdk-tools.ts", () => {
@@ -112,9 +115,10 @@ const toolCallReply = [
 ];
 
 /** A mock model that answers each request with the next scripted reply and records the request. */
-const scriptedModel = (replies: unknown[][]) => {
+const scriptedModel = (replies: unknown[][], modelId?: string) => {
   let call = 0;
   return new MockLanguageModelV3({
+    modelId,
     doStream: async () => ({ stream: simulateReadableStream({ chunks: replies[call++] as never }) }),
   });
 };
@@ -141,6 +145,7 @@ const runTurn = async (turn: 1 | 2, session: string, message: UIMessage, model: 
     /* drain */
   }
   await saved;
+  return result;
 };
 
 /** Each prompt message serialized on its own, so prefixes compare message by message. */
@@ -225,5 +230,106 @@ describe("turn N+1's model input extends turn N's byte for byte", () => {
     expect(toolSteps.map((m) => m.role)).toEqual(["assistant", "tool"]);
     expect(turn1Last.join("")).toContain('"warehouse":"Bremen"');
     expectPrefix(turn1Last, turn2);
+  });
+});
+
+const CACHE_CONTROL = { type: "ephemeral" };
+type PromptMessage = { role: string; content: unknown; providerOptions?: any };
+
+/** Where a cache marker sits on a prompt message: on the message, on a part, or nowhere. */
+const markerOf = (message: PromptMessage) => {
+  if (message.providerOptions?.openaiCompatible?.cache_control) return message.providerOptions.openaiCompatible.cache_control;
+  if (!Array.isArray(message.content)) return undefined;
+  return message.content.map((part: any) => part.providerOptions?.openaiCompatible?.cache_control).find(Boolean);
+};
+
+const markedIndices = (model: MockLanguageModelV3, call: number) =>
+  model.doStreamCalls[call]!.prompt.flatMap((message, i) => (markerOf(message as PromptMessage) ? [i] : []));
+
+/** A prompt message serialized without its cache marker. */
+const withoutMarker = (message: unknown) =>
+  JSON.stringify(message, (key, value) => {
+    if (key !== "providerOptions" || !value) return value;
+    const { cache_control: _marker, ...openaiCompatible } = value.openaiCompatible ?? {};
+    const rest = { ...value, openaiCompatible };
+    if (Object.keys(openaiCompatible).length === 0) delete rest.openaiCompatible;
+    return Object.keys(rest).length === 0 ? undefined : rest;
+  });
+
+const serializedWithoutMarkers = (model: MockLanguageModelV3, call: number) => model.doStreamCalls[call]!.prompt.map(withoutMarker);
+
+describe("Claude models: cache markers on the system prompt and the last message of each step", () => {
+  beforeEach(() => {
+    rows.length = 0;
+    nextRowId = 1;
+    mockTurn = 1;
+    mockFollowUpMemory = undefined;
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "clearImmediate", "setInterval", "clearInterval", "setTimeout", "clearTimeout", "queueMicrotask", "performance", "hrtime", "requestAnimationFrame", "cancelAnimationFrame", "requestIdleCallback", "cancelIdleCallback"] });
+    jest.spyOn(console, "log").mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it("two plain turns: system and last message marked; turn 1 is a prefix of turn 2 apart from the moved marker; nothing stored carries it", async () => {
+    const model = scriptedModel([textReply("Yes, three in stock."), textReply("It ships from Bremen.")], "claude-sonnet-5");
+
+    const first = await runTurn(1, "s-claude", userMessage("u1", "Is the FST-2 in stock?"), model);
+    const second = await runTurn(2, "s-claude", userMessage("u2", "Where does it ship from?"), model);
+
+    expect(model.doStreamCalls).toHaveLength(2);
+    for (const call of [0, 1]) {
+      const prompt = model.doStreamCalls[call]!.prompt;
+      expect(prompt[0]!.role).toBe("system");
+      expect(markerOf(prompt[0] as PromptMessage)).toEqual(CACHE_CONTROL);
+      expect(prompt[prompt.length - 1]!.role).toBe("user");
+      // Two breakpoints: the system prompt and the last message, nothing in between.
+      expect(markedIndices(model, call)).toEqual([0, prompt.length - 1]);
+    }
+
+    // The marker moved from turn 1's user message to turn 2's; without it, the bytes extend.
+    const turn1 = serializedWithoutMarkers(model, 0);
+    const turn2 = serializedWithoutMarkers(model, 1);
+    expect(turn2[0]).toBe(turn1[0]);
+    expectPrefix(turn1, turn2);
+    expect(serialized(model, 1)[turn1.length - 1]).not.toContain("cache_control");
+
+    // Never persisted: not in the stored rows, not in the messages handed back to the route.
+    expect(rows.length).toBeGreaterThanOrEqual(4);
+    for (const row of rows) expect(row.content).not.toContain("cache_control");
+    expect(JSON.stringify(first.originalMessages)).not.toContain("cache_control");
+    expect(JSON.stringify(second.originalMessages)).not.toContain("cache_control");
+  });
+
+  it("tool turn with a memory follow-up: each step marks its final last message, the appended note included", async () => {
+    mockFollowUpMemory = {
+      id: "m-9", contextId: "memories", title: "Bremen stock", information: "Bremen restocks on Mondays.",
+      rights_mode: "public", createdBy: null, createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z", source: "follow_up",
+    };
+    const model = scriptedModel([toolCallReply, textReply("Three in stock in Bremen."), textReply("Yes.")], "claude-sonnet-5");
+
+    await runTurn(1, "s-claude-tool", userMessage("u1", "Is the FST-2 in stock?"), model);
+    mockFollowUpMemory = undefined;
+    await runTurn(2, "s-claude-tool", userMessage("u2", "Can I order two?"), model);
+
+    expect(model.doStreamCalls).toHaveLength(3);
+    const step2 = model.doStreamCalls[1]!.prompt;
+    // Step 2 ends on the follow-up note memoryRecallStep appended after the tool result; the
+    // marker is on the note, not on the tool message before it.
+    expect(step2.slice(-3).map((m) => m.role)).toEqual(["assistant", "tool", "user"]);
+    expect(JSON.stringify(step2[step2.length - 1])).toContain("Bremen restocks on Mondays.");
+    for (const call of [0, 1, 2]) {
+      const prompt = model.doStreamCalls[call]!.prompt;
+      expect(markedIndices(model, call)).toEqual([0, prompt.length - 1]);
+      expect(markerOf(prompt[prompt.length - 1] as PromptMessage)).toEqual(CACHE_CONTROL);
+    }
+
+    // Prefix apart from the markers: turn 1's first request, and its tool step without the
+    // per-step note (which is not part of the stored history), extend into turn 2.
+    const turn2 = serializedWithoutMarkers(model, 2);
+    expectPrefix(serializedWithoutMarkers(model, 0), turn2);
+    expectPrefix(serializedWithoutMarkers(model, 1).slice(0, -1), turn2);
+    for (const row of rows) expect(row.content).not.toContain("cache_control");
   });
 });
