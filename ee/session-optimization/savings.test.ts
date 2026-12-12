@@ -6,7 +6,6 @@ type Builder = { table: string; calls: Call[] };
 const builders: Builder[] = [];
 let savedRows: { label: string; total: string | number }[] = [];
 let inputRow: { total: string | number | null } | undefined;
-let agentRow: { name: string } | undefined;
 let failWith: Error | undefined;
 
 function makeBuilder(table: string) {
@@ -21,8 +20,7 @@ function makeBuilder(table: string) {
                         if (failWith) return reject(failWith);
                         const first = b.calls.some((c) => c.method === "first");
                         let value: unknown;
-                        if (table === "agents") value = agentRow;
-                        else if (first) value = inputRow;
+                        if (first) value = inputRow;
                         else value = savedRows;
                         resolve(value);
                     };
@@ -47,7 +45,6 @@ beforeEach(() => {
     builders.length = 0;
     savedRows = [];
     inputRow = { total: null };
-    agentRow = undefined;
     failWith = undefined;
     jest.useFakeTimers({ now: NOW, doNotFake: ["nextTick", "setImmediate", "setTimeout", "setInterval", "queueMicrotask"] });
 });
@@ -117,22 +114,42 @@ describe("readSavings", () => {
         expect(r.savedTokens).toBe(12);
     });
 
-    it("restricts to the agent's label prefix and its current name for input tokens", async () => {
-        agentRow = { name: "Support bot" };
+    it("restricts saved rows to the agent id prefix and input tokens to its label, without touching agents", async () => {
         savedRows = [{ label: "agent:1:search_result_cap", total: 20 }];
         inputRow = { total: 80 };
         const r = await readSavings({ days: 30, agentId: "agent:1" });
-        expect(callsOf("tracking")).toContainEqual({ method: "whereRaw", args: ["left(label, ?) = ?", [8, "agent:1:"]] });
-        expect(callsOf("agents")).toContainEqual({ method: "where", args: [{ id: "agent:1" }] });
-        expect(callsOf("tracking")).toContainEqual({ method: "where", args: [{ label: "Support bot" }] });
+        expect(callsOf("tracking")).toContainEqual({ method: "whereRaw", args: ["starts_with(label, ?)", ["agent:1:"]] });
+        expect(callsOf("tracking")).toContainEqual({ method: "where", args: [{ label: "agent:1" }] });
+        expect(callsOf("tracking")).toContainEqual({ method: "where", args: [{ name: "optimization_input_tokens" }] });
+        expect(builders.some((b) => b.table === "agents")).toBe(false);
+        expect(r.inputTokens).toBe(80);
         expect(r.savedShare).toBeCloseTo(0.2);
     });
 
-    it("yields zero input tokens, not an error, for an unknown agent id", async () => {
-        agentRow = undefined;
-        const r = await readSavings({ days: 30, agentId: "nope" });
+    it("reads all labels of the input counter without an agent id", async () => {
+        inputRow = { total: "10" };
+        await readSavings({ days: 30 });
+        expect(callsOf("tracking")).not.toContainEqual({ method: "where", args: [{ label: expect.anything() }] });
+    });
+
+    it("has share 0 when an agent has savings but no denominator rows", async () => {
+        savedRows = [{ label: "a:search_result_cap", total: 0 }];
+        inputRow = { total: null };
+        const r = await readSavings({ days: 30, agentId: "a" });
+        expect(r.savedShare).toBe(0);
+        expect(r.inputTokens).toBe(0);
+    });
+
+    it("counts negative totals as 0 and keeps the share within [0, 1]", async () => {
+        savedRows = [{ label: "a:search_result_cap", total: -50 }];
+        inputRow = { total: -10 };
+        const r = await readSavings({ days: 30 });
+        expect(r.savedTokens).toBe(0);
         expect(r.inputTokens).toBe(0);
         expect(r.savedShare).toBe(0);
+        savedRows = [{ label: "a:search_result_cap", total: 100 }];
+        inputRow = { total: 0 };
+        expect((await readSavings({ days: 30 })).savedShare).toBe(1);
     });
 
     it("includes today: the period starts days-1 days back", async () => {

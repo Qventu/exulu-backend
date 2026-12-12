@@ -73,6 +73,44 @@ describe("recordLedgerStatistics", () => {
     });
   });
 
+  const inputCall = (count: number) => ({
+    name: "optimization_input_tokens",
+    label: "a1",
+    type: "AGENT_RUN",
+    trigger: "agent",
+    count,
+    user: 3,
+    role: "r",
+  });
+
+  test("also writes the input-token counter, with savings", async () => {
+    const update = jest.fn().mockResolvedValue(undefined);
+    await recordLedgerStatistics({ ledger: ledger(), agentId: "a1", trigger: "agent", user: 3, role: "r", inputTokens: 1234, update });
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(update).toHaveBeenCalledWith(inputCall(1234));
+  });
+
+  test("writes the input-token counter even when nothing was saved", async () => {
+    const update = jest.fn().mockResolvedValue(undefined);
+    await recordLedgerStatistics({ ledger: createTurnLedger(), agentId: "a1", trigger: "agent", user: 3, role: "r", inputTokens: 50, update });
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith(inputCall(50));
+  });
+
+  test.each([0, undefined, NaN, -4])("does not write the input-token counter for %p", async (value) => {
+    const update = jest.fn().mockResolvedValue(undefined);
+    await recordLedgerStatistics({ ledger: createTurnLedger(), agentId: "a1", trigger: "agent", inputTokens: value, update });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  test("a failing input-counter write does not throw", async () => {
+    const spy = jest.spyOn(console, "error").mockImplementation(() => {});
+    const update = jest.fn().mockRejectedValue(new Error("db down"));
+    await expect(recordLedgerStatistics({ ledger: createTurnLedger(), agentId: "a1", trigger: "agent", inputTokens: 9, update })).resolves.toBeUndefined();
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
   test("a failing statistics call is swallowed", async () => {
     const spy = jest.spyOn(console, "error").mockImplementation(() => {});
     const update = jest.fn().mockRejectedValue(new Error("db down"));

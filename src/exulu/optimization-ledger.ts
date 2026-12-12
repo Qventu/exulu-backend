@@ -120,6 +120,8 @@ export async function recordLedgerStatistics(opts: {
   ledger: TurnLedger;
   agentId: string;
   trigger: STATISTICS_LABELS;
+  /** The turn's input tokens: the denominator of the savings share, recorded by the same path as the savings. */
+  inputTokens?: number;
   user?: number;
   role?: string;
   update: (statistic: {
@@ -134,8 +136,24 @@ export async function recordLedgerStatistics(opts: {
 }): Promise<void> {
   try {
     const { saved } = opts.ledger.snapshot(false);
-    await Promise.all(
-      Object.entries(saved)
+    const inputTokens = opts.inputTokens;
+    const inputCounter =
+      typeof inputTokens === "number" && Number.isFinite(inputTokens) && inputTokens > 0
+        ? [
+            opts.update({
+              name: "optimization_input_tokens",
+              label: opts.agentId,
+              type: STATISTICS_TYPE_ENUM.AGENT_RUN as STATISTICS_TYPE,
+              trigger: opts.trigger,
+              count: inputTokens,
+              user: opts.user,
+              role: opts.role,
+            }),
+          ]
+        : [];
+    await Promise.all([
+      ...inputCounter,
+      ...Object.entries(saved)
         .filter(([, n]) => n > 0)
         .map(([measure, n]) =>
           opts.update({
@@ -148,7 +166,7 @@ export async function recordLedgerStatistics(opts: {
             role: opts.role,
           }),
         ),
-    );
+    ]);
   } catch (err) {
     console.error("[EXULU] optimization ledger statistics failed", err);
   }

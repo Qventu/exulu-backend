@@ -1,5 +1,4 @@
 import { postgresClient } from "@SRC/postgres/client";
-import { STATISTICS_TYPE_ENUM } from "@EXULU_TYPES/enums/statistics.ts";
 import { ALWAYS_ON_MEASURES, SWITCHABLE_MEASURES } from "./measures";
 
 export type SessionOptimizationSaving = { measure: string; tokens: number; alwaysOn: boolean };
@@ -16,6 +15,8 @@ const MAX_DAYS = 365;
 const MS_PER_DAY = 86_400_000;
 
 export const SAVED_TOKENS_STATISTIC = "optimization_saved_tokens";
+/** Written next to the saved counters by recordLedgerStatistics, labelled with the agent id. */
+export const INPUT_TOKENS_STATISTIC = "optimization_input_tokens";
 
 function clampDays(days: number | undefined | null): number {
     if (typeof days !== "number" || !Number.isFinite(days)) return DEFAULT_DAYS;
@@ -33,7 +34,7 @@ function assemble(days: number, inputTokens: number, byMeasure: Map<string, numb
     const alwaysOn = (m: string) => (ALWAYS_ON_MEASURES as readonly string[]).includes(m);
     const measures = [...known, ...extra].map((measure) => ({
         measure,
-        tokens: byMeasure.get(measure) ?? 0,
+        tokens: Math.max(0, byMeasure.get(measure) ?? 0),
         alwaysOn: alwaysOn(measure),
     }));
     const savedTokens = measures.reduce((sum, m) => sum + m.tokens, 0);
@@ -42,7 +43,7 @@ function assemble(days: number, inputTokens: number, byMeasure: Map<string, numb
         days,
         inputTokens,
         savedTokens,
-        savedShare: denominator > 0 ? savedTokens / denominator : 0,
+        savedShare: denominator > 0 ? Math.min(1, Math.max(0, savedTokens / denominator)) : 0,
         measures,
     };
 }
@@ -68,7 +69,7 @@ export async function readSavings(input: { days: number; agentId?: string }): Pr
             .groupBy("label");
         if (input.agentId) {
             const prefix = `${input.agentId}:`;
-            saved = saved.whereRaw("left(label, ?) = ?", [prefix.length, prefix]);
+            saved = saved.whereRaw("starts_with(label, ?)", [prefix]);
         }
         const rows = (await saved) as { label: string; total?: string | number | null }[];
         for (const row of rows) {
@@ -80,23 +81,11 @@ export async function readSavings(input: { days: number; agentId?: string }): Pr
         }
 
         let inputQuery = db("tracking")
-            .where({ name: "inputTokens", type: STATISTICS_TYPE_ENUM.AGENT_RUN })
+            .where({ name: INPUT_TOKENS_STATISTIC })
             .where("createdAt", ">=", since);
-        let lookedUp = true;
-        if (input.agentId) {
-            const agent: { name?: string } | undefined = await db("agents")
-                .where({ id: input.agentId })
-                .select("name")
-                .first();
-            if (agent?.name) inputQuery = inputQuery.where({ label: agent.name });
-            else lookedUp = false;
-        }
-        if (lookedUp) {
-            const row = (await inputQuery.sum({ total: "total" }).first()) as
-                | { total?: string | number | null }
-                | undefined;
-            inputTokens = Number(row?.total) || 0;
-        }
+        if (input.agentId) inputQuery = inputQuery.where({ label: input.agentId });
+        const row = (await inputQuery.sum({ total: "total" }).first()) as { total?: string | number | null } | undefined;
+        inputTokens = Math.max(0, Number(row?.total) || 0);
     } catch (err) {
         console.error("[EXULU] session optimization savings failed", err);
         return assemble(days, 0, new Map());

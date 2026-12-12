@@ -1248,6 +1248,7 @@ export const createExpressRoutes = async (
                 ledger: result.ledger,
                 agentId: agent.id,
                 trigger: statistics?.trigger ?? "agent",
+                inputTokens: metadata?.inputTokens,
                 user: user?.id,
                 role: user?.role?.id,
                 update: updateStatistic,
