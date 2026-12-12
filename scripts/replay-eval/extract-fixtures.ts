@@ -144,7 +144,11 @@ async function main() {
     console.log(`[replay] candidates: ${paging.examined} examined, ${paging.rejected} rejected, in ${paging.batches} batches.`);
 }
 
-main().catch((error) => {
+main().then(
+    // Backstop: main() destroys the pool in its finally, yet the process was reported to linger for
+    // minutes after the summary. Everything is printed and the connection is gone, so end now.
+    () => process.exit(0),
+).catch((error) => {
     // The message only: an error object from the driver can carry query parameters.
     console.error(`[replay] extraction failed: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
