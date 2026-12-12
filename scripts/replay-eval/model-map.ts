@@ -3,7 +3,12 @@
 
 export type ModelMap = { exact: Map<string, string>; fallback?: string };
 
-/** `from=to` entries; `*=to` is the catch-all. Malformed entries and duplicates are refused. */
+/** How a fixture with an empty or missing model is listed, and the `from` that `--model-map '(none)=<model>'` maps. */
+export const NO_MODEL = "(none)";
+
+const modelKey = (model: string | null | undefined): string => (model && model.trim() ? model : NO_MODEL);
+
+/** `from=to` entries; `*=to` is the catch-all (it applies when no exact entry matches). Malformed entries and duplicates are refused. */
 export function parseModelMap(entries: readonly string[]): ModelMap {
     const map: ModelMap = { exact: new Map() };
     for (const entry of entries) {
@@ -23,13 +28,14 @@ export function parseModelMap(entries: readonly string[]): ModelMap {
 }
 
 /** Exact entry first, then the catch-all, otherwise the name unchanged. */
-export function mapModel(map: ModelMap | undefined, model: string): string {
-    if (!map) return model;
-    return map.exact.get(model) ?? map.fallback ?? model;
+export function mapModel(map: ModelMap | undefined, model: string | null | undefined): string {
+    const key = modelKey(model);
+    if (!map) return key;
+    return map.exact.get(key) ?? map.fallback ?? key;
 }
 
 /** Fixture models after mapping, with the number of fixtures that use each. */
-export function usedModelCounts(fixtureModels: readonly string[], map: ModelMap | undefined): Map<string, number> {
+export function usedModelCounts(fixtureModels: readonly (string | null | undefined)[], map: ModelMap | undefined): Map<string, number> {
     const counts = new Map<string, number>();
     for (const m of fixtureModels) {
         const used = mapModel(map, m);
@@ -50,15 +56,33 @@ export function parseModelList(body: unknown): Set<string> {
     return new Set(data.map((m) => (m as { id?: unknown })?.id).filter((id): id is string => typeof id === "string"));
 }
 
-export function formatMissingModels(missing: { model: string; fixtures: number }[]): string {
-    const lines = missing.map((m) => `  ${m.model}: ${m.fixtures} fixtures`);
-    return `The gateway does not offer these answer models (after --model-map):\n${lines.join("\n")}\nAdd --model-map <from>=<to> or '*=<to>', or ask for the models to be enabled.`;
+/** What the gateway lacks: answer models (after mapping) and whether the judge model is missing. */
+export function checkAvailability(
+    fixtureModels: readonly (string | null | undefined)[],
+    map: ModelMap | undefined,
+    judgeModel: string,
+    available: ReadonlySet<string>,
+): { missing: { model: string; fixtures: number }[]; judgeMissing: boolean } {
+    return { missing: missingModels(usedModelCounts(fixtureModels, map), available), judgeMissing: !available.has(judgeModel) };
+}
+
+export function formatMissingModels(missing: { model: string; fixtures: number }[], judgeModel?: string): string {
+    const parts: string[] = [];
+    if (missing.length > 0) {
+        const lines = missing.map((m) => `  ${m.model}: ${m.fixtures} fixtures`);
+        parts.push(`The gateway does not offer these answer models (after --model-map):\n${lines.join("\n")}\nAdd --model-map <from>=<to>, '*=<to>' or '${NO_MODEL}=<to>', or ask for the models to be enabled.`);
+    }
+    if (judgeModel !== undefined) parts.push(`The gateway does not offer the judge model "${judgeModel}".`);
+    return parts.join("\n");
 }
 
 /** Answer-model table; `available` is undefined when nothing was checked. */
-export function formatModelTable(fixtureModels: readonly string[], map: ModelMap | undefined, available?: ReadonlySet<string>): string {
+export function formatModelTable(fixtureModels: readonly (string | null | undefined)[], map: ModelMap | undefined, available?: ReadonlySet<string>): string {
     const byFixture = new Map<string, number>();
-    for (const m of fixtureModels) byFixture.set(m, (byFixture.get(m) ?? 0) + 1);
+    for (const raw of fixtureModels) {
+        const m = modelKey(raw);
+        byFixture.set(m, (byFixture.get(m) ?? 0) + 1);
+    }
     const rows = [...byFixture].map(([from, n]) => {
         const to = mapModel(map, from);
         const state = available === undefined ? "unchecked" : available.has(to) ? "available" : "MISSING";

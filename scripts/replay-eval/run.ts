@@ -22,7 +22,7 @@ import { createBudget } from "./budget";
 import { FIXTURE_SETS, type Fixture, type FixtureSet } from "./fixture";
 import { flagValue, flagValues } from "./args";
 import { formatPreRunSummary, gatewayAuth } from "./gateway";
-import { formatMissingModels, formatModelTable, missingModels, parseModelList, parseModelMap, usedModelCounts } from "./model-map";
+import { checkAvailability, formatMissingModels, formatModelTable, parseModelList, parseModelMap } from "./model-map";
 import { resolveFixtureDir } from "./guard";
 import { formatSummary } from "./report";
 import { DEFAULT_USD_EUR, costFromHeaders, runLoop, summarizeResults, type Generate, type Judge } from "./run-loop";
@@ -106,8 +106,10 @@ async function main() {
     // One read of the gateway's model list, before any answer is generated.
     const listResponse = await fetch(`${baseUrl}/v1/models`, { headers: auth.requestHeaders });
     if (!listResponse.ok) throw new Error(`The gateway's /v1/models answered HTTP ${listResponse.status}.`);
-    const missing = missingModels(usedModelCounts(models, modelMap), parseModelList(await listResponse.json()));
-    if (missing.length > 0) throw new Error(formatMissingModels(missing));
+    const available = parseModelList(await listResponse.json());
+    console.log(`[replay] answer models, checked against the gateway:\n${formatModelTable(models, modelMap, available)}`);
+    const { missing, judgeMissing } = checkAvailability(models, modelMap, judgeModel, available);
+    if (missing.length > 0 || judgeMissing) throw new Error(formatMissingModels(missing, judgeMissing ? judgeModel : undefined));
 
     const provider = createOpenAICompatible({ name: "replay-litellm", baseURL: `${baseUrl}/v1`, apiKey: auth.apiKey, headers: auth.headers });
     const generate: Generate = async (request, model) => {
