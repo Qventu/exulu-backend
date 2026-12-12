@@ -48,6 +48,7 @@ import { buildToolUpload } from "./tool-upload";
 import { truncateToolOutput } from "@SRC/utils/truncate-tool-output";
 import { guardToolOutput } from "@SRC/exulu/tool-output-offload";
 import { buildAuthToolModelOutput } from "./auth-tool-model-output";
+import { buildRetrievalModelOutput } from "@EE/agentic-retrieval/model-output";
 import { createSessionFileReadTool } from "./session-file-read-tool";
 import { createParseDocumentTool, binaryDocumentBashHint } from "./parse-document-tool";
 import { createViewDocumentPageTool } from "./view-document-page-tool";
@@ -84,6 +85,20 @@ import { extractClientInfo } from "@SRC/exulu/audit/client-info";
  * for: every gate green, no log line. The coupling is asserted in
  * convert-exulu-tools-to-ai-sdk-tools.test.ts so it fails loudly instead.
  */
+// Model-facing output for a tool: the auth builder (scrub text) wraps the retrieval
+// slimmer, so an auth-wrapped search tool keeps both. Task 6 connects onSaved.
+const buildToolModelOutput = (tool: ExuluTool) => {
+  const retrieval = tool.id === "agentic_context_search" ? buildRetrievalModelOutput() : undefined;
+  const auth = tool.authentication ? buildAuthToolModelOutput(tool) : undefined;
+  return (arg: { toolCallId: string; input: unknown; output: any }) => {
+    if (auth) {
+      const out = auth(arg);
+      if (out.type === "text" || !retrieval) return out;
+    }
+    return retrieval ? retrieval(arg) : { type: "json" as const, value: arg.output ?? null };
+  };
+};
+
 export const OUTPUT_OFFLOAD_EXEMPT_TOOL_IDS = new Set(["agentic_context_search"]);
 
 
@@ -629,7 +644,9 @@ export const convertExuluToolsToAiSdkTools = async (
           // Auth-wrapped tools: the model sees scrub text instead of the
           // credentialRequest/oauth payload; the UI stream keeps the raw
           // output (spec 2026-07-22 §1.2).
-          ...(cur.authentication ? { toModelOutput: buildAuthToolModelOutput(cur) } : {}),
+          ...(cur.authentication || cur.id === "agentic_context_search"
+            ? { toModelOutput: buildToolModelOutput(cur) }
+            : {}),
           async *execute(inputs: any, options: any) {
             // generator function allows to use yield to stream tool call results
             console.log(
