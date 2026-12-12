@@ -157,12 +157,15 @@ const expectPrefix = (prefix: string[], whole: string[]) => {
   expect(whole.slice(0, prefix.length)).toEqual(prefix);
 };
 
+// Only Date is faked: every timer and microtask API stays real.
+const DO_NOT_FAKE = ["nextTick", "setImmediate", "clearImmediate", "setInterval", "clearInterval", "setTimeout", "clearTimeout", "queueMicrotask", "performance", "hrtime", "requestAnimationFrame", "cancelAnimationFrame", "requestIdleCallback", "cancelIdleCallback"];
+
 describe("turn N+1's model input extends turn N's byte for byte", () => {
   beforeEach(() => {
     rows.length = 0;
     nextRowId = 1;
     mockTurn = 1;
-    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "clearImmediate", "setInterval", "clearInterval", "setTimeout", "clearTimeout", "queueMicrotask", "performance", "hrtime", "requestAnimationFrame", "cancelAnimationFrame", "requestIdleCallback", "cancelIdleCallback"] });
+    jest.useFakeTimers({ doNotFake: DO_NOT_FAKE });
     jest.spyOn(console, "log").mockImplementation(() => undefined);
   });
   afterEach(() => {
@@ -264,7 +267,7 @@ describe("Claude models: cache markers on the system prompt and the last message
     nextRowId = 1;
     mockTurn = 1;
     mockFollowUpMemory = undefined;
-    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate", "clearImmediate", "setInterval", "clearInterval", "setTimeout", "clearTimeout", "queueMicrotask", "performance", "hrtime", "requestAnimationFrame", "cancelAnimationFrame", "requestIdleCallback", "cancelIdleCallback"] });
+    jest.useFakeTimers({ doNotFake: DO_NOT_FAKE });
     jest.spyOn(console, "log").mockImplementation(() => undefined);
   });
   afterEach(() => {
