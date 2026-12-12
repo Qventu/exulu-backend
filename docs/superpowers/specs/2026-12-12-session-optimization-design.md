@@ -419,3 +419,74 @@ defaults.
   utility-model measure only fills gaps and shows moved calls instead of
   tokens; repeated hits are matched by content hash and their references are
   never rewritten.
+
+## Stage 1 evaluation (2026-12-13)
+
+Replay of recorded turns through the request layout before Stage 1 ("today") and the Stage 1
+layout, answers judged blind by `vertex-gemini-3.8-flash`. Harness: `scripts/replay-eval/`.
+
+Method, as changed during the evaluation with Daniel's approval:
+
+- Every answer pair is judged in both orders. A verdict counts only when both orders agree;
+  otherwise the pair is a tie. The first single-order run showed a position lean (side B 60,
+  side A 45).
+- Pass rule: a set fails when the baseline's lead minus 1.645 standard errors is above
+  3 points (one-sided 95 %). The fixed "at most 3 points" rule could not be met reliably even
+  by identical arms at n = 160. Unchanged: at least 150 fixtures, no citation failure, no
+  unresolved error, no fixture left unrun, identifier-loss difference at most 3 points.
+- A control run (today against today) measures how often the judge separates two answers to
+  the same request.
+
+Results:
+
+| Set | n | today wins | Stage 1 wins | ties | citation failures |
+|---|---|---|---|---|---|
+| ALGI multi-turn | 160 | 47 | 33 | 80 | 0 |
+| ALGI multi-turn, control (today vs today) | 160 | 19 | 18 | 123 | 0 |
+| Newlift retrieval | 129 | 32 | 34 | 63 | 0 |
+
+- ALGI passes the rule (lead 8.8 points, standard error 5.5). The set can only flag a lead of
+  about 12 points or more.
+- Newlift is balanced, also on `claude-sonnet-5` (10 / 13 / 20). Requests were 10.9 % smaller
+  in input tokens. The set is short of the 150 fixtures agreed: the budget ran out, 6
+  fixtures errored (gateway timeouts, a Vertex 429, the gateway's own budget), 15 were not run.
+- A read-only diagnosis of all 160 ALGI request pairs and 63 answer pairs found no lost
+  information and no harness defect. The system prompt without clock and memory is
+  byte-identical in both layouts, and the memory block reappears unchanged in the turn
+  context. Answers are paraphrases; the judge follows length (Stage 1 answer more than 10 %
+  shorter: today 26, Stage 1 6; more than 10 % longer: Stage 1 20, today 10).
+- The control understates noise for models that answer deterministically at temperature 0:
+  identical requests give identical answers, which tie trivially.
+- The evaluation found one real defect: search results stored May to July 2026 keep their
+  chunks in `steps[].chunks`, and the slimming emptied them. Fixed in d031b251.
+
+Not measured:
+
+- Late-turn sets on both instances (too few sessions for one cut per session; the extractor
+  now supports several cuts per session, the run was not funded).
+- A weak signal on ALGI: in turns without knowledge search and without memory (31 fixtures),
+  the Stage 1 answer is more often the shorter one (19 against 4). Not confirmed, not refuted.
+  The test would be two layout variants: the turn-context block on the current message only,
+  and the block after the question text instead of before it.
+- A control with a meaning-free change (clock format only), which would give the noise floor
+  for deterministic models.
+
+Spend: EUR 99.87 booked of the EUR 100 cap; about EUR 90 are recorded call costs, the rest are
+reservations kept for calls that errored.
+
+Sign-off: Daniel released Stage 1 on 2026-12-13 with these results and these gaps.
+
+## Roadmap
+
+- **Memory blocks in the history.** With memory on, every earlier user message keeps the
+  memory block of its own turn (about 27,000 characters after three turns at ALGI), so some
+  requests grow instead of shrinking. The blocks keep the prompt prefix byte-stable; dropping
+  them from earlier messages changes the last user message of the previous turn and breaks
+  the cache from there on, including that turn's tool results. To design: keep only the
+  current block, cap the block, or move memory to the end of the request. Decided by Daniel
+  on 2026-12-13 as a roadmap item, not part of Stage 1.
+- **Turn-context placement.** Test the two layout variants named under "Not measured" when
+  eval budget is available.
+- **Late-turn evaluation.** Run the late-turn sets with several cuts per session.
+- **Replay harness.** A call that errors keeps its full reservation in the budget file;
+  release it for a 429 and reserve less, and retry timeouts once after a pause.
