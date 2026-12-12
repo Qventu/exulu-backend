@@ -187,7 +187,8 @@
             "pages": [
               "administration/models",
               "administration/budgets",
-              "administration/analytics"
+              "administration/analytics",
+              "administration/session-optimization"
             ]
           },
           {
