@@ -1,4 +1,4 @@
-import { estimateTokens } from "@SRC/exulu/context-budget";
+import { estimateTokens, tokensForChars } from "@SRC/exulu/context-budget";
 
 type ModelOutput = { type: "text"; value: string } | { type: "json"; value: unknown };
 
@@ -105,7 +105,7 @@ export function capChunks(chunks: ChunkWithRank[], capTokens: number): CapResult
   const keptLength = () => 2 + sum + Math.max(0, kept - 1);
   const totalLength = keptLength();
   for (const { index } of dropOrder) {
-    if (Math.ceil(keptLength() / 4) <= capTokens) break;
+    if (tokensForChars(keptLength()) <= capTokens) break;
     if (kept <= MIN_KEPT_CHUNKS) break;
     dropped.add(index);
     kept -= 1;

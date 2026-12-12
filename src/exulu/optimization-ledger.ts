@@ -21,7 +21,9 @@ export type TurnLedger = {
    * Content removed from the request from now on, re-counted on every later step.
    * With a `key` (e.g. a tool call id) a repeated call REPLACES the earlier amount
    * instead of adding to it: the SDK may run toModelOutput more than once for the
-   * same tool result in one turn.
+   * same tool result in one turn. A keyed amount of 0 resets that key (a measure with nothing to
+   * save on this step must clear what an earlier step set); an unkeyed 0, a negative or a
+   * non-finite amount is ignored.
    */
   addResident(measure: string, savedTokens: number, key?: string): void;
   /** Called once per model request. Adds every resident amount to the totals. */

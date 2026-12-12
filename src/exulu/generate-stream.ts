@@ -1114,8 +1114,10 @@ export const generateStream = async ({
         // Log only — throwing here crashed the process (see stream-error.ts).
         onError: onChatStreamError,
         // todo allow configuring the step budget per skill
+        // With the dedupe measure the step runs after contextGuard, so a result the guard collapsed is not a
+        // target of a reference; ledgerStep only counts steps and does not depend on its place.
         // cacheMarkerStep last: it marks the step's final last message, after every other step ran.
-        prepareStep: composePrepareSteps(...(optimization.enabled && optimization.measures.dedupe_search_hits ? [dedupeSearchHitsStep(ledger)] : []), ledgerStep(ledger), contextGuard(contextWindow), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard(), cacheMarkerStep(cacheTarget)) as never,
+        prepareStep: composePrepareSteps(...(optimization.enabled && optimization.measures.dedupe_search_hits ? [contextGuard(contextWindow), dedupeSearchHitsStep(ledger), ledgerStep(ledger)] : [ledgerStep(ledger), contextGuard(contextWindow)]), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard(), cacheMarkerStep(cacheTarget)) as never,
         stopWhen: [stepCountIs(turnBudget), hasToolCall("image_generation")],
     });
 

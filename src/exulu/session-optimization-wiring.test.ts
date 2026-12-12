@@ -24,6 +24,8 @@ jest.mock("./memory/recall", () => ({
 }));
 // What the stubbed knowledge_search tool returns as its serialized result (a test sets it).
 let mockSearchResult: string | undefined;
+// Results returned by successive searches before falling back to mockSearchResult.
+const mockSearchQueue: string[] = [];
 jest.mock("@SRC/templates/tools/convert-exulu-tools-to-ai-sdk-tools.ts", () => {
   const { tool } = jest.requireActual("ai");
   const { z } = jest.requireActual("zod");
@@ -35,7 +37,12 @@ jest.mock("@SRC/templates/tools/convert-exulu-tools-to-ai-sdk-tools.ts", () => {
         knowledge_search: tool({
           description: "Searches the knowledge base.",
           inputSchema: z.object({ query: z.string() }),
-          execute: async () => (mockSearchResult === undefined ? { ok: true } : { result: mockSearchResult }),
+          execute: async () =>
+            mockSearchQueue.length > 0
+              ? { result: mockSearchQueue.shift() }
+              : mockSearchResult === undefined
+                ? { ok: true }
+                : { result: mockSearchResult },
           toModelOutput: buildToolModelOutput({ id: "agentic_context_search" }, args[args.length - 1]),
         }),
       };
@@ -130,7 +137,9 @@ describe("generateStream: the optimization argument", () => {
   });
 
   it("an enabled optimization whose cap the result fits leaves the prompt as it was", async () => {
-    expect(JSON.stringify(await promptFor(ENABLED))).toBe(JSON.stringify(await promptFor()));
+    // Dedupe is off here: it tags every hit, which changes the bytes by design (tested below).
+    const capOnly: ResolvedOptimization = { ...ENABLED, measures: { ...DEFAULT_MEASURES, dedupe_search_hits: false } };
+    expect(JSON.stringify(await promptFor(capOnly))).toBe(JSON.stringify(await promptFor()));
   });
 
   it("an enabled optimization with a small cap leaves hits out of the prompt, not out of the stored message", async () => {
@@ -157,33 +166,54 @@ const searchResult = (contents: string[], idPrefix: string) =>
     chunks: contents.map((chunk_content, i) => ({ chunk_id: `${idPrefix}${i}`, chunk_index: i, item_name: "FST-2 handbook", rerank_score: 1 - i * 0.1, chunk_content })),
   });
 
-const STEP_1 = [
+const toolCallStep = (n: number) => [
   { type: "stream-start", warnings: [] },
-  { type: "tool-call", toolCallId: "call-2", toolName: "knowledge_search", input: JSON.stringify({ query: "wear parts" }) },
+  { type: "tool-call", toolCallId: `call-${n}`, toolName: "knowledge_search", input: JSON.stringify({ query: `wear parts ${n}` }) },
   { type: "finish", finishReason: { unified: "tool-calls", raw: "tool_calls" }, usage: USAGE },
 ];
 
 const withoutProviderOptions = (message: unknown) =>
   JSON.stringify(message, (key, value) => (key === "providerOptions" ? undefined : value));
 
-/** Runs one turn whose first step searches; returns the model and the drained result. */
-const runSearchTurn = async (optimization: ResolvedOptimization, previousMessages: UIMessage[], text: string) => {
+/**
+ * Runs one turn whose first `searches` steps each call the search tool and whose next step answers.
+ * Returns the model, the drained result and the response message the UI stream persisted.
+ */
+const runSearchTurn = async (
+  optimization: ResolvedOptimization,
+  previousMessages: UIMessage[],
+  text: string,
+  opts: { searches?: number; contextWindow?: number; firstCall?: number } = {},
+) => {
+  const { searches = 1, contextWindow, firstCall = 2 } = opts;
   let call = 0;
   const model = new MockLanguageModelV3({
-    doStream: async () => ({ stream: simulateReadableStream({ chunks: (call++ === 0 ? STEP_1 : reply) as never }) }),
+    doStream: async () => {
+      const i = call++;
+      return { stream: simulateReadableStream({ chunks: (i < searches ? toolCallStep(firstCall + i) : reply) as never }) };
+    },
   });
   const result = await generateStream({
     user: { id: 7, role: { id: "r1" } } as any,
-    message: { id: "u2", role: "user", parts: [{ type: "text", text }] },
+    message: { id: `u${firstCall}`, role: "user", parts: [{ type: "text", text }] },
     previousMessages,
     languageModel: model,
     optimization,
+    ...(contextWindow ? { contextWindow } : {}),
   });
-  const reader = result.stream.toUIMessageStream({ originalMessages: result.originalMessages }).getReader();
+  let responseMessage: UIMessage | undefined;
+  const reader = result.stream
+    .toUIMessageStream({
+      originalMessages: result.originalMessages,
+      onFinish: ({ responseMessage: r }) => {
+        responseMessage = r;
+      },
+    })
+    .getReader();
   while (!(await reader.read()).done) {
     /* drain */
   }
-  return { model, result };
+  return { model, result, responseMessage: responseMessage! };
 };
 
 const toolMessageOf = (prompt: any[], index: number) => prompt.filter((m) => m.role === "tool")[index];
@@ -199,33 +229,39 @@ describe("generateStream: repeated search hits", () => {
   });
   afterEach(() => {
     mockSearchResult = undefined;
+    mockSearchQueue.length = 0;
     jest.restoreAllMocks();
   });
 
-  it("measure off: the second search result is sent whole", async () => {
-    const { model } = await runSearchTurn(dedupeOff, history, "And for wear parts?");
-    expect(model.doStreamCalls).toHaveLength(2);
-    expect(JSON.stringify(model.doStreamCalls[1]!.prompt)).not.toContain("same_as");
-    expect(JSON.stringify(toolMessageOf(model.doStreamCalls[1]!.prompt, 1))).toContain("Hit 0:");
+  it("measure off: every prompt of the turn is deep-equal to the one without any optimization", async () => {
+    const baseline = await runSearchTurn(OPTIMIZATION_OFF, history, "And for wear parts?");
+    const off = await runSearchTurn(dedupeOff, history, "And for wear parts?");
+    expect(off.model.doStreamCalls).toHaveLength(2);
+    const prompts = (m: MockLanguageModelV3) => m.doStreamCalls.map((c) => c.prompt);
+    expect(prompts(off.model)).toEqual(prompts(baseline.model));
+    expect(JSON.stringify(prompts(off.model))).toBe(JSON.stringify(prompts(baseline.model)));
+    // The fixture really repeats a hit, so the comparison covers what the measure would change.
+    expect(JSON.stringify(toolMessageOf(prompts(off.model)[1]!, 1))).toContain("Hit 0:");
   });
 
-  it("measure on: the repeats in the second search point at the first search", async () => {
+  it("measure on: repeats name the earlier hit by its tag; every hit is tagged; stored history untouched", async () => {
     const before = JSON.stringify(history);
     const { model } = await runSearchTurn(dedupeOn, history, "And for wear parts?");
     const [step1, step2] = model.doStreamCalls.map((c) => c.prompt);
 
-    expect(JSON.stringify(step1)).not.toContain("same_as");
-    const second = JSON.stringify(toolMessageOf(step2!, 1));
-    expect(second).toContain("hit 2 of search 1 in this conversation");
-    expect(second).toContain("hit 1 of search 1 in this conversation");
-    expect(second).toContain("A new hit about wear parts.");
-    expect(second).not.toContain("Hit 0:");
-    // The first search stays whole, and the stored history is untouched.
-    expect(JSON.stringify(toolMessageOf(step2!, 0))).toContain("Hit 5:");
+    const first = JSON.parse(toolMessageOf(step1!, 0).content[0].output.value).chunks;
+    const second = JSON.parse(toolMessageOf(step2!, 1).content[0].output.value).chunks;
+    expect(first.every((c: any) => Object.keys(c)[0] === "hit_ref")).toBe(true);
+    // Hits 1 and 0 of the first search come back in the second one.
+    expect(second[0]).toMatchObject({ same_as: first[1].hit_ref, chunk_id: "n0" });
+    expect(second[2]).toMatchObject({ same_as: first[0].hit_ref, chunk_id: "n2" });
+    expect(second[1].chunk_content).toContain("A new hit about wear parts.");
+    expect(second[1].hit_ref).toMatch(/^h[0-9a-f]{8}$/);
+    expect(JSON.stringify(toolMessageOf(step2!, 1))).not.toContain("Hit 0:");
     expect(JSON.stringify(history)).toBe(before);
   });
 
-  it("measure on: what step 1 already sent is identical in step 2, and the ledger counts the saving per step", async () => {
+  it("measure on: what step 1 already sent is identical in step 2, and the ledger nets the saving per step", async () => {
     const { model, result } = await runSearchTurn(dedupeOn, history, "And for wear parts?");
     const [step1, step2] = model.doStreamCalls.map((c) => c.prompt);
     expect(step2!.slice(0, step1!.length).map(withoutProviderOptions)).toEqual(step1!.map(withoutProviderOptions));
@@ -233,39 +269,42 @@ describe("generateStream: repeated search hits", () => {
     const { slimRetrievalOutput } = jest.requireActual("@EE/agentic-retrieval/model-output");
     const whole = slimRetrievalOutput(NEW_RESULT).text;
     const sent = (toolMessageOf(step2!, 1).content[0].output as { value: string }).value;
-    const expectedTokens = Math.ceil((whole.length - sent.length) / 4);
-    expect(expectedTokens).toBeGreaterThan(0);
-    // Step 1 had nothing to replace (0), step 2 replaced: counted once, for the one step it applied.
-    expect(result.ledger.snapshot(true).saved.dedupe_search_hits).toBe(expectedTokens);
+    const histWhole = slimRetrievalOutput((history[1]!.parts[0] as any).output.result).text;
+    const histSent = (toolMessageOf(step2!, 0).content[0].output as { value: string }).value;
+    // Net: bytes removed from the repeats minus the tags added to every hit, in both results.
+    const net = Math.max(0, whole.length - sent.length + (histWhole.length - histSent.length));
+    expect(net).toBeGreaterThan(0);
+    // Step 1 sent only the history (a tag cost, no saving: 0); step 2 saved the net amount.
+    expect(result.ledger.snapshot(true).saved.dedupe_search_hits).toBe(Math.ceil(net / 4));
   });
 
-  it("measure on: the next turn sends the same bytes for the history of this one", async () => {
+  it("measure on: a repeat of a hit the context guard collapsed stays whole", async () => {
+    // Window small enough that the third search result pushes the first one out (collapsed).
+    mockSearchQueue.push(
+      searchResult(["Alpha. ".padEnd(800, "a"), "Beta. ".padEnd(800, "b")], "s2-"),
+      searchResult([hitText(2), "Gamma. ".padEnd(800, "g")], "s3-"),
+    );
+    const { model } = await runSearchTurn(dedupeOn, history, "And for wear parts?", { searches: 2, contextWindow: 3000 });
+    expect(model.doStreamCalls).toHaveLength(3);
+    const last = model.doStreamCalls[2]!.prompt;
+    const text = JSON.stringify(last);
+    expect(text).toContain("older tool output collapsed");
+    expect(JSON.stringify(toolMessageOf(last, 0))).toContain("collapsed");
+    const third = JSON.stringify(toolMessageOf(last, 2));
+    expect(third).toContain("Hit 2:");
+    expect(third).not.toContain("same_as");
+  });
+
+  it("measure on: the next turn sends the turn-1 prompt as its own prefix, byte for byte", async () => {
     const turn1 = await runSearchTurn(dedupeOn, history, "And for wear parts?");
-    const sentTurn1 = turn1.model.doStreamCalls[1]!.prompt;
+    const sentTurn1 = turn1.model.doStreamCalls[1]!.prompt.map(withoutProviderOptions);
+    expect(sentTurn1.join("")).toContain("same_as");
 
-    const stored: UIMessage[] = [
-      ...history,
-      { id: "u2", role: "user", parts: [{ type: "text", text: "And for wear parts?" }] },
-      {
-        id: "a2",
-        role: "assistant",
-        parts: [
-          { type: "tool-knowledge_search", toolCallId: "call-2", state: "output-available", input: { query: "wear parts" }, output: { result: NEW_RESULT } },
-          { type: "text", text: "Done." },
-        ],
-      },
-    ];
-    const turn2 = await runSearchTurn(dedupeOn, stored, "Anything else?");
-    const sentTurn2 = turn2.model.doStreamCalls[0]!.prompt;
-
-    // The tool results are what the measure rewrites; everything around them (turn-context blocks of
-    // earlier user messages, the assistant text) follows the existing replay rules, not this measure.
-    const toolResults = (prompt: any[]) => prompt.filter((m) => m.role === "tool").map(withoutProviderOptions);
-    const a = toolResults(sentTurn1);
-    const b = toolResults(sentTurn2);
-    expect(a).toHaveLength(2);
-    expect(b).toEqual(a);
-    expect(a.join("")).toContain("same_as");
+    // Stored the way production persists it: the turn's messages (with metadata.turnContext) plus the response.
+    const stored = [...turn1.result.originalMessages, turn1.responseMessage];
+    const turn2 = await runSearchTurn(dedupeOn, stored, "Anything else?", { searches: 0, firstCall: 3 });
+    const sentTurn2 = turn2.model.doStreamCalls[0]!.prompt.map(withoutProviderOptions);
+    expect(sentTurn2.slice(0, sentTurn1.length)).toEqual(sentTurn1);
   });
 });
 
