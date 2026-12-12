@@ -76,6 +76,7 @@ import { recordLedgerStatistics, snapshotSafely } from "./optimization-ledger.ts
 import { generateStream,
   generateSync,
   saveChat } from "./generate-stream.ts";
+import { stripInternalMessageMetadata } from "./internal-message-metadata";
 import { generateSuggestions } from "./suggestions.ts";
 import { resolveModel,
   ResolveModelError } from "./resolve-model.ts";
@@ -5454,7 +5455,9 @@ export const createExpressRoutes = async (
       const messagesBySession = new Map<string, any[]>();
       for (const m of messages) {
         const list = messagesBySession.get(m.session) ?? [];
-        list.push(m);
+        // The stored turn context (memory recall, file listing) is model input, not the
+        // user's conversation; it stays on the server (internal-message-metadata.ts).
+        list.push(typeof m.content === "string" ? { ...m, content: stripInternalMessageMetadata(m.content) } : m);
         messagesBySession.set(m.session, list);
       }
       const sessionsWithMessages = sessions.map((s: any) => ({

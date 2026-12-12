@@ -12,6 +12,7 @@ import {
   type LiteLLMCatalogEntry,
 } from "@SRC/exulu/litellm/catalog";
 import { addBudgetField, BUDGET_ENTITY_SINGULARS } from "./budget-field";
+import { stripInternalMessageMetadata } from "@SRC/exulu/internal-message-metadata";
 
 const addProviderFields = async (
   args: Record<string, any>,
@@ -311,6 +312,11 @@ export const finalizeRequestedFields = async ({
       if (field.hidden === true) {
         delete result[field.name];
       }
+    }
+    // A stored message keeps its turn context (memory recall, session-file listing) for
+    // the model's replay; it never goes back to a client (internal-message-metadata.ts).
+    if (table.name.plural === "agent_messages" && typeof result.content === "string") {
+      result.content = stripInternalMessageMetadata(result.content);
     }
     if (BUDGET_ENTITY_SINGULARS.has(table.name.singular)) {
       result = await addBudgetField(requestedFields, result, table.name.singular, user);
