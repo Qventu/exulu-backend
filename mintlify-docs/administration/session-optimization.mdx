@@ -1,0 +1,92 @@
+---
+title: "Session optimization"
+description: "Lower the number of input tokens sent to the model on each chat turn, with per-measure settings, per-agent overrides, and 30-day figures."
+icon: "sliders"
+---
+
+import { RightsCallout } from "/snippets/rights-callout.mdx";
+import { EditionBadge } from "/snippets/edition-badge.mdx";
+
+<RightsCallout right="super admin" flags="none" />
+
+<EditionBadge edition="ee" />
+
+## What session optimization is
+
+The **Session optimization** page, in the admin area of the app, has one switch that lowers the number of input tokens sent to the model on each chat turn. The switch is off by default.
+
+When it is on, answers may differ slightly in rare cases. The measures behind the switch leave out content the model has already received or is unlikely to need.
+
+<Note>
+Without a licence, the switch and its settings are locked. The "always on" corrections described below apply to every instance, licensed or not. See [Editions](/get-started/editions).
+</Note>
+
+## Measures
+
+Open **Details** to set each measure individually.
+
+| Measure | What it does | Setting |
+| --- | --- | --- |
+| **Do not resend hits already delivered** | When a knowledge search returns a passage that an earlier search in the same conversation already returned, the model gets a short reference to the earlier passage instead of the full text again. The source details needed for citing are kept. Every search hit gets a short reference tag so later searches can point to it. The tags add a few characters per hit, but the figure for this measure is never negative. | On or off. On by default. |
+| **Size per search** | Caps one search result at a token budget. The lowest-ranked passages beyond the budget are left out, and the model is told how many were omitted, so it can search again more narrowly. At least three passages are always kept. | Own checkbox, **off by default**. When on, a slider from 5,000 to 60,000 tokens sets the budget. Default budget 20,000. |
+
+<Warning>
+**Size per search** can leave out passages an answer needs, because it drops passages by rank and lower-ranked passages are sometimes the ones an answer cites. Turn it on only after you have checked the answers of your own agents on this instance.
+</Warning>
+
+## Always on
+
+Two corrections apply to every instance and have no switch:
+
+- **Slimmer search results.** The model receives the passage text and the fields needed for citing, not the search's internal bookkeeping.
+- **Stable prompt layout.** The prompt is laid out the same way from turn to turn, so the model provider's prompt cache can be used. This lowers cost through the provider's cache. It does not remove tokens, so it has no token figure on the page.
+
+## What is never changed
+
+Stored conversations are never changed. The chat history, citations, and files in the app stay complete. The measures only change what is sent to the model.
+
+## Figures
+
+The page shows, for the last 30 days, the share of input tokens saved in total and per measure. The figures cover chat conversations only (this includes API clients that use the streaming chat endpoint), both the tokens saved and the input tokens they are compared with. They start counting from the moment the feature is rolled out to the instance, so there is no history from before. Until there has been traffic, the page shows "no data yet".
+
+<Warning>
+The figures count tokens that were removed from requests. They are not a bill. They do not include indirect effects, for example a model searching again after a result was capped.
+</Warning>
+
+## Per agent
+
+In the agent editor, the **Session optimization** section offers three choices:
+
+| Choice | Effect |
+| --- | --- |
+| **Use the instance setting** | The agent follows the instance switch and values. |
+| **Exclude this agent** | The agent is never optimized. |
+| **Own values** | The agent is optimized with its own settings, even while the instance switch is off. |
+
+Anyone who may edit an agent can set this section for that agent. Any setting the agent does not set follows the instance value. "Own values" is useful for piloting on one agent, or for running a sensitive agent more cautiously.
+
+## Scope
+
+Session optimization applies to chat conversations. Routines, channels, and the non-streaming API are not affected in this version.
+
+## Recommended way to start
+
+<Steps>
+  <Step title="Pilot on one agent">
+    In the agent editor, choose **Own values** for one agent.
+  </Step>
+  <Step title="Watch the figures and the answers">
+    Check the figures on the Session optimization page and review the agent's answers.
+  </Step>
+  <Step title="Turn the instance switch on">
+    Once you are satisfied, turn on the switch on the Session optimization page.
+  </Step>
+</Steps>
+
+## Rollout
+
+Update the backend first and let it apply its schema changes before you update the frontend. The new frontend on an older backend does not load the agent editor.
+
+## Coming later
+
+Planned, without dates: measures for long conversation histories, and an estimate of energy saved.

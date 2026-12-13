@@ -12,6 +12,7 @@ export const ENTITLEMENTS: {
     "rate-limits": boolean,
     "claim-check": boolean,
     "channels": boolean,
+    "session-optimization": boolean,
 } = {
     "rbac": false,
     "advanced-markdown-chunker": false,
@@ -26,6 +27,7 @@ export const ENTITLEMENTS: {
     "rate-limits": false,
     "claim-check": false,
     "channels": false,
+    "session-optimization": false,
 }
 
 export const checkLicense = () => {
@@ -52,6 +54,7 @@ export const checkLicense = () => {
             "rate-limits": true,
             "claim-check": true,
             "channels": true,
+            "session-optimization": true,
         }
     }
 

@@ -21,7 +21,9 @@ export type TurnLedger = {
    * Content removed from the request from now on, re-counted on every later step.
    * With a `key` (e.g. a tool call id) a repeated call REPLACES the earlier amount
    * instead of adding to it: the SDK may run toModelOutput more than once for the
-   * same tool result in one turn.
+   * same tool result in one turn. A keyed amount of 0 resets that key (a measure with nothing to
+   * save on this step must clear what an earlier step set); an unkeyed 0, a negative or a
+   * non-finite amount is ignored.
    */
   addResident(measure: string, savedTokens: number, key?: string): void;
   /** Called once per model request. Adds every resident amount to the totals. */
@@ -42,7 +44,13 @@ export function createTurnLedger(): TurnLedger {
       toolTokens = sizes.toolTokens;
     },
     addResident(measure, savedTokens, key) {
-      if (!Number.isFinite(savedTokens) || savedTokens <= 0) return;
+      if (!Number.isFinite(savedTokens) || savedTokens < 0) return;
+      if (savedTokens === 0) {
+        // A keyed zero resets an earlier amount; an unkeyed or unknown one is nothing.
+        const existing = key === undefined ? undefined : resident.get(measure);
+        if (existing?.has(key as string)) existing.set(key as string, 0);
+        return;
+      }
       let entries = resident.get(measure);
       if (!entries) resident.set(measure, (entries = new Map()));
       entries.set(key ?? `#${anonymous++}`, savedTokens);
@@ -112,6 +120,8 @@ export async function recordLedgerStatistics(opts: {
   ledger: TurnLedger;
   agentId: string;
   trigger: STATISTICS_LABELS;
+  /** The turn's input tokens: the denominator of the savings share. Without a positive figure nothing is written. */
+  inputTokens?: number;
   user?: number;
   role?: string;
   update: (statistic: {
@@ -126,8 +136,24 @@ export async function recordLedgerStatistics(opts: {
 }): Promise<void> {
   try {
     const { saved } = opts.ledger.snapshot(false);
-    await Promise.all(
-      Object.entries(saved)
+    const inputTokens = opts.inputTokens;
+    // Saved counters and their denominator must cover the same turns: without a usable
+    // input-token count the turn is not counted at all.
+    if (typeof inputTokens !== "number" || !Number.isFinite(inputTokens) || inputTokens <= 0) return;
+    const inputCounter = [
+      opts.update({
+        name: "optimization_input_tokens",
+        label: opts.agentId,
+        type: STATISTICS_TYPE_ENUM.AGENT_RUN as STATISTICS_TYPE,
+        trigger: opts.trigger,
+        count: inputTokens,
+        user: opts.user,
+        role: opts.role,
+      }),
+    ];
+    await Promise.all([
+      ...inputCounter,
+      ...Object.entries(saved)
         .filter(([, n]) => n > 0)
         .map(([measure, n]) =>
           opts.update({
@@ -140,7 +166,7 @@ export async function recordLedgerStatistics(opts: {
             role: opts.role,
           }),
         ),
-    );
+    ]);
   } catch (err) {
     console.error("[EXULU] optimization ledger statistics failed", err);
   }

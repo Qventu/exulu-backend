@@ -22,6 +22,8 @@ import { previousUserTexts } from "../../src/exulu/memory/recall-query";
 import { responseLanguageInstruction } from "../../src/exulu/response-language";
 import { sanitizeAuthPayloadsInUiMessages } from "../../src/exulu/auth/sanitize-ui-messages";
 import { slimRetrievalOutput } from "../../ee/agentic-retrieval/model-output";
+import { dedupeSearchHits } from "../../ee/session-optimization/dedupe-search-hits";
+import { DEFAULT_MEASURES } from "../../ee/session-optimization/measures";
 
 export type ArmRequest = { system: string; messages: ModelMessage[] };
 export type Arm = { id: string; build(fixture: Fixture): Promise<ArmRequest> };
@@ -122,37 +124,39 @@ function replaceFileParts(message: UIMessage): UIMessage {
 }
 
 /** Stage 1's search-output slimming, applied to stored parts the way toModelOutput applies it live. */
-function slimSearchParts(message: UIMessage): UIMessage {
+function slimSearchParts(message: UIMessage, capTokens?: number): UIMessage {
     if (message.role !== "assistant" || !message.parts.some(isContextSearchPart)) return message;
-    return { ...message, parts: message.parts.map((p) => slimSearchPart(p) as typeof p) };
+    return { ...message, parts: message.parts.map((p) => slimSearchPart(p, capTokens) as typeof p) };
 }
 
-function slimSearchPart(part: unknown): unknown {
+function slimSearchPart(part: unknown, capTokens?: number): unknown {
     if (!isContextSearchPart(part)) return part;
     const output = (part as { output?: unknown }).output;
     const result = output && typeof output === "object" ? (output as { result?: unknown }).result : undefined;
     if (typeof result !== "string") return part;
-    const { text } = slimRetrievalOutput(result);
+    const { text } = slimRetrievalOutput(result, capTokens === undefined ? undefined : { capTokens });
     if (text === result) return part;
     // A string output becomes a text tool result, as the live toModelOutput returns it.
     return { ...(part as object), output: text };
 }
 
 /** The conversation the model answers: history, the cut question, the cut turn's tool calls. */
-function replayMessages(fixture: Fixture, slim: boolean): UIMessage[] {
+function replayMessages(fixture: Fixture, slim: boolean, capTokens?: number): UIMessage[] {
     const turn: UIMessage[] = fixture.turnToolParts.length
         ? [{ id: "replay-turn", role: "assistant", parts: fixture.turnToolParts as UIMessage["parts"] }]
         : [];
     const messages = [...fixture.history, fixture.userMessage, ...turn].map(replaceFileParts);
-    return slim ? messages.map(slimSearchParts) : messages;
+    return slim ? messages.map((m) => slimSearchParts(m, capTokens)) : messages;
 }
 
 /**
- * Same steps as the chat path: scrub auth payloads, convert, then the final-answer guard's last
+ * Same steps as the chat path: scrub auth payloads, convert, optionally the dedupe step (it needs
+ * the tool-result messages, so it runs before the flattening), then the final-answer guard's last
  * step, which flattens tool history to prose and appends the answer-now instruction.
  */
-async function finalAnswerMessages(messages: UIMessage[]): Promise<ModelMessage[]> {
-    const model = await convertToModelMessages(sanitizeAuthPayloadsInUiMessages(messages), { ignoreIncompleteToolCalls: true });
+async function finalAnswerMessages(messages: UIMessage[], dedupe = false): Promise<ModelMessage[]> {
+    let model = await convertToModelMessages(sanitizeAuthPayloadsInUiMessages(messages), { ignoreIncompleteToolCalls: true });
+    if (dedupe) model = dedupeSearchHits(model).messages;
     const lastStep = finalAnswerGuard(1)({ stepNumber: 0, messages: model });
     return (lastStep?.messages ?? model) as ModelMessage[];
 }
@@ -207,31 +211,50 @@ const today: Arm = {
 // history and in the cut turn.
 // ---------------------------------------------------------------------------------------------
 
-const stage1: Arm = {
-    id: "stage1",
-    async build(fixture) {
-        const inputs = replayInputs(fixture);
-        const system = buildSystemPrompt({
-            instructions: inputs.instructions,
-            approvalGuardrail: APPROVAL_GUARDRAIL,
-            contextCitationBlock: inputs.contextCitation ? CONTEXT_CITATION_BLOCK : undefined,
-        });
-        const block = buildTurnContext({
-            now: inputs.askedAt,
-            memoryContext: inputs.memoryBlock || undefined,
-            answerLanguage: inputs.answerLanguage || undefined,
-        });
-        // The cut user message sits right after the history (replayMessages keeps that order).
-        const questionIndex = fixture.history.length;
-        const replayed = replayMessages(fixture, true);
-        const messages = [
-            ...withHistoryTurnContexts(fixture, replayed.slice(0, questionIndex)),
-            ...replayed.slice(questionIndex).map((m, i) =>
-                i === 0 ? { ...m, metadata: { ...((m.metadata as object | undefined) ?? {}), turnContext: block } } : m,
-            ),
-        ];
-        return { system, messages: await finalAnswerMessages(withTurnContext(messages)) };
-    },
+type Stage1Options = {
+    /** Cap on the tokens of one stored search result (the production cap measure). */
+    capTokens?: number;
+    /** The production dedupe step over the model messages. */
+    dedupe?: boolean;
 };
 
-export const ARMS: Record<"today" | "stage1", Arm> = { today, stage1 };
+async function buildStage1(fixture: Fixture, options: Stage1Options = {}): Promise<ArmRequest> {
+    const inputs = replayInputs(fixture);
+    const system = buildSystemPrompt({
+        instructions: inputs.instructions,
+        approvalGuardrail: APPROVAL_GUARDRAIL,
+        contextCitationBlock: inputs.contextCitation ? CONTEXT_CITATION_BLOCK : undefined,
+    });
+    const block = buildTurnContext({
+        now: inputs.askedAt,
+        memoryContext: inputs.memoryBlock || undefined,
+        answerLanguage: inputs.answerLanguage || undefined,
+    });
+    // The cut user message sits right after the history (replayMessages keeps that order).
+    const questionIndex = fixture.history.length;
+    const replayed = replayMessages(fixture, true, options.capTokens);
+    const messages = [
+        ...withHistoryTurnContexts(fixture, replayed.slice(0, questionIndex)),
+        ...replayed.slice(questionIndex).map((m, i) =>
+            i === 0 ? { ...m, metadata: { ...((m.metadata as object | undefined) ?? {}), turnContext: block } } : m,
+        ),
+    ];
+    return { system, messages: await finalAnswerMessages(withTurnContext(messages), options.dedupe) };
+}
+
+const stage1: Arm = { id: "stage1", build: (fixture) => buildStage1(fixture) };
+
+// ---------------------------------------------------------------------------------------------
+// Stage 2a arms, all on the stage 1 request: the search-result cap (the cap acts inside the
+// tool-output conversion), the dedupe step (afterwards, on the model messages), and both in the
+// production order.
+// ---------------------------------------------------------------------------------------------
+
+const cap20k: Arm = { id: "cap20k", build: (fixture) => buildStage1(fixture, { capTokens: DEFAULT_MEASURES.search_result_cap_tokens }) };
+const dedupe: Arm = { id: "dedupe", build: (fixture) => buildStage1(fixture, { dedupe: true }) };
+const stage2a: Arm = {
+    id: "stage2a",
+    build: (fixture) => buildStage1(fixture, { capTokens: DEFAULT_MEASURES.search_result_cap_tokens, dedupe: true }),
+};
+
+export const ARMS: Record<"today" | "stage1" | "cap20k" | "dedupe" | "stage2a", Arm> = { today, stage1, cap20k, dedupe, stage2a };

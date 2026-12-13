@@ -7,8 +7,14 @@ import type { Fixture } from "./fixture";
 import { assignSides, swapSides } from "./judge";
 import { formatSummary, passes } from "./report";
 import {
+    GatewayBudgetExhausted,
+    BudgetStop,
+    DEFAULT_ESTIMATE_EUR,
     MAX_CONSECUTIVE_ERRORS,
     MissingCostError,
+    createCaller,
+    isRateLimitError,
+    isTimeoutError,
     costFromHeaders,
     readResultLines,
     readSwappedFile,
@@ -16,6 +22,7 @@ import {
     swappedFileFor,
     summarizeResults,
     type Generate,
+    type Generated,
     type Judge,
     type LoopInput,
 } from "./run-loop";
@@ -81,7 +88,7 @@ test("the loop stops cleanly, without calling generate, when the budget cannot c
     expect(judge).not.toHaveBeenCalled();
 });
 
-test("after the first call the estimate is the largest single call seen so far", async () => {
+test("after the first call the estimate is the average of the recent calls times 1.5", async () => {
     const budget = createBudget(path.join(dir, "budget.json"), 1);
     // Each call costs 0.4 EUR (0.4348 USD at 0.92): the first two fit, a third would reach 1.2.
     const generate: Generate = async () => ({ text: "a", costUsd: 0.4 / 0.92 });
@@ -114,14 +121,14 @@ test("a failing call is recorded as an error line and the loop continues; 5 erro
     // Fixture 1 fails on its first call, fixture 2 succeeds.
     const generate: Generate = async () => {
         n += 1;
-        if (n === 1) throw new Error("gateway timeout");
+        if (n === 1) throw new Error("gateway exploded");
         return { text: "a", costUsd: 0.01 };
     };
     const input = makeInput({ fixtures: [fixture(1), fixture(2)], generate });
     const outcome = await runLoop(input);
     expect(outcome).toMatchObject({ done: 1, errors: 1, stopped: "complete" });
     const lines = fs.readFileSync(input.resultsFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-    expect(lines[0]).toMatchObject({ id: fixture(1).id, error: "gateway timeout" });
+    expect(lines[0]).toMatchObject({ id: fixture(1).id, error: "gateway exploded" });
     expect(lines[1]).toMatchObject({ id: fixture(2).id, verdict: "tie" });
 
     const failing = makeInput({
@@ -171,15 +178,15 @@ describe("crash window: spend is booked before the call", () => {
         };
         await runLoop(makeInput({ fixtures: [fixture(1)], generate }));
         expect(seen[0]).toBe(0.5);
-        // The second call reserves the largest cost seen so far, on top of the first call's actual cost.
-        expect(seen[1]).toBeCloseTo(0.092 + 0.092, 10);
+        // The second call reserves 1.5 times the average cost so far, on top of the first call's actual cost.
+        expect(seen[1]).toBeCloseTo(0.092 + 0.092 * 1.5, 10);
     });
 
-    test("a throw after the gateway billed (timeout, 5xx) leaves the reservation booked", async () => {
+    test("a throw after the gateway billed (5xx) leaves the reservation booked", async () => {
         const input = makeInput({
             fixtures: [fixture(1)],
             generate: async () => {
-                throw new Error("504 gateway timeout");
+                throw new Error("502 bad gateway");
             },
         });
         await runLoop(input);
@@ -309,15 +316,20 @@ describe("both judging orders", () => {
         expect(input.budget.spentEur()).toBeCloseTo(line!.costEur.total, 10);
     });
 
-    test("the swapped judge call needs budget too: the run stops between the two judge calls and writes no line", async () => {
-        // Each call costs 0.3 EUR; with a cap of 1.0 the fourth call (the swapped judge) cannot be reserved.
-        const budget = createBudget(path.join(dir, "budget.json"), 1);
-        const judge = jest.fn<ReturnType<Judge>, Parameters<Judge>>(async () => ({ text: "TIE", costUsd: 0.3 / 0.92 }));
-        const input = makeInput({ fixtures: [fixture(1)], budget, generate: async () => ({ text: "a", costUsd: 0.3 / 0.92 }), judge });
+    test("the cap holds with unevenly priced calls: the run stops before an answer whose reservation no longer fits", async () => {
+        // Answers cost 0.4 EUR, judge calls 0.01. Fixture 1: 0.5 + 0.6 reserved for the answers, the judge
+        // reserves the default 0.5, then 0.015: 0.81 spent. Fixture 2: the first answer reserves 0.6 (1.41 <= 1.5),
+        // the second would reach 1.81 > 1.5, so the run stops before it and writes no line for fixture 2.
+        const budget = createBudget(path.join(dir, "budget.json"), 1.5);
+        const generate = jest.fn<ReturnType<Generate>, Parameters<Generate>>(async () => ({ text: "a", costUsd: 0.4 / 0.92 }));
+        const judge = jest.fn<ReturnType<Judge>, Parameters<Judge>>(async () => ({ text: "TIE", costUsd: 0.01 / 0.92 }));
+        const input = makeInput({ fixtures: [fixture(1), fixture(2)], budget, generate, judge });
         const outcome = await runLoop(input);
-        expect(outcome).toMatchObject({ done: 0, stopped: "budget" });
-        expect(judge).toHaveBeenCalledTimes(1);
-        expect(readResultLines(input.resultsFile)).toEqual([]);
+        expect(outcome).toMatchObject({ done: 1, stopped: "budget" });
+        expect(generate).toHaveBeenCalledTimes(3);
+        expect(judge).toHaveBeenCalledTimes(2);
+        expect(readResultLines(input.resultsFile)).toHaveLength(1);
+        expect(budget.spentEur()).toBeLessThanOrEqual(1.5);
     });
 
     test("an unparseable reply to the swapped call is an error line", async () => {
@@ -416,5 +428,202 @@ describe("the A/A control (the same layout on both sides)", () => {
         const [line] = readResultLines(input.resultsFile);
         expect(line!.citations).toEqual({ ok: true, missing: [] });
         expect(line!.identifiers.candidateLoss.ok).toBe(true);
+    });
+});
+
+describe("spend accounting of the caller", () => {
+    const apiError = (message: string, statusCode?: number) => Object.assign(new Error(message), statusCode === undefined ? {} : { statusCode });
+    const ok = (costUsd: number): Generated => ({ text: "a", costUsd });
+    const newBudget = (cap = 100) => createBudget(path.join(dir, "caller-budget.json"), cap);
+
+    test("a 429 releases its reservation, by status code or by the gateway's text; other failures keep it", async () => {
+        for (const error of [
+            apiError("Too many requests", 429),
+            apiError("litellm.RateLimitError: quota"),
+            apiError("RESOURCE_EXHAUSTED: Quota exceeded"),
+            Object.assign(new Error("Failed after 3 attempts"), { lastError: apiError("x", 429) }),
+        ]) {
+            const budget = newBudget();
+            await expect(createCaller(budget, 1)("answer", async () => { throw error; })).rejects.toBe(error);
+            expect(budget.spentEur()).toBe(0);
+        }
+        const budget = newBudget();
+        await expect(createCaller(budget, 1)("answer", async () => { throw apiError("Bad gateway", 502); })).rejects.toThrow("Bad gateway");
+        expect(budget.spentEur()).toBe(DEFAULT_ESTIMATE_EUR);
+        expect(isRateLimitError(new Error("fine"))).toBe(false);
+    });
+
+    test("the reservation is the larger of 1.5 x the mean and the largest cost of the last 10; an expensive call ages out of the window", async () => {
+        const budget = newBudget();
+        const call = createCaller(budget, 1);
+        const reserved: number[] = [];
+        const next = (cost: number) => call("answer", async () => (reserved.push(budget.spentEur()), ok(cost)));
+        const before = () => budget.spentEur();
+
+        await next(0.01); // default estimate booked
+        let spent = before();
+        await next(5); // reserves 0.015
+        expect(reserved[1]! - spent).toBeCloseTo(0.015, 10);
+        spent = before();
+        await next(0.01); // the largest cost (5) beats 1.5 x the mean (3.76)
+        expect(reserved[2]! - spent).toBeCloseTo(5, 10);
+        // Ten cheap calls push the expensive one out of the window.
+        for (let i = 0; i < 10; i++) await next(0.01);
+        spent = before();
+        await next(0.01);
+        expect(reserved[reserved.length - 1]! - spent).toBeCloseTo(0.015, 10);
+        expect(reserved[0]).toBe(DEFAULT_ESTIMATE_EUR);
+    });
+
+    test("a timeout is retried once after the pause; the first reservation stays booked and the retry reserves again", async () => {
+        const budget = newBudget();
+        const sleeps: number[] = [];
+        const call = createCaller(budget, 1, { sleep: async (ms) => void sleeps.push(ms) });
+        const seen: number[] = [];
+        let n = 0;
+        const out = await call("answer", async () => {
+            seen.push(budget.spentEur());
+            n += 1;
+            if (n === 1) throw Object.assign(new Error("The operation timed out"), { name: "TimeoutError" });
+            return ok(0.2);
+        });
+        expect(sleeps).toEqual([30_000]);
+        expect(seen).toEqual([DEFAULT_ESTIMATE_EUR, DEFAULT_ESTIMATE_EUR * 2]);
+        expect(out.costEur).toBeCloseTo(0.2, 10);
+        expect(budget.spentEur()).toBeCloseTo(DEFAULT_ESTIMATE_EUR + 0.2, 10);
+    });
+
+    test("a second timeout is not retried again; the text fallback and abort errors count as timeouts", async () => {
+        const budget = newBudget();
+        const sleep = jest.fn(async () => undefined);
+        let n = 0;
+        await expect(
+            createCaller(budget, 1, { sleep })("answer", async () => {
+                n += 1;
+                throw new Error("litellm.Timeout: Connection timed out");
+            }),
+        ).rejects.toThrow("Timeout");
+        expect(n).toBe(2);
+        expect(sleep).toHaveBeenCalledTimes(1);
+        expect(budget.spentEur()).toBe(DEFAULT_ESTIMATE_EUR * 2);
+        expect(isTimeoutError(Object.assign(new Error("x"), { name: "AbortError" }))).toBe(true);
+        expect(isTimeoutError(new Error("502 bad gateway"))).toBe(false);
+    });
+
+    test("a retry that the budget cannot cover stops with the budget reason", async () => {
+        const budget = newBudget(0.6);
+        const call = createCaller(budget, 1, { sleep: async () => undefined });
+        await expect(call("answer", async () => { throw new Error("Timeout"); })).rejects.toThrow(BudgetStop);
+        expect(budget.spentEur()).toBe(DEFAULT_ESTIMATE_EUR);
+    });
+
+    test("the gateway's exhausted budget stops the run at once, without a further reservation", async () => {
+        const generate = jest.fn<ReturnType<Generate>, Parameters<Generate>>(async () => {
+            throw apiError("litellm.BadRequestError: Budget has been exceeded! Current cost: 5, Max budget: 5", 400);
+        });
+        const input = makeInput({ fixtures: [fixture(1), fixture(2), fixture(3)], generate });
+        const logged: string[] = [];
+        const outcome = await runLoop({ ...input, log: (l) => logged.push(l) });
+        expect(outcome).toMatchObject({ done: 0, errors: 0, stopped: "gateway-budget" });
+        expect(generate).toHaveBeenCalledTimes(1);
+        expect(input.budget.spentEur()).toBe(0); // refused by the gateway: released
+        expect(fs.existsSync(input.resultsFile) ? fs.readFileSync(input.resultsFile, "utf8") : "").toBe("");
+        expect(logged.join("\n")).toContain("Budget has been exceeded");
+        expect(new GatewayBudgetExhausted().name).toBe("GatewayBudgetExhausted");
+    });
+
+    test("runLoop passes its injected pause to the caller", async () => {
+        const sleep = jest.fn(async () => undefined);
+        let n = 0;
+        const generate: Generate = async () => {
+            n += 1;
+            if (n === 1) throw new Error("Timeout");
+            return ok(0.1);
+        };
+        const outcome = await runLoop(makeInput({ fixtures: [fixture(1)], generate, sleep }));
+        expect(outcome).toMatchObject({ done: 1, errors: 0 });
+        expect(sleep).toHaveBeenCalledWith(30_000);
+    });
+});
+
+describe("reservations per call kind", () => {
+    const newBudget = (cap = 100) => createBudget(path.join(dir, "kind-budget.json"), cap);
+    const ok = (costUsd: number): Generated => ({ text: "a", costUsd });
+    const apiError = (message: string, statusCode?: number) => Object.assign(new Error(message), statusCode === undefined ? {} : { statusCode });
+
+    test("judge costs never lower an answer reservation: default before an answer cost exists, at least the largest answer cost after", async () => {
+        const budget = newBudget();
+        const call = createCaller(budget, 1);
+        const booked: Record<string, number> = {};
+        const spy = (label: string, cost: number) => async () => {
+            booked[label] = budget.spentEur();
+            return ok(cost);
+        };
+        for (let i = 0; i < 10; i++) await call("judge", async () => ok(0.01));
+        let before = budget.spentEur();
+        await call("answer", spy("first", 0.5));
+        expect(booked.first! - before).toBe(DEFAULT_ESTIMATE_EUR);
+        for (let i = 0; i < 10; i++) await call("judge", async () => ok(0.01));
+        before = budget.spentEur();
+        await call("answer", spy("second", 0.5));
+        expect(booked.second! - before).toBeGreaterThanOrEqual(0.5);
+        expect(booked.second! - before).toBeCloseTo(0.75, 10); // 1.5 x the mean
+    });
+
+    test("the largest cost of the window wins over 1.5 x the mean when the costs are uneven", async () => {
+        const budget = newBudget();
+        const call = createCaller(budget, 1);
+        for (const cost of [0.01, 0.01, 0.01, 0.01, 0.4]) await call("answer", async () => ok(cost)); // mean 0.088 x 1.5 = 0.132 < 0.4
+        const before = budget.spentEur();
+        let during = 0;
+        await call("answer", async () => ((during = budget.spentEur()), ok(0.01)));
+        expect(during - before).toBeCloseTo(0.4, 10);
+    });
+
+    test("judge reservations stay near judge costs after expensive answers", async () => {
+        const budget = newBudget(1.5);
+        const call = createCaller(budget, 1);
+        await call("judge", async () => ok(0.01));
+        await call("answer", async () => ok(0.5));
+        await call("answer", async () => ok(0.1)); // spent now 0.61
+        budget.add(0.8); // 0.09 left
+        let during = 0;
+        await call("judge", async () => ((during = budget.spentEur()), ok(0.01)));
+        expect(during).toBeCloseTo(1.41 + 0.015, 10);
+        // ... while an answer no longer fits under the same remaining budget.
+        await expect(call("answer", async () => ok(0.1))).rejects.toThrow(BudgetStop);
+    });
+
+    test("the gateway-budget error releases its reservation", async () => {
+        const budget = newBudget();
+        budget.add(0.2);
+        await expect(createCaller(budget, 1)("answer", async () => { throw apiError("Budget has been exceeded! Current cost: 5", 400); })).rejects.toBeInstanceOf(GatewayBudgetExhausted);
+        expect(budget.spentEur()).toBeCloseTo(0.2, 10);
+    });
+
+    test("a timeout retry that gets a 429 is released and surfaces as the error; one that gets the gateway-budget error stops", async () => {
+        const timeout = () => Object.assign(new Error("The operation timed out"), { name: "TimeoutError" });
+        const sleep = async () => undefined;
+        let budget = newBudget();
+        let n = 0;
+        await expect(
+            createCaller(budget, 1, { sleep })("answer", async () => {
+                n += 1;
+                throw n === 1 ? timeout() : apiError("Too many requests", 429);
+            }),
+        ).rejects.toThrow("Too many requests");
+        expect(n).toBe(2);
+        expect(budget.spentEur()).toBe(DEFAULT_ESTIMATE_EUR); // the first attempt stays booked, the retry is released
+
+        fs.rmSync(path.join(dir, "kind-budget.json"));
+        budget = newBudget();
+        n = 0;
+        await expect(
+            createCaller(budget, 1, { sleep })("judge", async () => {
+                n += 1;
+                throw n === 1 ? timeout() : apiError("Budget has been exceeded!", 400);
+            }),
+        ).rejects.toBeInstanceOf(GatewayBudgetExhausted);
+        expect(budget.spentEur()).toBe(DEFAULT_ESTIMATE_EUR);
     });
 });

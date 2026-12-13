@@ -1,4 +1,4 @@
-import { slimRetrievalOutput, buildRetrievalModelOutput } from "./model-output";
+import { slimRetrievalOutput, buildRetrievalModelOutput, capChunks } from "./model-output";
 
 const fullOutput = {
   chunks: [
@@ -186,7 +186,7 @@ describe("slimRetrievalOutput, step-based shape stored by the older pipeline", (
 describe("buildRetrievalModelOutput", () => {
   test("reports saved tokens for a bare output", () => {
     const seen: number[] = [];
-    const out = buildRetrievalModelOutput((n) => seen.push(n))({ result: JSON.stringify(fullOutput) });
+    const out = buildRetrievalModelOutput({ onSaved: (n) => seen.push(n) })({ result: JSON.stringify(fullOutput) });
     expect(out.type).toBe("text");
     expect(seen[0]).toBeGreaterThan(0);
   });
@@ -203,11 +203,125 @@ describe("buildRetrievalModelOutput", () => {
 
   test("plain-message results, strings and nullish outputs get default encoding without calling onSaved", () => {
     const onSaved = jest.fn();
-    const fn = buildRetrievalModelOutput(onSaved);
+    const fn = buildRetrievalModelOutput({ onSaved });
     expect(fn({ result: "The user must preselect items" })).toEqual({ type: "json", value: { result: "The user must preselect items" } });
     expect(fn("plain")).toEqual({ type: "text", value: "plain" });
     expect(fn(undefined)).toEqual({ type: "json", value: null });
     expect(fn({ toolCallId: "t", input: {}, output: undefined })).toEqual({ type: "json", value: null });
     expect(onSaved).not.toHaveBeenCalled();
+  });
+});
+
+describe("search result cap", () => {
+  const scored = (n: number, size = 400) =>
+    Array.from({ length: n }, (_, i) => ({
+      chunk_content: `hit${i}-`.padEnd(size, "x"),
+      chunk_id: `c${i}`,
+      chunk_index: i,
+      item_id: `i${i}`,
+      rerank_score: 1 - i * 0.05,
+    }));
+  const raw = (chunks: unknown[], extra: object = {}) => JSON.stringify({ chunks, ...extra });
+  const NOTE = (n: number) =>
+    `${n} lower-ranked hits were left out to save tokens. Search again with a narrower query if the answer is not in the hits above.`;
+  const ids = (text: string) => JSON.parse(text).chunks.map((c: any) => c.chunk_id);
+
+  test("keeps the best hits in original order and says how many were left out", () => {
+    // Best scores are not first: shuffle so rank order differs from list order.
+    const base = scored(10);
+    const order = [3, 0, 7, 1, 9, 2, 5, 4, 8, 6];
+    const chunks = order.map((i) => base[i]);
+    const four = chunks.filter((c) => ["c0", "c1", "c2", "c3"].includes(c.chunk_id));
+    const cap = Math.ceil(JSON.stringify(four.map(({ rerank_score, ...c }) => c)).length / 4);
+    const out = slimRetrievalOutput(raw(chunks), { capTokens: cap });
+    const parsed = JSON.parse(out.text);
+    expect(ids(out.text)).toEqual(["c3", "c0", "c1", "c2"]);
+    expect(parsed.omitted_hits).toBe(6);
+    expect(parsed.omitted_note).toBe(NOTE(6));
+    expect(Object.keys(parsed)).toEqual(["chunks", "omitted_hits", "omitted_note"]);
+    expect(out.cappedChars).toBeGreaterThan(0);
+  });
+
+  test("unscored chunks survive scored ones", () => {
+    const chunks = [...scored(5), { chunk_content: "memory ".padEnd(400, "m"), chunk_id: "mem", chunk_index: 9 }];
+    const cap = Math.ceil(JSON.stringify(chunks.slice(0, 3).map(({ rerank_score, ...c }: any) => c)).length / 4);
+    const out = slimRetrievalOutput(raw(chunks), { capTokens: cap });
+    expect(ids(out.text)).toContain("mem");
+    expect(ids(out.text)).toEqual(["c0", "c1", "mem"]);
+  });
+
+  test("legacy step-shaped results without scores drop from the end", () => {
+    const chunks = scored(8).map(({ rerank_score, ...c }) => c);
+    const cap = Math.ceil(JSON.stringify(chunks.slice(0, 5)).length / 4);
+    const out = slimRetrievalOutput(JSON.stringify({ chunks: [], steps: [{ name: "s", chunks }] }), { capTokens: cap });
+    expect(ids(out.text)).toEqual(["c0", "c1", "c2", "c3", "c4"]);
+    expect(JSON.parse(out.text).omitted_hits).toBe(3);
+  });
+
+  test("equal scores drop the later chunk first", () => {
+    const chunks = scored(6).map((c) => ({ ...c, rerank_score: 0.5 }));
+    const cap = Math.ceil(JSON.stringify(chunks.slice(0, 4).map(({ rerank_score, ...c }) => c)).length / 4);
+    expect(ids(slimRetrievalOutput(raw(chunks), { capTokens: cap }).text)).toEqual(["c0", "c1", "c2", "c3"]);
+  });
+
+  test("never drops below 3 chunks", () => {
+    const out = slimRetrievalOutput(raw(scored(8)), { capTokens: 1 });
+    expect(ids(out.text)).toEqual(["c0", "c1", "c2"]);
+    expect(JSON.parse(out.text).omitted_hits).toBe(5);
+  });
+
+  test("a single chunk larger than the cap is kept whole", () => {
+    const one = scored(1, 8000);
+    const out = slimRetrievalOutput(raw(one), { capTokens: 100 });
+    expect(JSON.parse(out.text).chunks[0].chunk_content).toBe(one[0]!.chunk_content);
+    expect(JSON.parse(out.text).omitted_hits).toBeUndefined();
+  });
+
+  test("no cap, or nothing to omit, gives the same bytes as before", () => {
+    const input = raw(scored(6));
+    const plain = slimRetrievalOutput(input);
+    expect(slimRetrievalOutput(input, {}).text).toBe(plain.text);
+    expect(slimRetrievalOutput(input, { capTokens: 1_000_000 })).toEqual(plain);
+    expect(plain).not.toHaveProperty("cappedChars");
+    expect(slimRetrievalOutput(JSON.stringify(fullOutput), { capTokens: 1 }).text).toBe(
+      slimRetrievalOutput(JSON.stringify(fullOutput)).text,
+    );
+  });
+
+  test("the same input and cap give identical text", () => {
+    const input = raw(scored(10));
+    expect(slimRetrievalOutput(input, { capTokens: 300 }).text).toBe(slimRetrievalOutput(input, { capTokens: 300 }).text);
+  });
+
+  test("savedChars from slimming and cappedChars from the cap are reported separately", () => {
+    const chunks = scored(8).map((c) => ({ ...c, junk: "j".repeat(200) }));
+    const out = slimRetrievalOutput(raw(chunks), { capTokens: 300 });
+    const slimmedOnly = slimRetrievalOutput(raw(chunks));
+    expect(out.savedChars).toBe(slimmedOnly.savedChars);
+    expect(out.cappedChars).toBeGreaterThan(0);
+  });
+
+  test("the model output hook reports capped tokens", () => {
+    const seen: number[] = [];
+    const out = buildRetrievalModelOutput({ onCapped: (n) => seen.push(n), capTokens: 300 })({ result: raw(scored(10)) });
+    expect(JSON.parse((out as any).value).omitted_hits).toBeGreaterThan(0);
+    expect(seen[0]).toBeGreaterThan(0);
+  });
+
+  test("a cap that would send more characters than it saves keeps every hit", () => {
+    const chunks = [
+      ...[0, 1, 2].map((i) => ({ chunk_content: `big${i}-`.padEnd(7000, "x"), chunk_id: `c${i}`, rerank_score: 0.9 - i * 0.01 })),
+      { chunk_content: "tiny".padEnd(40, "y"), chunk_id: "c3", rerank_score: 0.1 },
+    ];
+    const uncapped = slimRetrievalOutput(raw(chunks));
+    const out = slimRetrievalOutput(raw(chunks), { capTokens: 5000 });
+    expect(out.text).toBe(uncapped.text);
+    expect(out).not.toHaveProperty("cappedChars");
+    expect(JSON.parse(out.text)).not.toHaveProperty("omitted_hits");
+    expect(ids(out.text)).toEqual(["c0", "c1", "c2", "c3"]);
+  });
+
+  test("capChunks with an empty list does nothing", () => {
+    expect(capChunks([], 10)).toEqual({ chunks: [], omitted: 0, savedChars: 0 });
   });
 });

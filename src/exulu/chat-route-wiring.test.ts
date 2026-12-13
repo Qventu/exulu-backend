@@ -45,3 +45,11 @@ describe("chat route — chat-list activity stamps", () => {
     expect(source().split("markSessionIdle(db, headers.session as string)").length - 1).toBe(3);
   });
 });
+
+describe("chat route - savings ledger", () => {
+  it("passes the turn's input tokens to recordLedgerStatistics", () => {
+    const call = source().match(/await recordLedgerStatistics\(\{[\s\S]*?\}\);/);
+    expect(call).not.toBeNull();
+    expect(call![0]).toContain("inputTokens: metadata?.inputTokens,");
+  });
+});

@@ -301,6 +301,10 @@ const agentsSchema: ExuluTableDefinition = {
       type: "json", // MemoryConfig (src/exulu/memory/config.ts); null = defaults
     },
     {
+      name: "session_optimization",
+      type: "json", // AgentSetting (ee/session-optimization/resolve.ts); null = follow the instance setting
+    },
+    {
       name: "model",
       type: "text",
     },

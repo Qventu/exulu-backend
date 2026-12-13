@@ -135,29 +135,123 @@ export function summarizeResults(set: string, resultsFile: string, fixtureIds: I
 export const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, "_");
 const userText = (message: UIMessage): string => answerText(message);
 
-export type StopReason = "complete" | "budget" | "errors" | "missing-cost";
+export type StopReason = "complete" | "budget" | "errors" | "missing-cost" | "gateway-budget";
 
 /** Thrown by a caller when the budget cannot cover the next call. */
 export class BudgetStop extends Error {}
 
+/** The gateway's own budget (key, user or team) is used up: every further call would be refused. */
+export class GatewayBudgetExhausted extends Error {
+    constructor() {
+        super("The gateway reports its own budget as exhausted (\"Budget has been exceeded\"): stopping.");
+        this.name = "GatewayBudgetExhausted";
+    }
+}
+
+/** Reservation before the first real call costs are known. */
+export const RESERVATION_WINDOW = 10;
+export const RESERVATION_FACTOR = 1.5;
+/** Pause before the single retry of a timed-out call. */
+export const TIMEOUT_RETRY_PAUSE_MS = 30_000;
+
+/** The error and its causes (the AI SDK wraps the last failure of its retries in `lastError`/`cause`). */
+function errorChain(error: unknown): unknown[] {
+    const chain: unknown[] = [];
+    let current: unknown = error;
+    for (let i = 0; i < 5 && current && typeof current === "object"; i++) {
+        chain.push(current);
+        const e = current as { cause?: unknown; lastError?: unknown };
+        current = e.cause ?? e.lastError;
+    }
+    return chain.length ? chain : [error];
+}
+
+const messageOf = (e: unknown): string => (e instanceof Error ? e.message : typeof e === "string" ? e : (e as { message?: unknown } | null)?.message?.toString() ?? "");
+
+const statusOf = (e: unknown): number | undefined => {
+    const o = e as { statusCode?: unknown; status?: unknown } | null;
+    const raw = o?.statusCode ?? o?.status;
+    return typeof raw === "number" ? raw : undefined;
+};
+
+/** HTTP 429 from the AI SDK (statusCode) or the gateway's text ("RateLimitError", "RESOURCE_EXHAUSTED"). */
+export function isRateLimitError(error: unknown): boolean {
+    return errorChain(error).some((e) => statusOf(e) === 429 || /RateLimitError|RESOURCE_EXHAUSTED/.test(messageOf(e)));
+}
+
+/** The SDK's timeout/abort error (or a 408/504), or LiteLLM's "Timeout" text. */
+export function isTimeoutError(error: unknown): boolean {
+    return errorChain(error).some((e) => {
+        const name = (e as { name?: unknown } | null)?.name;
+        const status = statusOf(e);
+        return name === "TimeoutError" || name === "AbortError" || status === 408 || status === 504 || /timeout|timed out/i.test(messageOf(e));
+    });
+}
+
+export const isGatewayBudgetError = (error: unknown): boolean => errorChain(error).some((e) => /Budget has been exceeded/i.test(messageOf(e)));
+
+/** Answer generations and judge calls differ a lot in price, so each kind reserves from its own costs. */
+export type CallKind = "answer" | "judge";
+
+export type CallerOptions = {
+    /** The pause before the timeout retry; injected so tests do not wait. */
+    sleep?: (ms: number) => Promise<void>;
+};
+
 /**
- * The budgeted call wrapper shared by the replay loops. The estimate (the largest single call so
- * far, or DEFAULT_ESTIMATE_EUR) is booked as spent BEFORE the call and reconciled to the real cost
- * after it. If anything throws in between (a crash, a timeout, a 5xx, an unusable cost), the
- * reservation stays booked: the gateway may have billed, so the cap errs on the safe side.
+ * The budgeted call wrapper shared by the replay loops. The estimate (per call kind: the larger of RESERVATION_FACTOR times the average and the largest of the last
+ * RESERVATION_WINDOW real costs, or DEFAULT_ESTIMATE_EUR before the kind has a cost) is booked as spent BEFORE the call and reconciled to the real cost after it. If anything
+ * throws in between (a crash, a 5xx, an unusable cost), the reservation stays booked: the gateway
+ * may have billed, so the cap errs on the safe side. Exceptions: HTTP 429 releases it (a
+ * rate-limited call is not billed); a timeout is retried once after a pause, keeping the first
+ * reservation and reserving again; the gateway's own exhausted budget stops the run and releases the reservation too.
  */
-export function createCaller(budget: Budget, usdEur: number): (fn: () => Promise<Generated>) => Promise<{ result: Generated; costEur: number }> {
-    let largestCallEur = 0;
-    return async (fn) => {
-        const reserved = largestCallEur || DEFAULT_ESTIMATE_EUR;
+export function createCaller(
+    budget: Budget,
+    usdEur: number,
+    options: CallerOptions = {},
+): (kind: CallKind, fn: () => Promise<Generated>) => Promise<{ result: Generated; costEur: number }> {
+    const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    const windows: Record<CallKind, number[]> = { answer: [], judge: [] };
+    const reservation = (kind: CallKind): number => {
+        const recent = windows[kind];
+        if (!recent.length) return DEFAULT_ESTIMATE_EUR;
+        return Math.max((recent.reduce((a, b) => a + b, 0) / recent.length) * RESERVATION_FACTOR, Math.max(...recent));
+    };
+
+    const attempt = async (kind: CallKind, fn: () => Promise<Generated>) => {
+        const reserved = reservation(kind);
         if (!budget.canSpend(reserved)) throw new BudgetStop();
         budget.add(reserved);
-        const result = await fn();
+        let result: Generated;
+        try {
+            result = await fn();
+        } catch (error) {
+            // Refused by the gateway (429 or its own budget): nothing was billed, so the reservation is released.
+            if (isGatewayBudgetError(error)) {
+                budget.reconcile(reserved, 0);
+                throw new GatewayBudgetExhausted();
+            }
+            if (isRateLimitError(error)) budget.reconcile(reserved, 0);
+            throw error;
+        }
         const costEur = result.costUsd * usdEur;
         if (!Number.isFinite(costEur) || costEur <= 0) throw new MissingCostError();
         budget.reconcile(reserved, costEur);
-        largestCallEur = Math.max(largestCallEur, costEur);
+        windows[kind].push(costEur);
+        if (windows[kind].length > RESERVATION_WINDOW) windows[kind].shift();
         return { result, costEur };
+    };
+
+    return async (kind, fn) => {
+        try {
+            return await attempt(kind, fn);
+        } catch (error) {
+            if (!isTimeoutError(error) || isRateLimitError(error)) throw error;
+            // A retry after a 504 can bill twice; it is bounded to one extra reservation.
+            await sleep(TIMEOUT_RETRY_PAUSE_MS);
+            return attempt(kind, fn);
+        }
     };
 }
 
@@ -181,6 +275,8 @@ export type LoopInput = {
     storedBaseline?: (fixture: Fixture) => string | undefined;
     /** Progress output: ids and counts only, never fixture content. */
     log?: (line: string) => void;
+    /** The pause before a timeout retry (default: a real 30 s wait). */
+    sleep?: CallerOptions["sleep"];
 };
 
 export type LoopOutcome = { done: number; skipped: number; errors: number; stopped: StopReason };
@@ -192,7 +288,7 @@ export async function runLoop(input: LoopInput): Promise<LoopOutcome> {
     fs.mkdirSync(answersDir, { recursive: true });
     const already = new Set(readResultLines(resultsFile).map((l) => l.id));
 
-    const call = createCaller(budget, usdEur);
+    const call = createCaller(budget, usdEur, { sleep: input.sleep });
     let done = 0;
     let skipped = 0;
     let errors = 0;
@@ -212,9 +308,9 @@ export async function runLoop(input: LoopInput): Promise<LoopOutcome> {
                 if (stored === undefined) throw new Error("No stored baseline answer to reuse for this fixture.");
                 base = { result: { text: stored, costUsd: 0 }, costEur: 0 };
             } else {
-                base = await call(() => input.generate(baseRequest, usedModel));
+                base = await call("answer", () => input.generate(baseRequest, usedModel));
             }
-            const cand = await call(() => input.generate(candRequest, usedModel));
+            const cand = await call("answer", () => input.generate(candRequest, usedModel));
 
             const citations = citationCheck(base.result.text, candRequest, baseRequest);
             const identifiers = {
@@ -225,14 +321,14 @@ export async function runLoop(input: LoopInput): Promise<LoopOutcome> {
             const sides = assignSides(fixture.id);
             const answers = { baseline: base.result.text, candidate: cand.result.text };
             const prompt = buildJudgePrompt({ context: buildJudgeContext(fixture.history), question: userText(fixture.userMessage), a: answers[sides.a], b: answers[sides.b] });
-            const judged = await call(() => input.judge(prompt, input.judgeModel));
+            const judged = await call("judge", () => input.judge(prompt, input.judgeModel));
             const verdict = parseVerdict(judged.result.text, sides);
             if (verdict === null) throw new Error("The judge reply was not A, B or TIE.");
 
             // The same pair again with A and B exchanged, so the judge's lean to one side cancels.
             const swappedSides = swapSides(sides);
             const swappedPrompt = buildJudgePrompt({ context: buildJudgeContext(fixture.history), question: userText(fixture.userMessage), a: answers[swappedSides.a], b: answers[swappedSides.b] });
-            const judgedSwapped = await call(() => input.judge(swappedPrompt, input.judgeModel));
+            const judgedSwapped = await call("judge", () => input.judge(swappedPrompt, input.judgeModel));
             const verdictSwapped = parseVerdict(judgedSwapped.result.text, swappedSides);
             if (verdictSwapped === null) throw new Error("The judge reply was not A, B or TIE.");
 
@@ -265,6 +361,10 @@ export async function runLoop(input: LoopInput): Promise<LoopOutcome> {
             if (error instanceof BudgetStop) {
                 log("[replay] stopping: the budget cannot cover the next call.");
                 return { done, skipped, errors, stopped: "budget" };
+            }
+            if (error instanceof GatewayBudgetExhausted) {
+                log(`[replay] stopping: ${error.message}`);
+                return { done, skipped, errors, stopped: "gateway-budget" };
             }
             if (error instanceof MissingCostError) {
                 log(`[replay] stopping: ${error.message}`);

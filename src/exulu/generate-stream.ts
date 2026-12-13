@@ -1,4 +1,5 @@
 import type { User } from "@EXULU_TYPES/models/user";
+import { OPTIMIZATION_OFF, type ResolvedOptimization } from "@EE/session-optimization/resolve";
 import { classifyFilePart } from "./file-part";
 import { dropEmptyMessages } from "./stored-messages";
 import { mayResignStoredFileKey, resolveFreshFileUrl } from "./stored-file-url";
@@ -24,6 +25,7 @@ import type { ExuluContext } from "./context.ts";
 import { contextGuard, composePrepareSteps } from "./context-guard";
 import { createTurnLedger, type TurnLedger, ledgerStep, estimateToolTokens } from "./optimization-ledger";
 import { estimateTokens } from "./context-budget";
+import { dedupeSearchHitsStep } from "@EE/session-optimization/dedupe-search-hits";
 import type { ExuluConfig } from "./app";
 import type { ExuluTool } from "./tool";
 import type { ExuluSkill } from "@EXULU_TYPES/skill";
@@ -790,6 +792,7 @@ export const generateStream = async ({
     routineRun,
     modelProvider,
     modelUpstream,
+    optimization = OPTIMIZATION_OFF,
 }: {
     user?: User;
     session?: string;
@@ -819,6 +822,8 @@ export const generateStream = async ({
     modelProvider?: string;
     /** The catalog entry's upstream model name; tells a Bedrock/Vertex-hosted Claude from a router alias. */
     modelUpstream?: string;
+    /** The turn's resolved session optimization (chat route only); defaults to off. */
+    optimization?: ResolvedOptimization;
 }): Promise<{
     stream: ReturnType<typeof streamText>;
     originalMessages: UIMessage[];
@@ -1021,7 +1026,11 @@ export const generateStream = async ({
         routineHandleFactory,
         resolvedProject,
         inRoutineRun,
-        { onRetrievalSaved: (n, toolCallId) => ledger.addResident("slim_search_output", n, toolCallId) },
+        {
+            onRetrievalSaved: (n, toolCallId) => ledger.addResident("slim_search_output", n, toolCallId),
+            onRetrievalCapped: (n, toolCallId) => ledger.addResident("search_result_cap", n, toolCallId),
+            retrievalCapTokens: optimization.enabled && optimization.measures.search_result_cap_enabled ? optimization.measures.search_result_cap_tokens : undefined,
+        },
     )
     console.log("[EXULU] Converted tools", Object.keys(tools));
 
@@ -1105,8 +1114,10 @@ export const generateStream = async ({
         // Log only — throwing here crashed the process (see stream-error.ts).
         onError: onChatStreamError,
         // todo allow configuring the step budget per skill
+        // With the dedupe measure the step runs after contextGuard, so a result the guard collapsed is not a
+        // target of a reference; ledgerStep only counts steps and does not depend on its place.
         // cacheMarkerStep last: it marks the step's final last message, after every other step ran.
-        prepareStep: composePrepareSteps(ledgerStep(ledger), contextGuard(contextWindow), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard(), cacheMarkerStep(cacheTarget)) as never,
+        prepareStep: composePrepareSteps(...(optimization.enabled && optimization.measures.dedupe_search_hits ? [contextGuard(contextWindow), dedupeSearchHitsStep(ledger), ledgerStep(ledger)] : [ledgerStep(ledger), contextGuard(contextWindow)]), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard(), cacheMarkerStep(cacheTarget)) as never,
         stopWhen: [stepCountIs(turnBudget), hasToolCall("image_generation")],
     });
 
