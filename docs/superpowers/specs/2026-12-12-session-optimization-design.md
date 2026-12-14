@@ -524,6 +524,35 @@ Not done: the replay evaluation of the two measures (no budget; arms `cap20k`, `
 `stage2a` exist in `scripts/replay-eval/`). Rollout order: backend, schema update, then
 frontend.
 
+## Stage 2a evaluation: repeated search hits (2026-12-13/14)
+
+Baseline `stage1`, candidate `dedupe` (Stage 1 plus the repeated-hits measure). Judge
+`vertex-gemini-3.8-flash`, every pair in both orders, a verdict counts only when both agree.
+The size-per-search measure was not evaluated; it ships off (see "Stage 2a as built").
+
+| Set | n | stage1 wins | dedupe wins | ties | citation failures | identifier loss (dedupe / stage1 / both) | input tokens |
+|---|---|---|---|---|---|---|---|
+| ALGI multi-turn | 160 | 28 | 33 | 99 | 0 | 64 / 59 / 35 | -10.2 % overall, -16.3 % in the 76 fixtures whose request shrinks |
+| Newlift retrieval, only the fixtures in which the measure replaces a hit | 63 of 63 | 11 | 12 | 40 | 0 | 46 / 44 / 35 | -23.7 % |
+
+Reading:
+
+- No quality loss in either set: wins are balanced, no citation failure, no error.
+- Identifier rule: the fixed 3-point limit flagged both sets (3.1 and 3.2 points). An offline
+  check on the ALGI answers and rebuilt requests showed noise: no missing identifier was
+  removed from the request; identifiers that sit in replaced hits are missing 16 times with
+  the measure and 20 times without it. Daniel approved (2026-12-14) the same noise term as
+  for the lead rule: fail only when difference - 1.645 * standard error exceeds 3 points
+  (`identifierLossStats`). Standard errors: ALGI 4.5, Newlift 7.1 points; both sets pass it.
+- ALGI passes the full rule. The Newlift set is below 150 fixtures by design: only 63 of the
+  320 retrieval fixtures contain a repeated hit, and the others send the same request with
+  and without the measure. Its input saving is that of affected turns, not the instance
+  average (offline estimate: about -8 % of request size across all retrieval fixtures).
+- Cost: EUR 56.73 (ALGI 13.52, Newlift 43.21); budget book at EUR 156.60. The Newlift run
+  needed two gateway keys because the first one hit its gateway budget after 32 fixtures.
+
+Result: the repeated-hits measure stays on by default.
+
 ## Roadmap
 
 - **Memory blocks in the history.** With memory on, every earlier user message keeps the
