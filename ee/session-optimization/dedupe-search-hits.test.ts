@@ -183,6 +183,57 @@ describe("dedupeSearchHits", () => {
     expect(outputOf(out.messages[1]!).chunks[0].chunk_content).toBe(hit("a").chunk_content);
   });
 
+  describe("shortened hits (collapsed: true)", () => {
+    const shortened = (h: ReturnType<typeof hit>) => ({
+      collapsed: true,
+      chunk_id: h.chunk_id,
+      item_id: h.item_id,
+      item_name: h.item_name,
+      preview: h.chunk_content.slice(0, 200),
+    });
+
+    test("a shortened hit gets no hit_ref, is never a target and passes through unchanged", () => {
+      const s = shortened(hit("a"));
+      const first = toolMessage([s, hit("b")], "c1");
+      const second = toolMessage([hit("a"), hit("b")], "c2");
+      const out = dedupeSearchHits([user, first, second]);
+      const firstChunks = outputOf(out.messages[1]!).chunks;
+      expect(firstChunks[0]).toEqual(s);
+      expect(firstChunks[0].hit_ref).toBeUndefined();
+      // the full "a" in the second result is not replaced by a reference to the shortened one
+      const secondChunks = outputOf(out.messages[2]!).chunks;
+      expect(secondChunks[0]).toEqual({ hit_ref: sha8(hit("a").chunk_content), ...hit("a") });
+      // "b" is a real repeat of a full hit
+      expect(secondChunks[1]).toMatchObject({ same_as: sha8(hit("b").chunk_content) });
+      expect(out.replaced).toBe(1);
+    });
+
+    test("a later full hit with the same content as a shortened one stays whole and becomes the original", () => {
+      const first = toolMessage([shortened(hit("a"))], "c1");
+      const second = toolMessage([hit("a")], "c2");
+      const third = toolMessage([hit("a")], "c3");
+      const out = dedupeSearchHits([user, first, second, third]);
+      expect(outputOf(out.messages[2]!).chunks[0]).toEqual({ hit_ref: sha8(hit("a").chunk_content), ...hit("a") });
+      expect(outputOf(out.messages[3]!).chunks[0]).toMatchObject({ same_as: sha8(hit("a").chunk_content) });
+      expect(out.replaced).toBe(1);
+    });
+
+    test("a result made only of shortened hits is returned byte-identical", () => {
+      const message = toolMessage(JSON.stringify({ chunks: [shortened(hit("a")), shortened(hit("b"))], collapsed_note: "n" }), "c1");
+      const out = dedupeSearchHits([user, message]);
+      expect(out.messages[1]).toBe(message);
+      expect(out.messages).toEqual([user, message]);
+      expect(out.savedChars).toBe(0);
+    });
+
+    test("a mix of shortened hits and references is also left alone", () => {
+      const ref = { same_as: "habcdef01", note: "n" };
+      const message = toolMessage(JSON.stringify({ chunks: [shortened(hit("a")), ref] }), "c1");
+      const out = dedupeSearchHits([user, message]);
+      expect(out.messages[1]).toBe(message);
+    });
+  });
+
   test("a reference longer than the hit is not written", () => {
     const tiny = { chunk_content: "ok" };
     expect(dedupeSearchHits([toolMessage([tiny], "c1"), toolMessage([tiny], "c2")]).replaced).toBe(0);
