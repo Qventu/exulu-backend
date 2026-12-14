@@ -17,7 +17,7 @@ export const COLLAPSE_NOTE =
 export type CollapseOptions = { keepTurns: number };
 
 function outputText(output: { type?: string; value?: unknown }): string {
-  return output.type === "text" && typeof output.value === "string" ? output.value : JSON.stringify(output.value ?? output);
+  return (output.type === "text" || output.type === "error-text") && typeof output.value === "string" ? output.value : JSON.stringify(output.value ?? output);
 }
 
 function shortenSearch(search: NonNullable<ReturnType<typeof parseSearchResult>>): string {
@@ -63,7 +63,8 @@ function collapse(messages: ModelMessage[], keepTurns: number): CollapseResult {
     const content = message.content.map((part) => {
       if (part.type !== "tool-result") return part;
       const output = part.output as { type?: string; value?: unknown } | undefined;
-      if (!output) return part;
+      // Media and other multi-part outputs have no text to cut.
+      if (!output || output.type === "content") return part;
       const text = outputText(output);
       if (text.length <= COLLAPSE_MIN_CHARS || isShortened(text)) return part;
       const short = shortenText(text);
@@ -71,7 +72,9 @@ function collapse(messages: ModelMessage[], keepTurns: number): CollapseResult {
       savedChars += text.length - short.length;
       collapsed += 1;
       messageChanged = true;
-      return { ...part, output: { type: "text", value: short } } as typeof part;
+      // A failed call keeps its failure signal; everything else becomes plain text.
+      const isError = output.type === "error-text" || output.type === "error-json";
+      return { ...part, output: { type: isError ? "error-text" : "text", value: short } } as typeof part;
     });
     if (!messageChanged) return message;
     anyChange = true;

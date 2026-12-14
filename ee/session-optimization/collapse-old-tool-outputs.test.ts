@@ -52,8 +52,32 @@ describe("collapseOldToolOutputs boundary", () => {
   test("a compaction checkpoint as first user message counts as turn 1", () => {
     const messages = [user("[checkpoint] summary"), toolMessage(BIG, "c0"), ...filler(5)];
     const out = collapseOldToolOutputs(messages, { keepTurns: 3 });
+    expect(out.messages[0]).toBe(messages[0]);
     expect(rawOf(out.messages[1]!)).not.toBe(BIG);
     expect(out.collapsed).toBe(1);
+  });
+
+  test("an old error output stays an error; a media output is left untouched", () => {
+    const withOutput = (output: unknown, id: string): ModelMessage =>
+      ({ role: "tool", content: [{ type: "tool-result", toolCallId: id, toolName: "any_tool", output }] }) as ModelMessage;
+    const media = { type: "content", value: [{ type: "text", text: BIG }] };
+    const messages = [
+      user("q0"),
+      withOutput({ type: "error-text", value: BIG }, "e1"),
+      withOutput({ type: "error-json", value: { message: BIG } }, "e2"),
+      withOutput(media, "m1"),
+      ...filler(5),
+    ];
+    const out = collapseOldToolOutputs(messages, { keepTurns: 3 });
+    const outputOf = (i: number) => (out.messages[i]!.content as any)[0].output;
+    expect(outputOf(1).type).toBe("error-text");
+    expect(outputOf(1).value).toContain(COLLAPSE_NOTE);
+    expect(outputOf(1).value.length).toBeLessThan(BIG.length);
+    expect(outputOf(2).type).toBe("error-text");
+    expect(outputOf(2).value).toContain(COLLAPSE_NOTE);
+    expect(out.messages[3]).toBe(messages[3]);
+    expect(outputOf(3)).toEqual(media);
+    expect(out.collapsed).toBe(2);
   });
 
   test("tool results before the first user message are left alone", () => {
