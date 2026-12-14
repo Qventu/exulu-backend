@@ -616,6 +616,36 @@ paid evaluation. "Keep 3" is the candidate. The paid evaluation (`dedupe` agains
 `collapse3`) is open: it needs more late-turn fixtures (read-only extraction with
 `--per-session 3`) and a budget.
 
+## Stage 2b evaluation: old tool outputs (2026-12-14)
+
+Baseline `dedupe`, candidate `collapse3` (the same plus old tool outputs, keep 3). Judge
+`vertex-gemini-3.8-flash`, both orders. Late-turn fixtures only, and only those whose request
+the measure changes. More fixtures were extracted first (read-only, `--per-session 3`): ALGI
+129 from 58 sessions, Newlift 34 from 20 sessions. That is all there is: Newlift has 25
+sessions with seven or more turns.
+
+| Set | n | dedupe wins | collapse3 wins | ties | citation failures | identifier loss (collapse3 / dedupe / both) | input tokens |
+|---|---|---|---|---|---|---|---|
+| ALGI late-turn | 106 | 25 | 22 | 59 | 0 | 41 / 42 / 25 | -51.0 % |
+| Newlift late-turn | 34 | 8 | 10 | 16 | 0 | 21 / 21 / 17 | -43.5 % |
+
+Reading:
+
+- No quality loss shows in either set: wins are balanced, no citation failure, no error,
+  identifier loss equal on both sides. Newlift by model: Claude 4 / 3 / 7, Gemini 4 / 7 / 9.
+- Neither set reaches the 150 fixtures the rule asks for, and it cannot: the fixtures are
+  every affected late turn that exists, with up to three cuts per session, so they are also
+  correlated. The lead a set of this size could flag is 13.6 points (ALGI) and 23.5 points
+  (Newlift). A moderate loss would not be seen at Newlift.
+- Input tokens fall by about half in the affected turns. The measure does nothing before
+  turn 6.
+- "Keep 1" was not run (see the offline check under "Stage 2b as built").
+- Cost: EUR 40.02 (ALGI 11.80, Newlift 28.22); budget book at EUR 196.62.
+
+Decision (Daniel, 2026-12-14): the measure is on by default with "keep 3", although the
+150-fixture gate cannot be met. "Stage 2b as built" above still describes the default as off;
+this decision replaces that.
+
 ## Roadmap
 
 - **Memory blocks in the history.** With memory on, every earlier user message keeps the
