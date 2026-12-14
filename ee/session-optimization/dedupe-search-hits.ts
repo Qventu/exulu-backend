@@ -7,7 +7,7 @@ import type { TurnLedger } from "@SRC/exulu/optimization-ledger";
 export type DedupeResult = { messages: ModelMessage[]; savedChars: number; replaced: number };
 
 /** The fields a reference keeps from the repeat, because they are what the answer cites. */
-const CITATION_FIELDS = ["chunk_id", "item_id", "item_name", "chunk_index", "context"] as const;
+export const CITATION_FIELDS = ["chunk_id", "item_id", "item_name", "chunk_index", "context"] as const;
 
 const TAG_HEX_CHARS = 8;
 
@@ -21,7 +21,7 @@ const sha256Hex = (text: string): string => createHash("sha256").update(text).di
  * carrying either a string `chunk_content` (a hit) or a string `same_as` (a reference this
  * function wrote, so that a result made only of references is still recognised and idempotent).
  */
-function parseSearchResult(text: string): { parsed: Record<string, unknown>; chunks: Record<string, unknown>[] } | undefined {
+export function parseSearchResult(text: string): { parsed: Record<string, unknown>; chunks: Record<string, unknown>[] } | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
