@@ -1,9 +1,9 @@
-import { formatSummary, leadStats, passes, tally, type JudgedLine, type SetResult } from "./report";
+import { formatSummary, identifierLossStats, leadStats, passes, tally, type JudgedLine, type SetResult } from "./report";
 
 type Partial6 = Pick<SetResult, "n" | "baselineWins" | "candidateWins" | "ties" | "checkFailures"> &
-    Partial<Pick<SetResult, "errors" | "notRun" | "candidateIdentifierLoss" | "baselineIdentifierLoss" | "singleOrder" | "orderDisagreements">>;
+    Partial<Pick<SetResult, "errors" | "notRun" | "candidateIdentifierLoss" | "baselineIdentifierLoss" | "bothIdentifierLoss" | "singleOrder" | "orderDisagreements">>;
 // The brief's table has no error, not-run or identifier fields: missing ones are 0 here, not in the types.
-const full = (r: Partial6): SetResult => ({ set: "s", singleOrder: 0, orderDisagreements: 0, errors: 0, notRun: 0, candidateIdentifierLoss: 0, baselineIdentifierLoss: 0, ...r });
+const full = (r: Partial6): SetResult => ({ set: "s", singleOrder: 0, orderDisagreements: 0, errors: 0, notRun: 0, candidateIdentifierLoss: 0, baselineIdentifierLoss: 0, bothIdentifierLoss: 0, ...r });
 
 test.each([
     [{ n: 150, baselineWins: 30, candidateWins: 26, ties: 94, checkFailures: 0 }, true], // 2.7 points
@@ -15,7 +15,9 @@ test.each([
     [{ n: 200, baselineWins: 16, candidateWins: 10, ties: 174, checkFailures: 0 }, true], // exactly 3.0 points
     [{ n: 150, baselineWins: 0, candidateWins: 0, ties: 150, checkFailures: 0, errors: 1 }, false], // unresolved error
     [{ n: 150, baselineWins: 0, candidateWins: 0, ties: 150, checkFailures: 0, notRun: 1 }, false], // a fixture never ran
-    [{ n: 150, baselineWins: 0, candidateWins: 0, ties: 150, checkFailures: 0, candidateIdentifierLoss: 20, baselineIdentifierLoss: 15 }, false], // 3.3 points
+    [{ n: 150, baselineWins: 0, candidateWins: 0, ties: 150, checkFailures: 0, candidateIdentifierLoss: 20, baselineIdentifierLoss: 15 }, true], // 3.3 points, but within the noise
+    [{ n: 150, baselineWins: 0, candidateWins: 0, ties: 150, checkFailures: 0, candidateIdentifierLoss: 40, baselineIdentifierLoss: 10 }, false], // a clear loss: 20 points, lower bound 12.7
+    [{ n: 160, baselineWins: 28, candidateWins: 33, ties: 99, checkFailures: 0, candidateIdentifierLoss: 64, baselineIdentifierLoss: 59, bothIdentifierLoss: 35 }, true], // the ALGI dedupe run
     [{ n: 150, baselineWins: 0, candidateWins: 0, ties: 150, checkFailures: 0, candidateIdentifierLoss: 19, baselineIdentifierLoss: 15 }, true], // 2.7 points
     [{ n: 150, baselineWins: 0, candidateWins: 0, ties: 150, checkFailures: 0, candidateIdentifierLoss: 60, baselineIdentifierLoss: 60 }, true], // both lose alike
 ])("passes(%j) is %s", (r, ok) => {
@@ -45,8 +47,16 @@ test("tally counts verdicts, citation failures and identifier losses", () => {
         ["a", "b", "c", "d"],
     );
     expect(result).toEqual({
-        set: "retrieval", n: 4, baselineWins: 1, candidateWins: 1, ties: 2, orderDisagreements: 0, singleOrder: 0, checkFailures: 1, errors: 0, notRun: 0, candidateIdentifierLoss: 1, baselineIdentifierLoss: 1,
+        set: "retrieval", n: 4, baselineWins: 1, candidateWins: 1, ties: 2, orderDisagreements: 0, singleOrder: 0, checkFailures: 1, errors: 0, notRun: 0, candidateIdentifierLoss: 1, baselineIdentifierLoss: 1, bothIdentifierLoss: 0,
     });
+});
+
+test("identifierLossStats: paired difference, fixtures in which both sides lose cancel out", () => {
+    const stats = identifierLossStats({ n: 160, candidateIdentifierLoss: 64, baselineIdentifierLoss: 59, bothIdentifierLoss: 35 });
+    expect(stats.diffPoints).toBeCloseTo(3.125, 3);
+    expect(stats.sePoints).toBeCloseTo(4.54, 1);
+    expect(stats.lowerBound).toBeLessThan(3);
+    expect(identifierLossStats({ n: 0, candidateIdentifierLoss: 0, baselineIdentifierLoss: 0, bothIdentifierLoss: 0 })).toEqual({ diffPoints: 0, sePoints: 0, lowerBound: 0 });
 });
 
 test("tally ignores ids outside the current list; an error counts until the fixture has a judged line", () => {
