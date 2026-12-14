@@ -19,8 +19,8 @@ export const DEFAULT_MEASURES: Readonly<MeasureValues> = Object.freeze({
     dedupe_search_hits: true,
     search_result_cap_enabled: false,
     search_result_cap_tokens: 20000,
-    // Off until the replay evaluation has passed.
-    old_tool_outputs_enabled: false,
+    // On since the late-turn replay evaluation of 2026-12-14 (see the design doc, "Stage 2b evaluation").
+    old_tool_outputs_enabled: true,
     old_tool_outputs_turns: 3,
     utility_model: "",
 });
