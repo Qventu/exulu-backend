@@ -50,11 +50,25 @@ jest.mock("@SRC/templates/tools/convert-exulu-tools-to-ai-sdk-tools.ts", () => {
   };
 });
 
+// Lets one case make the shortening step throw; every other case runs the real function.
+let mockCollapseThrows = false;
+jest.mock("@EE/session-optimization/collapse-old-tool-outputs", () => {
+  const actual = jest.requireActual("@EE/session-optimization/collapse-old-tool-outputs");
+  return {
+    ...actual,
+    collapseOldToolOutputs: (...args: unknown[]) => {
+      if (mockCollapseThrows) throw new Error("collapse failed");
+      return actual.collapseOldToolOutputs(...args);
+    },
+  };
+});
+
 import { MockLanguageModelV3, simulateReadableStream } from "ai/test";
 import type { UIMessage } from "ai";
 import { generateStream } from "./generate-stream";
 import { DEFAULT_MEASURES } from "@EE/session-optimization/measures";
 import { OPTIMIZATION_OFF, type ResolvedOptimization } from "@EE/session-optimization/resolve";
+import { COLLAPSE_NOTE } from "@EE/session-optimization/collapse-old-tool-outputs";
 
 const USAGE = {
   inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
@@ -312,6 +326,94 @@ describe("generateStream: repeated search hits", () => {
     const turn2 = await runSearchTurn(dedupeOn, stored, "Anything else?", { searches: 0, firstCall: 3 });
     const sentTurn2 = turn2.model.doStreamCalls[0]!.prompt.map(withoutProviderOptions);
     expect(sentTurn2.slice(0, sentTurn1.length)).toEqual(sentTurn1);
+  });
+});
+
+describe("generateStream: old tool outputs", () => {
+  // Seven finished turns, each with one big search result; the eighth is the turn under test.
+  const longHistory: UIMessage[] = Array.from({ length: 7 }, (_, i): UIMessage[] => [
+    { id: `lu${i}`, role: "user", parts: [{ type: "text", text: `Question ${i + 1}?` }] },
+    {
+      id: `la${i}`,
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-knowledge_search",
+          toolCallId: `lcall-${i}`,
+          state: "output-available",
+          input: { query: `q${i}` },
+          output: {
+            result: JSON.stringify({
+              chunks: Array.from({ length: 4 }, (_, j) => ({
+                chunk_id: `t${i}c${j}`,
+                chunk_index: j,
+                item_name: "FST-2 handbook",
+                rerank_score: 1 - j * 0.1,
+                chunk_content: `Turn ${i + 1} hit ${j}: `.padEnd(800, "."),
+              })),
+            }),
+          },
+        },
+        { type: "text", text: `Answer ${i + 1}.` },
+      ],
+    },
+  ]).flat();
+  const on: ResolvedOptimization = {
+    enabled: true,
+    measures: { ...DEFAULT_MEASURES, dedupe_search_hits: false, old_tool_outputs_enabled: true, old_tool_outputs_turns: 3 },
+    source: "instance",
+  };
+  const noteCount = (prompt: unknown) => JSON.stringify(prompt).split(COLLAPSE_NOTE).length - 1;
+
+  beforeEach(() => {
+    jest.spyOn(console, "log").mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    mockCollapseThrows = false;
+    jest.restoreAllMocks();
+  });
+
+  it("measure on: turns 1 to 3 are shortened for the model and the ledger records the saving", async () => {
+    const { model, result } = await runSearchTurn(on, longHistory, "And now?", { searches: 0 });
+    const prompt = model.doStreamCalls[0]!.prompt;
+    const tools = prompt.filter((m: any) => m.role === "tool");
+    expect(tools).toHaveLength(7);
+    expect(tools.map((m) => JSON.stringify(m).includes(COLLAPSE_NOTE))).toEqual([true, true, true, false, false, false, false]);
+    expect(JSON.stringify(prompt)).toContain("Turn 7 hit 3:");
+    expect(result.ledger.snapshot(true).saved.old_tool_outputs).toBeGreaterThan(0);
+  });
+
+  it("the stored UI messages keep the full outputs", async () => {
+    const before = JSON.stringify(longHistory);
+    const { result } = await runSearchTurn(on, longHistory, "And now?", { searches: 0 });
+    expect(JSON.stringify(longHistory)).toBe(before);
+    const stored = JSON.stringify(result.originalMessages);
+    expect(stored).toContain("Turn 1 hit 3:");
+    expect(stored).not.toContain(COLLAPSE_NOTE);
+  });
+
+  it("switch off, unlicensed or measure off: the prompt is the one without the measure", async () => {
+    const baseline = await runSearchTurn(OPTIMIZATION_OFF, longHistory, "And now?", { searches: 0 });
+    const reference = baseline.model.doStreamCalls[0]!.prompt;
+    expect(noteCount(reference)).toBe(0);
+    const measureOff: ResolvedOptimization = { ...on, measures: { ...on.measures, old_tool_outputs_enabled: false } };
+    const switchedOff: ResolvedOptimization = { ...on, enabled: false, source: "off" };
+    for (const optimization of [OPTIMIZATION_OFF, switchedOff, measureOff]) {
+      const run = await runSearchTurn(optimization, longHistory, "And now?", { searches: 0 });
+      expect(JSON.stringify(run.model.doStreamCalls[0]!.prompt)).toBe(JSON.stringify(reference));
+      expect(run.result.ledger.snapshot(true).saved.old_tool_outputs ?? 0).toBe(0);
+    }
+  });
+
+  it("a shortening step that throws leaves the turn running with the full outputs, one log line", async () => {
+    mockCollapseThrows = true;
+    const errorLog = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    const baseline = await runSearchTurn(OPTIMIZATION_OFF, longHistory, "And now?", { searches: 0 });
+    const run = await runSearchTurn(on, longHistory, "And now?", { searches: 0 });
+    expect(run.model.doStreamCalls).toHaveLength(1);
+    expect(JSON.stringify(run.model.doStreamCalls[0]!.prompt)).toBe(JSON.stringify(baseline.model.doStreamCalls[0]!.prompt));
+    expect(run.result.ledger.snapshot(true).saved.old_tool_outputs ?? 0).toBe(0);
+    expect(errorLog).toHaveBeenCalledTimes(1);
   });
 });
 
