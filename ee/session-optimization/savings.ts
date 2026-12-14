@@ -1,3 +1,4 @@
+import { UTILITY_CALLS_STATISTIC } from "./utility-model";
 import { postgresClient } from "@SRC/postgres/client";
 import { ALWAYS_ON_MEASURES, SWITCHABLE_MEASURES } from "./measures";
 
@@ -7,6 +8,8 @@ export type SessionOptimizationSavings = {
     inputTokens: number;
     savedTokens: number;
     savedShare: number;
+    /** Auxiliary calls moved onto the utility model. Calls, never part of savedTokens or savedShare. */
+    utilityCalls: number;
     measures: SessionOptimizationSaving[];
 };
 
@@ -28,7 +31,7 @@ function periodStart(days: number): string {
     return new Date(Date.now() - (days - 1) * MS_PER_DAY).toISOString().split("T")[0] as string;
 }
 
-function assemble(days: number, inputTokens: number, byMeasure: Map<string, number>): SessionOptimizationSavings {
+function assemble(days: number, inputTokens: number, utilityCalls: number, byMeasure: Map<string, number>): SessionOptimizationSavings {
     const known: string[] = [...SWITCHABLE_MEASURES, ...ALWAYS_ON_MEASURES];
     const extra = [...byMeasure.keys()].filter((m) => !known.includes(m)).sort();
     const alwaysOn = (m: string) => (ALWAYS_ON_MEASURES as readonly string[]).includes(m);
@@ -44,6 +47,7 @@ function assemble(days: number, inputTokens: number, byMeasure: Map<string, numb
         inputTokens,
         savedTokens,
         savedShare: denominator > 0 ? Math.min(1, Math.max(0, savedTokens / denominator)) : 0,
+        utilityCalls,
         measures,
     };
 }
@@ -57,6 +61,7 @@ export async function readSavings(input: { days: number; agentId?: string }): Pr
     const days = clampDays(input.days);
     const byMeasure = new Map<string, number>();
     let inputTokens = 0;
+    let utilityCalls = 0;
     try {
         const { db } = await postgresClient();
         const since = periodStart(days);
@@ -86,9 +91,16 @@ export async function readSavings(input: { days: number; agentId?: string }): Pr
         if (input.agentId) inputQuery = inputQuery.where({ label: input.agentId });
         const row = (await inputQuery.sum({ total: "total" }).first()) as { total?: string | number | null } | undefined;
         inputTokens = Math.max(0, Number(row?.total) || 0);
+
+        let callsQuery = db("tracking")
+            .where({ name: UTILITY_CALLS_STATISTIC })
+            .where("createdAt", ">=", since);
+        if (input.agentId) callsQuery = callsQuery.where({ label: input.agentId });
+        const callsRow = (await callsQuery.sum({ total: "total" }).first()) as { total?: string | number | null } | undefined;
+        utilityCalls = Math.max(0, Math.floor(Number(callsRow?.total) || 0));
     } catch (err) {
         console.error("[EXULU] session optimization savings failed", err);
-        return assemble(days, 0, new Map());
+        return assemble(days, 0, 0, new Map());
     }
-    return assemble(days, inputTokens, byMeasure);
+    return assemble(days, inputTokens, utilityCalls, byMeasure);
 }

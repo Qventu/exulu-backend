@@ -25,16 +25,19 @@ import type { ExuluContext } from "./context.ts";
 import { contextGuard, composePrepareSteps } from "./context-guard";
 import { createTurnLedger, type TurnLedger, ledgerStep, estimateToolTokens } from "./optimization-ledger";
 import { estimateTokens } from "./context-budget";
+import { utilityModelId, resolveUtilityModel, withUtilityFallback } from "@EE/session-optimization/utility-model";
+import { resolveModel } from "./resolve-model";
 import { dedupeSearchHitsStep } from "@EE/session-optimization/dedupe-search-hits";
+import { collapseOldToolOutputs } from "@EE/session-optimization/collapse-old-tool-outputs";
 import type { ExuluConfig } from "./app";
 import type { ExuluTool } from "./tool";
 import type { ExuluSkill } from "@EXULU_TYPES/skill";
 import { postgresClient } from "@SRC/postgres/client.ts";
 import { isRunSessionMetadata } from "./routines/run-session";
 import { resolveRoutineHandleFactory } from "./routines/routine-handle";
-import { setSessionCurrentTask } from "./task-description.ts";
+import { setSessionCurrentTask, sessionTaskLabelEnabled } from "./task-description.ts";
 import { autoDeclineStaleApprovals } from "./auto-decline-stale-approvals";
-import { sliceHistoryAtCheckpoint, deriveContextBudget, contextOccupancy, ContextCompactionRequiredError } from "./context-budget";
+import { sliceHistoryAtCheckpoint, deriveContextBudget, contextOccupancy, ContextCompactionRequiredError, tokensForChars } from "./context-budget";
 import { guardExtractedFileText } from "./tool-output-offload";
 import { extractDocument } from "./attachment-text";
 import { credentialGuardrailBlock } from "./auth/guardrail";
@@ -875,6 +878,7 @@ export const generateStream = async ({
     }
 
     const model = languageModel;
+    const ledger = createTurnLedger();
 
     // validate messages
     messages = await validateUIMessages({
@@ -884,13 +888,27 @@ export const generateStream = async ({
 
     const query = message.parts?.[0]?.type === "text" ? message.parts[0].text : undefined;
 
-    // Non-blocking: generate and persist a privacy-safe task description for the dashboard
-    if (session && query) {
-        setSessionCurrentTask({
-            session,
-            userMessage: query,
-            model: model,
-        }).catch(() => { });
+    // Non-blocking: generate and persist a privacy-safe task description for the dashboard.
+    // With a utility model set by the optimization, the label runs on it and a successful call counts
+    // as one moved call; a utility model that fails at call time falls back to the turn's model.
+    if (session && query && sessionTaskLabelEnabled()) {
+        resolveUtilityModel<LanguageModel>({
+            modelId: utilityModelId(optimization),
+            fallback: model,
+            resolve: async (modelId) => {
+                const resolved = await resolveModel({ modelId, user, agent, rbacBypass: true });
+                if (!resolved.languageModel) throw new Error("the model has no language model");
+                return resolved.languageModel;
+            },
+        })
+            .then(({ model: candidate, moved }) =>
+                setSessionCurrentTask({
+                    session,
+                    userMessage: query,
+                    model: moved ? withUtilityFallback({ utility: candidate, fallback: model, onMoved: () => ledger.addCalls(1) }) : model,
+                }),
+            )
+            .catch(() => { });
     }
 
     const { db: memoryDb } = await postgresClient();
@@ -989,7 +1007,6 @@ export const generateStream = async ({
 
     const memoryDecisions = collectMemoryDecisions(messages);
     const skillDecisions = collectSkillDecisions(messages);
-    const ledger = createTurnLedger();
     // The `routine` object tools receive when this turn is part of a routine
     // run — the worker's run, or a person continuing that run's session.
     const routineHandleFactory =
@@ -1029,6 +1046,8 @@ export const generateStream = async ({
         {
             onRetrievalSaved: (n, toolCallId) => ledger.addResident("slim_search_output", n, toolCallId),
             onRetrievalCapped: (n, toolCallId) => ledger.addResident("search_result_cap", n, toolCallId),
+            utilityModelId: utilityModelId(optimization),
+            onUtilityCalls: (n) => ledger.addCalls(n),
             retrievalCapTokens: optimization.enabled && optimization.measures.search_result_cap_enabled ? optimization.measures.search_result_cap_tokens : undefined,
         },
     )
@@ -1092,6 +1111,22 @@ export const generateStream = async ({
     // the last message of each step (cache-markers.ts). Every other model gets the request as before.
     const cacheTarget = { modelId: typeof model === "string" ? model : model.modelId, provider: modelProvider, upstreamModel: modelUpstream };
 
+    // The history as the model sees it. Converted once per turn, so every step starts from the same
+    // messages (a prepare step would see the user messages other steps inject). The UI messages stay whole.
+    let modelMessages = await convertToModelMessages(sanitizeAuthPayloadsInUiMessages(withTurnContext(messages)), {
+        ignoreIncompleteToolCalls: true,
+        tools,
+    });
+    if (optimization.enabled && optimization.measures.old_tool_outputs_enabled) {
+        try {
+            const collapsed = collapseOldToolOutputs(modelMessages, { keepTurns: optimization.measures.old_tool_outputs_turns });
+            modelMessages = collapsed.messages;
+            ledger.addResident("old_tool_outputs", tokensForChars(collapsed.savedChars), "collapse");
+        } catch (err) {
+            console.error("[EXULU] old tool output shortening failed", err);
+        }
+    }
+
     const result = streamText({
         temperature: 0, // TODO Make this configurable
         model: model, // Should be a LanguageModelV1
@@ -1099,10 +1134,7 @@ export const generateStream = async ({
         // sanitize: guarantees auth payloads never reach the model regardless
         // of part encoding (spec 2026-07-22 §1.2).
         // ignoreIncompleteToolCalls keeps persisted preliminary tool parts (e.g. a read aborted mid-way) out of model messages.
-        messages: await convertToModelMessages(sanitizeAuthPayloadsInUiMessages(withTurnContext(messages)), {
-            ignoreIncompleteToolCalls: true,
-            tools,
-        }),
+        messages: modelMessages,
         // PrepareStep could be used here to set the model
         // for the first step or change other parameters.
         system: systemForModel(system, cacheTarget),

@@ -7,7 +7,7 @@ import type { TurnLedger } from "@SRC/exulu/optimization-ledger";
 export type DedupeResult = { messages: ModelMessage[]; savedChars: number; replaced: number };
 
 /** The fields a reference keeps from the repeat, because they are what the answer cites. */
-const CITATION_FIELDS = ["chunk_id", "item_id", "item_name", "chunk_index", "context"] as const;
+export const CITATION_FIELDS = ["chunk_id", "item_id", "item_name", "chunk_index", "context"] as const;
 
 const TAG_HEX_CHARS = 8;
 
@@ -18,10 +18,11 @@ const sha256Hex = (text: string): string => createHash("sha256").update(text).di
 
 /**
  * A search result is a JSON object with a non-empty `chunks` array whose entries are all objects
- * carrying either a string `chunk_content` (a hit) or a string `same_as` (a reference this
- * function wrote, so that a result made only of references is still recognised and idempotent).
+ * carrying either a string `chunk_content` (a hit), a string `same_as` (a reference this
+ * function wrote, so that a result made only of references is still recognised and idempotent) or
+ * `collapsed: true` (a hit shortened by collapseOldToolOutputs, which has no content to compare).
  */
-function parseSearchResult(text: string): { parsed: Record<string, unknown>; chunks: Record<string, unknown>[] } | undefined {
+export function parseSearchResult(text: string): { parsed: Record<string, unknown>; chunks: Record<string, unknown>[] } | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -31,7 +32,8 @@ function parseSearchResult(text: string): { parsed: Record<string, unknown>; chu
   if (!isRecord(parsed) || !Array.isArray(parsed.chunks) || parsed.chunks.length === 0) return undefined;
   const chunks = parsed.chunks;
   const ok = chunks.every(
-    (c) => isRecord(c) && (typeof c.chunk_content === "string" || typeof c.same_as === "string"),
+    (c) =>
+      isRecord(c) && (typeof c.chunk_content === "string" || typeof c.same_as === "string" || c.collapsed === true),
   );
   return ok ? { parsed, chunks: chunks as Record<string, unknown>[] } : undefined;
 }
@@ -80,6 +82,7 @@ function dedupe(messages: ModelMessage[], hash: (text: string) => string): Dedup
       const registered = new Map<string, string>();
       let changed = false;
       const chunks = search.chunks.map((chunk) => {
+        if (chunk.collapsed === true) return chunk; // shortened: never tagged, never a target
         if (typeof chunk.chunk_content !== "string") return chunk; // a reference: never a target
         const text = chunk.chunk_content.trim();
         if (text.length === 0) return chunk;

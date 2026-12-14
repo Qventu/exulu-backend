@@ -6,6 +6,7 @@ type Builder = { table: string; calls: Call[] };
 const builders: Builder[] = [];
 let savedRows: { label: string; total: string | number }[] = [];
 let inputRow: { total: string | number | null } | undefined;
+let callsRow: { total: string | number | null } | undefined;
 let failWith: Error | undefined;
 
 function makeBuilder(table: string) {
@@ -20,7 +21,7 @@ function makeBuilder(table: string) {
                         if (failWith) return reject(failWith);
                         const first = b.calls.some((c) => c.method === "first");
                         let value: unknown;
-                        if (first) value = inputRow;
+                        if (first) value = b.calls.some((c) => c.method === "where" && JSON.stringify(c.args) === '[{"name":"optimization_utility_calls"}]') ? callsRow : inputRow;
                         else value = savedRows;
                         resolve(value);
                     };
@@ -45,6 +46,7 @@ beforeEach(() => {
     builders.length = 0;
     savedRows = [];
     inputRow = { total: null };
+    callsRow = { total: null };
     failWith = undefined;
     jest.useFakeTimers({ now: NOW, doNotFake: ["nextTick", "setImmediate", "setTimeout", "setInterval", "queueMicrotask"] });
 });
@@ -65,9 +67,11 @@ describe("readSavings", () => {
             inputTokens: 0,
             savedTokens: 0,
             savedShare: 0,
+            utilityCalls: 0,
             measures: [
                 { measure: "search_result_cap", tokens: 0, alwaysOn: false },
                 { measure: "dedupe_search_hits", tokens: 0, alwaysOn: false },
+                { measure: "old_tool_outputs", tokens: 0, alwaysOn: false },
                 { measure: "slim_search_output", tokens: 0, alwaysOn: true },
             ],
         });
@@ -81,10 +85,28 @@ describe("readSavings", () => {
         ];
         inputRow = { total: "450" };
         const r = await readSavings({ days: 7 });
-        expect(tokens(r)).toEqual({ search_result_cap: 400, dedupe_search_hits: 0, slim_search_output: 50 });
+        expect(tokens(r)).toEqual({ search_result_cap: 400, dedupe_search_hits: 0, old_tool_outputs: 0, slim_search_output: 50 });
         expect(r.savedTokens).toBe(450);
         expect(r.inputTokens).toBe(450);
         expect(r.savedShare).toBeCloseTo(0.5);
+    });
+
+    it("returns utility calls separately, outside savedTokens and savedShare", async () => {
+        savedRows = [{ label: "a:search_result_cap", total: 100 }];
+        inputRow = { total: 100 };
+        callsRow = { total: "7" };
+        const r = await readSavings({ days: 30 });
+        expect(r.utilityCalls).toBe(7);
+        expect(r.savedTokens).toBe(100);
+        expect(r.savedShare).toBeCloseTo(0.5);
+        expect(callsOf("tracking")).toContainEqual({ method: "where", args: [{ name: "optimization_utility_calls" }] });
+    });
+
+    it("restricts utility calls to the agent label", async () => {
+        callsRow = { total: 2 };
+        const r = await readSavings({ days: 30, agentId: "ag" });
+        expect(r.utilityCalls).toBe(2);
+        expect(callsOf("tracking").filter((c) => c.method === "where" && JSON.stringify(c.args) === '[{"label":"ag"}]')).toHaveLength(2);
     });
 
     it("splits the label at the last colon", async () => {
@@ -103,11 +125,12 @@ describe("readSavings", () => {
         expect(r.measures.map((m) => m.measure)).toEqual([
             "search_result_cap",
             "dedupe_search_hits",
+            "old_tool_outputs",
             "slim_search_output",
             "alpha_measure",
             "zeta_measure",
         ]);
-        expect(r.measures.slice(3)).toEqual([
+        expect(r.measures.slice(4)).toEqual([
             { measure: "alpha_measure", tokens: 7, alwaysOn: false },
             { measure: "zeta_measure", tokens: 5, alwaysOn: false },
         ]);
@@ -188,7 +211,7 @@ describe("readSavings", () => {
         const r = await readSavings({ days: 14 });
         expect(r.days).toBe(14);
         expect(r.savedTokens).toBe(0);
-        expect(r.measures.map((m) => m.measure)).toEqual(["search_result_cap", "dedupe_search_hits", "slim_search_output"]);
+        expect(r.measures.map((m) => m.measure)).toEqual(["search_result_cap", "dedupe_search_hits", "old_tool_outputs", "slim_search_output"]);
         expect(spy).toHaveBeenCalled();
     });
 });

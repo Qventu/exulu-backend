@@ -50,11 +50,25 @@ jest.mock("@SRC/templates/tools/convert-exulu-tools-to-ai-sdk-tools.ts", () => {
   };
 });
 
+// Lets one case make the shortening step throw; every other case runs the real function.
+let mockCollapseThrows = false;
+jest.mock("@EE/session-optimization/collapse-old-tool-outputs", () => {
+  const actual = jest.requireActual("@EE/session-optimization/collapse-old-tool-outputs");
+  return {
+    ...actual,
+    collapseOldToolOutputs: (...args: unknown[]) => {
+      if (mockCollapseThrows) throw new Error("collapse failed");
+      return actual.collapseOldToolOutputs(...args);
+    },
+  };
+});
+
 import { MockLanguageModelV3, simulateReadableStream } from "ai/test";
 import type { UIMessage } from "ai";
 import { generateStream } from "./generate-stream";
 import { DEFAULT_MEASURES } from "@EE/session-optimization/measures";
 import { OPTIMIZATION_OFF, type ResolvedOptimization } from "@EE/session-optimization/resolve";
+import { COLLAPSE_NOTE } from "@EE/session-optimization/collapse-old-tool-outputs";
 
 const USAGE = {
   inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
@@ -315,6 +329,126 @@ describe("generateStream: repeated search hits", () => {
   });
 });
 
+describe("generateStream: old tool outputs", () => {
+  // Seven finished turns, each with one big search result; the eighth is the turn under test.
+  const longHistory: UIMessage[] = Array.from({ length: 7 }, (_, i): UIMessage[] => [
+    { id: `lu${i}`, role: "user", parts: [{ type: "text", text: `Question ${i + 1}?` }] },
+    {
+      id: `la${i}`,
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-knowledge_search",
+          toolCallId: `lcall-${i}`,
+          state: "output-available",
+          input: { query: `q${i}` },
+          output: {
+            result: JSON.stringify({
+              chunks: Array.from({ length: 4 }, (_, j) => ({
+                chunk_id: `t${i}c${j}`,
+                chunk_index: j,
+                item_name: "FST-2 handbook",
+                rerank_score: 1 - j * 0.1,
+                chunk_content: `Turn ${i + 1} hit ${j}: `.padEnd(800, "."),
+              })),
+            }),
+          },
+        },
+        { type: "text", text: `Answer ${i + 1}.` },
+      ],
+    },
+  ]).flat();
+  const on: ResolvedOptimization = {
+    enabled: true,
+    measures: { ...DEFAULT_MEASURES, dedupe_search_hits: false, old_tool_outputs_enabled: true, old_tool_outputs_turns: 3 },
+    source: "instance",
+  };
+  const noteCount = (prompt: unknown) => JSON.stringify(prompt).split(COLLAPSE_NOTE).length - 1;
+
+  beforeEach(() => {
+    jest.spyOn(console, "log").mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    mockCollapseThrows = false;
+    jest.restoreAllMocks();
+  });
+
+  it("measure on: turns 1 to 3 are shortened for the model and the ledger records the saving", async () => {
+    const { model, result } = await runSearchTurn(on, longHistory, "And now?", { searches: 0 });
+    const prompt = model.doStreamCalls[0]!.prompt;
+    const tools = prompt.filter((m: any) => m.role === "tool");
+    expect(tools).toHaveLength(7);
+    expect(tools.map((m) => JSON.stringify(m).includes(COLLAPSE_NOTE))).toEqual([true, true, true, false, false, false, false]);
+    expect(JSON.stringify(prompt)).toContain("Turn 7 hit 3:");
+    expect(result.ledger.snapshot(true).saved.old_tool_outputs).toBeGreaterThan(0);
+  });
+
+  it("the stored UI messages keep the full outputs", async () => {
+    const before = JSON.stringify(longHistory);
+    const { result } = await runSearchTurn(on, longHistory, "And now?", { searches: 0 });
+    expect(JSON.stringify(longHistory)).toBe(before);
+    const stored = JSON.stringify(result.originalMessages);
+    expect(stored).toContain("Turn 1 hit 3:");
+    expect(stored).not.toContain(COLLAPSE_NOTE);
+  });
+
+  it("switch off, unlicensed or measure off: the prompt is the one without the measure", async () => {
+    const baseline = await runSearchTurn(OPTIMIZATION_OFF, longHistory, "And now?", { searches: 0 });
+    const reference = baseline.model.doStreamCalls[0]!.prompt;
+    expect(noteCount(reference)).toBe(0);
+    const measureOff: ResolvedOptimization = { ...on, measures: { ...on.measures, old_tool_outputs_enabled: false } };
+    const switchedOff: ResolvedOptimization = { ...on, enabled: false, source: "off" };
+    for (const optimization of [OPTIMIZATION_OFF, switchedOff, measureOff]) {
+      const run = await runSearchTurn(optimization, longHistory, "And now?", { searches: 0 });
+      expect(JSON.stringify(run.model.doStreamCalls[0]!.prompt)).toBe(JSON.stringify(reference));
+      expect(run.result.ledger.snapshot(true).saved.old_tool_outputs ?? 0).toBe(0);
+    }
+  });
+
+  it("with dedupe and shortening both on, a shortened hit is never the target of a reference and the ledger records both", async () => {
+    // The same hit opens every turn's search result, so later turns repeat it.
+    const sharedHit = "Shared hit: The FST-2 carries a 24 month warranty. ".padEnd(800, ".");
+    const repeating: UIMessage[] = longHistory.map((m) => {
+      if (m.role !== "assistant") return m;
+      const part = m.parts[0] as any;
+      const chunks = JSON.parse(part.output.result).chunks;
+      chunks[0] = { ...chunks[0], chunk_content: sharedHit };
+      return { ...m, parts: [{ ...part, output: { result: JSON.stringify({ chunks }) } }, m.parts[1]!] } as UIMessage;
+    });
+    const both: ResolvedOptimization = { ...on, measures: { ...on.measures, dedupe_search_hits: true } };
+    const { model, result } = await runSearchTurn(both, repeating, "And now?", { searches: 0 });
+    const tools = model.doStreamCalls[0]!.prompt.filter((m: any) => m.role === "tool");
+    const chunksOf = (m: any): any[] => JSON.parse(m.content[0].output.value).chunks;
+    const shortened = tools.slice(0, 3).flatMap(chunksOf);
+    const recent = tools.slice(3).flatMap(chunksOf);
+    expect(shortened.length).toBeGreaterThan(0);
+    expect(shortened.every((c) => c.collapsed === true)).toBe(true);
+    // Later turns do repeat the shared hit, and every reference names a hit that was sent whole.
+    const references = recent.filter((c) => typeof c.same_as === "string");
+    expect(references.length).toBeGreaterThan(0);
+    const wholeTags = new Set(recent.filter((c) => typeof c.chunk_content === "string").map((c) => c.hit_ref));
+    const shortenedTags = new Set(shortened.map((c) => c.hit_ref).filter(Boolean));
+    for (const ref of references) {
+      expect(wholeTags.has(ref.same_as)).toBe(true);
+      expect(shortenedTags.has(ref.same_as)).toBe(false);
+    }
+    const saved = result.ledger.snapshot(true).saved;
+    expect(saved.old_tool_outputs).toBeGreaterThan(0);
+    expect(saved.dedupe_search_hits).toBeGreaterThan(0);
+  });
+
+  it("a shortening step that throws leaves the turn running with the full outputs, one log line", async () => {
+    mockCollapseThrows = true;
+    const errorLog = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    const baseline = await runSearchTurn(OPTIMIZATION_OFF, longHistory, "And now?", { searches: 0 });
+    const run = await runSearchTurn(on, longHistory, "And now?", { searches: 0 });
+    expect(run.model.doStreamCalls).toHaveLength(1);
+    expect(JSON.stringify(run.model.doStreamCalls[0]!.prompt)).toBe(JSON.stringify(baseline.model.doStreamCalls[0]!.prompt));
+    expect(run.result.ledger.snapshot(true).saved.old_tool_outputs ?? 0).toBe(0);
+    expect(errorLog).toHaveBeenCalledTimes(1);
+  });
+});
+
 const read = (...path: string[]): string => readFileSync(join(__dirname, "..", "..", ...path), "utf8");
 
 describe("generateStream: the search result cap switch", () => {
@@ -391,20 +525,47 @@ describe("generateStream: the search result cap switch", () => {
 describe("chat route wiring", () => {
   const routes = read("src", "exulu", "routes.ts");
 
-  it("resolves the optimization once per turn from licence, instance and agent setting", () => {
-    expect(routes).toContain("licensed: sessionOptimizationLicensed(),");
-    expect(routes).toContain("instance: await getInstanceSetting(),");
-    expect(routes).toContain("agent: parseAgentSetting(agent.session_optimization),");
-    expect(routes.split("resolveOptimization({").length - 1).toBe(1);
+  it("resolves the optimization once per turn through the shared helper", () => {
+    expect(routes).toContain("await resolveOptimizationForAgent(agent)");
+    expect(routes).not.toContain("resolveOptimization({");
   });
 
-  it("falls back to off when resolving fails", () => {
-    expect(routes).toContain("let optimization: ResolvedOptimization = OPTIMIZATION_OFF;");
+  it("the shared helper reads licence, instance and agent setting, and falls back to off when resolving fails", () => {
+    const settings = read("ee", "session-optimization", "settings.ts");
+    expect(settings).toContain("licensed: true,");
+    expect(settings).toContain("if (!sessionOptimizationLicensed()) return OPTIMIZATION_OFF;");
+    expect(settings).toContain("instance: await getInstanceSetting(),");
+    expect(settings).toContain("agent: parseAgentSetting(agent.session_optimization),");
+    expect(settings.split("resolveOptimization({").length - 1).toBe(1);
+    expect(settings).toContain("return OPTIMIZATION_OFF;");
   });
 
   it("passes the resolved optimization to generateStream and its enabled flag to the turn metadata", () => {
     expect(routes).toMatch(/modelUpstream: catalogEntry\?\.upstream_model \?\? undefined,\s+optimization,\s+\}\);/);
     expect(routes).toContain("snapshotSafely(result.ledger, optimization.enabled)");
+  });
+
+  it("the task label runs on the optimization's utility model and a moved call reaches the ledger", () => {
+    const stream = read("src", "exulu", "generate-stream.ts");
+    const label = stream.slice(stream.indexOf("sessionTaskLabelEnabled()) {"));
+    const block = label.slice(0, label.indexOf(".catch(() => { });"));
+    expect(block).toContain("modelId: utilityModelId(optimization),");
+    expect(block).toContain("withUtilityFallback({ utility: candidate, fallback: model, onMoved: () => ledger.addCalls(1) })");
+    expect(block).toContain("setSessionCurrentTask({");
+  });
+
+  it("the follow-up suggestions route resolves the optimization through the helper and records moved calls only above 0", () => {
+    const start = routes.indexOf("let movedSuggestionCalls = 0;");
+    expect(start).toBeGreaterThan(0);
+    const before = routes.slice(Math.max(0, start - 300), start);
+    expect(before).toContain("await resolveOptimizationForAgent(agent)");
+    const after = routes.slice(start, start + 3500);
+    expect(after).toContain("modelId: utilityModelId(optimization),");
+    expect(after).toContain("movedSuggestionCalls > 0");
+    expect(after).toContain("name: UTILITY_CALLS_STATISTIC,");
+    expect(after).toContain("count: movedSuggestionCalls,");
+    // The calls row failing must not fail the suggestions.
+    expect(after).toMatch(/count: movedSuggestionCalls,[\s\S]*?\.catch\(/);
   });
 
   it("leaves the routine caller untouched", () => {

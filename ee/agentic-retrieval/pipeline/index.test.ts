@@ -564,3 +564,112 @@ describe("tool description and item_fields", () => {
     expect(descr([withFields("a", [{ name: "price", type: "number", search: { include: false } }]), ctx("b")])).not.toContain("item_fields");
   });
 });
+
+describe("utility model for the pipeline's micro-calls", () => {
+  const { MockLanguageModelV3 } = jest.requireActual("ai/test");
+  const generateResult = {
+    content: [{ type: "text", text: "ok" }],
+    finishReason: { unified: "stop", raw: "stop" },
+    usage: {
+      inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+      outputTokens: { total: 1, text: 1, reasoning: 0 },
+    },
+    warnings: [],
+  };
+  const prompt = [{ role: "user", content: [{ type: "text", text: "hi" }] }];
+  const mkModel = () => new MockLanguageModelV3({ doGenerate: async () => generateResult });
+  const routingModel = () => {
+    const { runRoutingPhase } = jest.requireMock("./routing");
+    return runRoutingPhase.mock.calls[runRoutingPhase.mock.calls.length - 1][0].model;
+  };
+
+  beforeEach(() => {
+    jest.requireMock("@SRC/exulu/resolve-model").resolveModel.mockReset();
+  });
+
+  it("the tool's own utility_model wins and reports nothing", async () => {
+    const { resolveModel } = jest.requireMock("@SRC/exulu/resolve-model");
+    const own = mkModel();
+    resolveModel.mockResolvedValue({ languageModel: own });
+    const onUtilityCalls = jest.fn();
+    const run = makeTool({ utility_model: "tool-model" }, { utilityModelId: "opt-model", onUtilityCalls });
+    await drain(run(inputs));
+    expect(resolveModel).toHaveBeenCalledTimes(1);
+    expect(resolveModel).toHaveBeenCalledWith(expect.objectContaining({ modelId: "tool-model", rbacBypass: true }));
+    expect(routingModel()).toBe(own);
+    expect(onUtilityCalls).not.toHaveBeenCalled();
+  });
+
+  it("the optimization's model fills in and the calls that ran on it are reported once", async () => {
+    const { resolveModel } = jest.requireMock("@SRC/exulu/resolve-model");
+    const cheap = mkModel();
+    resolveModel.mockResolvedValue({ languageModel: cheap });
+    const { runRoutingPhase } = jest.requireMock("./routing");
+    runRoutingPhase.mockImplementationOnce(async (args: any) => {
+      await args.model.doGenerate({ prompt });
+      await args.model.doGenerate({ prompt });
+      return {
+        mainContexts: ["docs"], fallbackContexts: [], userPinnedItemIdsByContext: new Map(),
+        userRequestedPage: null, hasExplicitDocAndPage: false, steps: [],
+      };
+    });
+    const onUtilityCalls = jest.fn();
+    const run = makeTool({}, { utilityModelId: "opt-model", onUtilityCalls });
+    await drain(run(inputs));
+    expect(resolveModel).toHaveBeenCalledWith(expect.objectContaining({ modelId: "opt-model", user: undefined, rbacBypass: true }));
+    expect(cheap.doGenerateCalls).toHaveLength(2);
+    expect(onUtilityCalls).toHaveBeenCalledTimes(1);
+    expect(onUtilityCalls).toHaveBeenCalledWith(2);
+  });
+
+  it("a utility model whose calls reject: micro-calls succeed on the chat model and report 0", async () => {
+    const { resolveModel } = jest.requireMock("@SRC/exulu/resolve-model");
+    const dead = new MockLanguageModelV3({
+      modelId: "dead",
+      doGenerate: async () => {
+        throw new Error("unknown model");
+      },
+    });
+    resolveModel.mockResolvedValue({ languageModel: dead });
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const chat = mkModel();
+    const { runRoutingPhase } = jest.requireMock("./routing");
+    let microResult: any;
+    runRoutingPhase.mockImplementationOnce(async (args: any) => {
+      microResult = await args.model.doGenerate({ prompt });
+      return {
+        mainContexts: ["docs"], fallbackContexts: [], userPinnedItemIdsByContext: new Map(),
+        userRequestedPage: null, hasExplicitDocAndPage: false, steps: [],
+      };
+    });
+    const onUtilityCalls = jest.fn();
+    const run = makeTool({}, { model: chat, utilityModelId: "dead", onUtilityCalls });
+    await drain(run(inputs));
+    expect(microResult.content).toEqual(generateResult.content);
+    expect(chat.doGenerateCalls).toHaveLength(1);
+    expect(onUtilityCalls).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("a failing resolve keeps the chat model and reports nothing", async () => {
+    const { resolveModel } = jest.requireMock("@SRC/exulu/resolve-model");
+    resolveModel.mockRejectedValue(new Error("forbidden"));
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const chat = mkModel();
+    const onUtilityCalls = jest.fn();
+    const run = makeTool({}, { model: chat, utilityModelId: "opt-model", onUtilityCalls });
+    await drain(run(inputs));
+    expect(routingModel()).toBe(chat);
+    expect(onUtilityCalls).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("without an optimization model nothing is resolved or reported", async () => {
+    const { resolveModel } = jest.requireMock("@SRC/exulu/resolve-model");
+    const onUtilityCalls = jest.fn();
+    const run = makeTool({}, { onUtilityCalls });
+    await drain(run(inputs));
+    expect(resolveModel).not.toHaveBeenCalled();
+    expect(onUtilityCalls).not.toHaveBeenCalled();
+  });
+});

@@ -1,5 +1,6 @@
-import { buildSessionOptimizationInfo, getInstanceSetting, saveInstanceSetting } from "./settings";
-import { CAP_RANGE, DEFAULT_MEASURES } from "./measures";
+import { buildSessionOptimizationInfo, getInstanceSetting, resolveOptimizationForAgent, saveInstanceSetting } from "./settings";
+import { OPTIMIZATION_OFF } from "./resolve";
+import { CAP_RANGE, TURNS_RANGE, DEFAULT_MEASURES } from "./measures";
 
 const first = jest.fn();
 const merge = jest.fn();
@@ -92,6 +93,24 @@ describe("buildSessionOptimizationInfo", () => {
             enabled: true,
             measures: { ...DEFAULT_MEASURES, search_result_cap_tokens: 30000 },
             capRange: CAP_RANGE,
+            turnsRange: TURNS_RANGE,
         });
+    });
+});
+
+describe("resolveOptimizationForAgent", () => {
+    it("is off without reading the instance setting when unlicensed", async () => {
+        licensed.mockReturnValue(false);
+        first.mockResolvedValue({ config_value: { enabled: true, measures: {} } });
+        expect(await resolveOptimizationForAgent({ session_optimization: { enabled: true } })).toBe(OPTIMIZATION_OFF);
+        expect(first).not.toHaveBeenCalled();
+    });
+
+    it("reads the instance setting when licensed", async () => {
+        licensed.mockReturnValue(true);
+        first.mockResolvedValue({ config_value: { enabled: true, measures: {} } });
+        const resolved = await resolveOptimizationForAgent({});
+        expect(first).toHaveBeenCalledTimes(1);
+        expect(resolved.enabled).toBe(true);
     });
 });

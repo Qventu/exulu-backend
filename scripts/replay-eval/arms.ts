@@ -23,6 +23,7 @@ import { responseLanguageInstruction } from "../../src/exulu/response-language";
 import { sanitizeAuthPayloadsInUiMessages } from "../../src/exulu/auth/sanitize-ui-messages";
 import { slimRetrievalOutput } from "../../ee/agentic-retrieval/model-output";
 import { dedupeSearchHits } from "../../ee/session-optimization/dedupe-search-hits";
+import { collapseOldToolOutputs } from "../../ee/session-optimization/collapse-old-tool-outputs";
 import { DEFAULT_MEASURES } from "../../ee/session-optimization/measures";
 
 export type ArmRequest = { system: string; messages: ModelMessage[] };
@@ -154,8 +155,10 @@ function replayMessages(fixture: Fixture, slim: boolean, capTokens?: number): UI
  * the tool-result messages, so it runs before the flattening), then the final-answer guard's last
  * step, which flattens tool history to prose and appends the answer-now instruction.
  */
-async function finalAnswerMessages(messages: UIMessage[], dedupe = false): Promise<ModelMessage[]> {
+async function finalAnswerMessages(messages: UIMessage[], dedupe = false, collapseTurns?: number): Promise<ModelMessage[]> {
     let model = await convertToModelMessages(sanitizeAuthPayloadsInUiMessages(messages), { ignoreIncompleteToolCalls: true });
+    // Old tool outputs first, as in the production order; the dedupe step then sees the shortened results.
+    if (collapseTurns !== undefined) model = collapseOldToolOutputs(model, { keepTurns: collapseTurns }).messages;
     if (dedupe) model = dedupeSearchHits(model).messages;
     const lastStep = finalAnswerGuard(1)({ stepNumber: 0, messages: model });
     return (lastStep?.messages ?? model) as ModelMessage[];
@@ -216,6 +219,8 @@ type Stage1Options = {
     capTokens?: number;
     /** The production dedupe step over the model messages. */
     dedupe?: boolean;
+    /** The production old-tool-outputs step: turns kept in full (the current turn always is). */
+    collapseTurns?: number;
 };
 
 async function buildStage1(fixture: Fixture, options: Stage1Options = {}): Promise<ArmRequest> {
@@ -239,7 +244,7 @@ async function buildStage1(fixture: Fixture, options: Stage1Options = {}): Promi
             i === 0 ? { ...m, metadata: { ...((m.metadata as object | undefined) ?? {}), turnContext: block } } : m,
         ),
     ];
-    return { system, messages: await finalAnswerMessages(withTurnContext(messages), options.dedupe) };
+    return { system, messages: await finalAnswerMessages(withTurnContext(messages), options.dedupe, options.collapseTurns) };
 }
 
 const stage1: Arm = { id: "stage1", build: (fixture) => buildStage1(fixture) };
@@ -257,4 +262,20 @@ const stage2a: Arm = {
     build: (fixture) => buildStage1(fixture, { capTokens: DEFAULT_MEASURES.search_result_cap_tokens, dedupe: true }),
 };
 
-export const ARMS: Record<"today" | "stage1" | "cap20k" | "dedupe" | "stage2a", Arm> = { today, stage1, cap20k, dedupe, stage2a };
+// ---------------------------------------------------------------------------------------------
+// Stage 2b arms: the dedupe arm plus shortened tool outputs of older turns, keeping the last 3
+// turns (collapse3) or only the current one (collapse1).
+// ---------------------------------------------------------------------------------------------
+
+const collapse3: Arm = { id: "collapse3", build: (fixture) => buildStage1(fixture, { dedupe: true, collapseTurns: 3 }) };
+const collapse1: Arm = { id: "collapse1", build: (fixture) => buildStage1(fixture, { dedupe: true, collapseTurns: 1 }) };
+
+export const ARMS: Record<"today" | "stage1" | "cap20k" | "dedupe" | "stage2a" | "collapse3" | "collapse1", Arm> = {
+    today,
+    stage1,
+    cap20k,
+    dedupe,
+    stage2a,
+    collapse3,
+    collapse1,
+};

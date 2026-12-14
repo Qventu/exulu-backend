@@ -1298,11 +1298,11 @@ type PageInfo {
       stalePresets: [SummaryPreset!]!
     }
 
-    type SessionOptimizationMeasures { dedupe_search_hits: Boolean!, search_result_cap_enabled: Boolean!, search_result_cap_tokens: Int! }
-    type SessionOptimizationSettings { licensed: Boolean!, enabled: Boolean!, measures: SessionOptimizationMeasures!, capRange: JSON! }
+    type SessionOptimizationMeasures { dedupe_search_hits: Boolean!, search_result_cap_enabled: Boolean!, search_result_cap_tokens: Int!, old_tool_outputs_enabled: Boolean!, old_tool_outputs_turns: Int!, utility_model: String! }
+    type SessionOptimizationSettings { licensed: Boolean!, enabled: Boolean!, measures: SessionOptimizationMeasures!, capRange: JSON!, turnsRange: JSON! }
     type SessionOptimizationSaving { measure: String!, tokens: Float!, alwaysOn: Boolean! }
-    type SessionOptimizationSavings { days: Int!, inputTokens: Float!, savedTokens: Float!, savedShare: Float!, measures: [SessionOptimizationSaving!]! }
-    input SessionOptimizationMeasuresInput { dedupe_search_hits: Boolean, search_result_cap_enabled: Boolean, search_result_cap_tokens: Int }
+    type SessionOptimizationSavings { days: Int!, inputTokens: Float!, savedTokens: Float!, savedShare: Float!, utilityCalls: Int!, measures: [SessionOptimizationSaving!]! }
+    input SessionOptimizationMeasuresInput { dedupe_search_hits: Boolean, search_result_cap_enabled: Boolean, search_result_cap_tokens: Int, old_tool_outputs_enabled: Boolean, old_tool_outputs_turns: Int, utility_model: String }
     input SessionOptimizationSettingsInput { enabled: Boolean, measures: SessionOptimizationMeasuresInput }
 
     input SummaryPresetInput { prompt_id: ID!, agent_id: ID! }

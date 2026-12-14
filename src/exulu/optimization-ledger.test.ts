@@ -16,7 +16,7 @@ describe("turn ledger", () => {
     const l = createTurnLedger();
     l.setSizes({ systemTokens: 1200, toolTokens: 3400 });
     l.onStep();
-    expect(l.snapshot(false)).toEqual({ enabled: false, saved: {}, systemTokens: 1200, toolTokens: 3400, steps: 1 });
+    expect(l.snapshot(false)).toEqual({ enabled: false, saved: {}, systemTokens: 1200, toolTokens: 3400, steps: 1, utilityCalls: 0 });
   });
 
   test("zero and negative amounts are ignored", () => {
@@ -46,6 +46,21 @@ describe("turn ledger", () => {
   test("estimateToolTokens counts name, description and schema", () => {
     const n = estimateToolTokens({ t: { description: "d".repeat(400), inputSchema: { jsonSchema: { type: "object" } } } });
     expect(n).toBeGreaterThan(100);
+  });
+});
+
+describe("turn ledger: utility calls", () => {
+  test("addCalls sums positive counts", () => {
+    const l = createTurnLedger();
+    l.addCalls(2);
+    l.addCalls(1);
+    expect(l.snapshot(false).utilityCalls).toBe(3);
+  });
+
+  test.each([0, -1, NaN, Infinity])("addCalls ignores %p", (n) => {
+    const l = createTurnLedger();
+    l.addCalls(n);
+    expect(l.snapshot(false).utilityCalls).toBe(0);
   });
 });
 
@@ -99,6 +114,39 @@ describe("recordLedgerStatistics", () => {
   test.each([0, undefined, NaN, -4])("writes nothing, saved counters included, without a usable input-token count (%p)", async (value) => {
     const update = jest.fn().mockResolvedValue(undefined);
     await recordLedgerStatistics({ ledger: ledger(), agentId: "a1", trigger: "agent", inputTokens: value, update });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  const callsLedger = (n: number) => {
+    const l = createTurnLedger();
+    l.addCalls(n);
+    return l;
+  };
+
+  test("writes the utility calls row without an input-token count", async () => {
+    const update = jest.fn().mockResolvedValue(undefined);
+    await recordLedgerStatistics({ ledger: callsLedger(3), agentId: "a1", trigger: "agent", user: 3, role: "r", update });
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith({
+      name: "optimization_utility_calls",
+      label: "a1",
+      type: "AGENT_RUN",
+      trigger: "agent",
+      count: 3,
+      user: 3,
+      role: "r",
+    });
+  });
+
+  test("writes the calls row next to the token counters when input tokens are known", async () => {
+    const update = jest.fn().mockResolvedValue(undefined);
+    await recordLedgerStatistics({ ledger: callsLedger(2), agentId: "a1", trigger: "agent", user: 3, role: "r", inputTokens: 40, update });
+    expect(update.mock.calls.map((c) => c[0].name).sort()).toEqual(["optimization_input_tokens", "optimization_utility_calls"]);
+  });
+
+  test("writes no calls row for zero moved calls", async () => {
+    const update = jest.fn().mockResolvedValue(undefined);
+    await recordLedgerStatistics({ ledger: callsLedger(0), agentId: "a1", trigger: "agent", update });
     expect(update).not.toHaveBeenCalled();
   });
 

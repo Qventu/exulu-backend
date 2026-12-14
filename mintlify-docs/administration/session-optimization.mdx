@@ -23,7 +23,9 @@ Without a licence, the switch and its settings are locked. The "always on" corre
 
 ## Measures
 
-Open **Details** to set each measure individually.
+Open **Details** to set each measure individually. The page groups them as follows.
+
+### Search results
 
 | Measure | What it does | Setting |
 | --- | --- | --- |
@@ -32,6 +34,63 @@ Open **Details** to set each measure individually.
 
 <Warning>
 **Size per search** can leave out passages an answer needs, because it drops passages by rank and lower-ranked passages are sometimes the ones an answer cites. Turn it on only after you have checked the answers of your own agents on this instance.
+</Warning>
+
+### History
+
+| Measure | What it does | Setting |
+| --- | --- | --- |
+| **Shorten tool outputs from earlier turns** | Tool outputs from older turns of a conversation are sent to the model in shortened form. | Own checkbox, **off by default**. When on, the field **Keep the last [n] turns in full** takes a number from 1 to 10. Default 3. |
+
+Stored messages are not changed. Users see the full conversation as before. You can turn the measure on per instance in **Details**, or per agent under **Own values**.
+
+**What "shortened" means.**
+
+- For a search result, every hit keeps its source details, so the model can still cite it, and the first 200 characters of its text.
+- Other tool outputs keep their first 400 characters.
+- Each shortened output carries a note that tells the model to call the tool again if it needs the full output.
+
+**What is not shortened.**
+
+- Outputs of 1,200 characters or less.
+- Outputs that contain images or other media.
+- Anything in the current turn.
+
+A failed tool call stays recognisable as failed.
+
+**Groups of three turns.** To keep the model provider's prompt cache effective, the boundary moves in steps of three turns. A turn can therefore stay in full a little longer than the number says. With **Keep the last 3 turns in full**:
+
+| Turn being sent | Turns shortened |
+| --- | --- |
+| 1 to 5 | None |
+| 6 to 8 | 1 to 3 |
+| 9 to 11 | 1 to 6 |
+| 12 to 14 | 1 to 9 |
+
+The pattern continues in steps of three turns.
+
+**Interaction with "Do not resend hits already delivered".** A reference never points at a shortened hit.
+
+**After a summary.** When a conversation has been summarized (compacted), turns are counted from the summary on. Some outputs can therefore appear in full again once.
+
+<Warning>
+If a later answer needs the full text of an old search hit, the model has to search again. In an offline check on recorded long conversations, the measure reduced the request size by about 40 to 45 %. An evaluation of answer quality is still pending, which is why the measure is off by default. Pilot it on one agent with **Own values** first.
+</Warning>
+
+### Auxiliary calls
+
+| Setting | What it does | Choices |
+| --- | --- | --- |
+| **Utility model for search routing, suggestions and task labels** | Runs the auxiliary calls on the chosen model instead of the agent's model. These are the small calls inside a knowledge search (routing and query variants), the follow-up suggestions, and the task label of a session. | A model from the list. The first entry, **Agent's own model**, is the default. |
+
+- The setting does not change which model writes the answer.
+- A search tool that has its own utility model configured keeps it.
+- If the chosen model fails or is not available, the call runs on the agent's model. The conversation does not fail.
+- A model that is no longer in the catalogue is shown as "(not available)".
+- The setting saves cost, not tokens. The page shows the number of calls moved. This number is not part of the saved-tokens percentage.
+
+<Warning>
+A different utility model can change how searches are routed and therefore which sources are found. This setting is not covered by the replay evaluation. Test it on one agent with **Own values** before you use it instance-wide.
 </Warning>
 
 ## Always on
@@ -47,7 +106,7 @@ Stored conversations are never changed. The chat history, citations, and files i
 
 ## Figures
 
-The page shows, for the last 30 days, the share of input tokens saved in total and per measure. The figures cover chat conversations only (this includes API clients that use the streaming chat endpoint), both the tokens saved and the input tokens they are compared with. They start counting from the moment the feature is rolled out to the instance, so there is no history from before. Until there has been traffic, the page shows "no data yet".
+The page shows, for the last 30 days, the share of input tokens saved in total and per measure. The history measure has its own row. The auxiliary-call setting is shown as a count of calls moved to the utility model, not as a percentage. The figures cover chat conversations only (this includes API clients that use the streaming chat endpoint), both the tokens saved and the input tokens they are compared with. They start counting from the moment the feature is rolled out to the instance, so there is no history from before. Until there has been traffic, the page shows "no data yet".
 
 <Warning>
 The figures count tokens that were removed from requests. They are not a bill. They do not include indirect effects, for example a model searching again after a result was capped.
@@ -89,4 +148,4 @@ Update the backend first and let it apply its schema changes before you update t
 
 ## Coming later
 
-Planned, without dates: measures for long conversation histories, and an estimate of energy saved.
+Planned, without dates: an estimate of energy saved.
