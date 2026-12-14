@@ -25,8 +25,9 @@ import {
 export const TRANSCRIPT_EXPORT_ROUTE_PATH = "/transcription-items/:itemId/export";
 
 /**
- * A job that has been reviewed but not published has no item yet — this is
- * how its transcript gets exported anyway. See TranscriptExportRouteDeps.getJob.
+ * A job that has not been published has no item yet — this is how its
+ * transcript gets exported anyway, reviewed or not. See
+ * TranscriptExportRouteDeps.getJob.
  */
 export const TRANSCRIPT_JOB_EXPORT_ROUTE_PATH = "/transcription-jobs/:jobId/export";
 
@@ -112,11 +113,11 @@ export function registerTranscriptExportRoute(
     }
   });
 
-  // Same shape as the item route above, for a job that has been reviewed but
-  // deliberately not published yet. Two differences: the lookup (job, not
-  // item) and the reviewed gate — a job with no reviewed_at is whatever the
-  // recogniser produced, and serving that as a document would hand someone
-  // an unchecked transcript that looks signed off.
+  // Same shape as the item route above, for a job that has not been published
+  // yet. Two differences: the lookup (job, not item) and the readiness gate —
+  // a job the recogniser has not finished has nothing to export. Review is
+  // deliberately NOT a gate: it is a sign-off, and the owner can always
+  // download their own transcript, reviewed or not.
   app.get(TRANSCRIPT_JOB_EXPORT_ROUTE_PATH, async (req: Request, res: Response) => {
     if (!deps.getJob) {
       res.status(404).json({ detail: "Transcript not found." });
@@ -140,8 +141,8 @@ export function registerTranscriptExportRoute(
       res.status(404).json({ detail: "Transcript not found, or you do not have access to it." });
       return;
     }
-    if (!job.reviewed_at) {
-      res.status(409).json({ detail: "This transcript has not been reviewed yet." });
+    if (!job.raw_segments) {
+      res.status(409).json({ detail: "This transcript is not ready yet." });
       return;
     }
 
