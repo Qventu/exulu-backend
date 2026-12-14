@@ -35,7 +35,7 @@ const isPositive = (n: unknown): n is number => typeof n === "number" && Number.
 
 /**
  * Low and high estimate in milli-Wh for `savedTokens` input tokens, or undefined when nothing was saved.
- * Without a usable cached-token figure every saved token counts as fresh (the cautious choice for the high value).
+ * Without a usable cached-token figure every saved token counts as fresh (the cautious choice: fresh tokens carry the larger coefficients, so this raises both bounds, low and high).
  */
 export function estimateEnergyMilliWh(input: {
     savedTokens: number;

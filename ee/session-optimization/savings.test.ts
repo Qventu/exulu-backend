@@ -87,7 +87,7 @@ describe("readSavings", () => {
         });
     });
 
-    it("sums energy rows across table versions, converts string sums and mWh to Wh", async () => {
+    it("sums energy rows without a label or version filter when no agent is given, converts string sums and mWh to Wh", async () => {
         energyRows = [
             { name: "optimization_energy_mwh_low", total: "1500" },
             { name: "optimization_energy_mwh_low", total: 500 },

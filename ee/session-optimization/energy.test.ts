@@ -15,6 +15,9 @@ describe("modelClass", () => {
         [undefined, "unknown"],
         ["(none)", "unknown"],
         ["llama-3", "unknown"],
+        // Known misclassification: "minimax" contains "mini", so this large model is classed small (errs low).
+        ["minimax-m2", "small"],
+        ["o4-mini", "small"],
     ])("%p is %p", (id, expected) => {
         expect(modelClass(id as string | null | undefined)).toBe(expected);
     });

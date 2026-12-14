@@ -236,6 +236,18 @@ describe("recordLedgerStatistics energy estimate", () => {
     expect(energyCalls(await run({ energyLicensed: true, inputTokens: undefined }))).toEqual([]);
   });
 
+  test("a saving whose high value rounds to 0 mWh writes the token rows and no energy rows", async () => {
+    // 3 saved tokens on the large class: 3 * 150 / 1000 = 0.45 mWh, which rounds to 0.
+    const tiny = createTurnLedger();
+    tiny.addResident("search_result_cap", 3);
+    tiny.onStep();
+    const update = await run({ energyLicensed: true, modelId: "claude-sonnet-5" }, tiny);
+    expect(energyCalls(update)).toEqual([]);
+    const names = update.mock.calls.map((c) => c[0].name);
+    expect(names).toContain("optimization_input_tokens");
+    expect(names).toContain("optimization_saved_tokens");
+  });
+
   test("writes none when nothing was saved", async () => {
     expect(energyCalls(await run({ energyLicensed: true }, createTurnLedger()))).toEqual([]);
   });
