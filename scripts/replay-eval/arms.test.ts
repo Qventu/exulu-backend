@@ -419,4 +419,60 @@ describe("stage 2a arms (cap, dedupe, both)", () => {
     test("the arm ids are selectable by name", () => {
         for (const id of ["cap20k", "dedupe", "stage2a"] as const) expect(ARMS[id].id).toBe(id);
     });
+
+    describe("old tool outputs (collapse3, collapse1)", () => {
+        // Seven turns: six in the history, the cut question is the seventh with its own tool output.
+        const marker = (n: number) => `OUTPUT-OF-TURN-${n}`;
+        const longOutput = (n: number) => `${marker(n)} ` + `Zeile ${n} `.repeat(400) + `ENDE-${n}`;
+        const toolPart = (n: number) => ({
+            type: "tool-Lookup",
+            toolCallId: `lookup-${n}`,
+            state: "output-available",
+            input: { n },
+            output: longOutput(n),
+        });
+        const sevenTurns = (): Fixture =>
+            fixture({
+                history: Array.from({ length: 6 }, (_, k) => k + 1).flatMap((n) => [
+                    { id: `u${n}`, role: "user", parts: [{ type: "text", text: `Frage ${n}` }] },
+                    { id: `a${n}`, role: "assistant", parts: [{ type: "step-start" }, toolPart(n), { type: "step-start" }, { type: "text", text: `Antwort ${n}` }] },
+                ]) as UIMessage[],
+                turnToolParts: [toolPart(7)],
+            });
+        const shortened = (text: string, n: number) => !text.includes(`ENDE-${n}`) && text.includes(marker(n));
+
+        test("collapse3 shortens turns 1 to 3 and keeps turns 4 to 7 whole", async () => {
+            const text = json(await ARMS.collapse3.build(sevenTurns()));
+            for (const n of [1, 2, 3]) expect(shortened(text, n)).toBe(true);
+            for (const n of [4, 5, 6, 7]) expect(text).toContain(`ENDE-${n}`);
+            expect(text).toContain("Shortened by session optimization");
+        });
+
+        test("collapse1 shortens turns 1 to 6 and never the current turn", async () => {
+            const text = json(await ARMS.collapse1.build(sevenTurns()));
+            for (const n of [1, 2, 3, 4, 5, 6]) expect(shortened(text, n)).toBe(true);
+            expect(text).toContain("ENDE-7");
+            expect(text).toContain(`Zeile 7 `.repeat(400));
+        });
+
+        test("the dedupe arm leaves all seven outputs whole", async () => {
+            const text = json(await ARMS.dedupe.build(sevenTurns()));
+            for (const n of [1, 2, 3, 4, 5, 6, 7]) expect(text).toContain(`ENDE-${n}`);
+            expect(text).not.toContain("Shortened by session optimization");
+        });
+
+        test("a short history is left alone, and both arms are deterministic and leave the fixture untouched", async () => {
+            expect(json(await ARMS.collapse3.build(fixture()))).toBe(json(await ARMS.dedupe.build(fixture())));
+            const f = sevenTurns();
+            const before = JSON.stringify(f);
+            for (const id of ["collapse3", "collapse1"] as const) {
+                expect(json(await ARMS[id].build(f))).toBe(json(await ARMS[id].build(f)));
+            }
+            expect(JSON.stringify(f)).toBe(before);
+        });
+
+        test("the arm ids are selectable by name", () => {
+            for (const id of ["collapse3", "collapse1"] as const) expect(ARMS[id].id).toBe(id);
+        });
+    });
 });
