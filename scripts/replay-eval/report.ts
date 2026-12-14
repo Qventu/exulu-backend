@@ -22,6 +22,8 @@ export type SetResult = {
     candidateIdentifierLoss: number;
     /** Fixtures in which the baseline lost an identifier the candidate answer has. */
     baselineIdentifierLoss: number;
+    /** Fixtures in which both sides lost an identifier (counted in both fields above). */
+    bothIdentifierLoss: number;
 };
 
 export const MIN_FIXTURES = 150;
@@ -70,6 +72,7 @@ export function tally(set: string, judged: JudgedLine[], errorIds: Iterable<stri
         notRun,
         candidateIdentifierLoss: list.filter((l) => l.candidateLostIdentifiers).length,
         baselineIdentifierLoss: list.filter((l) => l.baselineLostIdentifiers).length,
+        bothIdentifierLoss: list.filter((l) => l.candidateLostIdentifiers && l.baselineLostIdentifiers).length,
     };
 }
 
@@ -88,6 +91,23 @@ export function leadStats(result: Pick<SetResult, "n" | "baselineWins" | "candid
 }
 
 /**
+ * How many points more fixtures lose an identifier on the candidate side than on the baseline
+ * side, with the standard error of that paired difference (only fixtures in which exactly one
+ * side loses contribute) and its one-sided 95 % lower bound. Same form as leadStats.
+ */
+export function identifierLossStats(
+    result: Pick<SetResult, "n" | "candidateIdentifierLoss" | "baselineIdentifierLoss" | "bothIdentifierLoss">,
+): { diffPoints: number; sePoints: number; lowerBound: number } {
+    const { n } = result;
+    if (n <= 0) return { diffPoints: 0, sePoints: 0, lowerBound: 0 };
+    const c = result.candidateIdentifierLoss - result.bothIdentifierLoss;
+    const b = result.baselineIdentifierLoss - result.bothIdentifierLoss;
+    const diffPoints = ((c - b) / n) * 100;
+    const sePoints = (Math.sqrt(Math.max(0, b + c - ((c - b) * (c - b)) / n)) / n) * 100;
+    return { diffPoints, sePoints, lowerBound: diffPoints - Z_ONE_SIDED_95 * sePoints };
+}
+
+/**
  * Pass when all of these hold:
  *  - at least 150 fixtures;
  *  - the data do not show, at one-sided 95 %, that the baseline is ahead by more than 3 points:
@@ -96,8 +116,9 @@ export function leadStats(result: Pick<SetResult, "n" | "baselineWins" | "candid
  *    smallest lead this set could flag;
  *  - no fixture judged in one order only (every pair is judged in both orders);
  *  - no citation failure, no unresolved error, no fixture of the list left unrun;
- *  - the candidate losing identifiers in at most 3 points more fixtures than the baseline
- *    (integer comparison, x * 100 <= 3 * n: no floating point at that boundary).
+ *  - the data do not show, at one-sided 95 %, that the candidate loses identifiers in more
+ *    than 3 points more fixtures than the baseline: difference - 1.645 * standard error must
+ *    not exceed 3 (see identifierLossStats; Daniel, 2026-12-14).
  */
 export function passes(result: SetResult): { ok: boolean; reason: string } {
     const failed: string[] = [];
@@ -113,13 +134,16 @@ export function passes(result: SetResult): { ok: boolean; reason: string } {
     if (result.errors > 0) failed.push(`${result.errors} fixture(s) unresolved after an error`);
     if (result.notRun > 0) failed.push(`${result.notRun} fixture(s) not run`);
     const loss = result.candidateIdentifierLoss - result.baselineIdentifierLoss;
-    if (loss * 100 > MAX_LEAD_POINTS * result.n) {
-        failed.push(`candidate loses identifiers in ${points(loss, result.n)} points more fixtures than the baseline, at most ${MAX_LEAD_POINTS} allowed`);
+    const idStats = identifierLossStats(result);
+    if (idStats.lowerBound > MAX_LEAD_POINTS) {
+        failed.push(
+            `candidate loses identifiers in ${idStats.diffPoints.toFixed(1)} points more fixtures than the baseline (standard error ${idStats.sePoints.toFixed(1)}, one-sided 95% lower bound ${idStats.lowerBound.toFixed(1)}), at most ${MAX_LEAD_POINTS} allowed`,
+        );
     }
     if (failed.length > 0) return { ok: false, reason: failed.join("; ") };
     return {
         ok: true,
-        reason: `baseline lead ${stats.leadPoints.toFixed(1)} points (standard error ${stats.sePoints.toFixed(1)}, lower bound ${stats.lowerBound.toFixed(1)}), identifier loss difference ${points(loss, result.n)} points, no citation failures, errors or unrun fixtures`,
+        reason: `baseline lead ${stats.leadPoints.toFixed(1)} points (standard error ${stats.sePoints.toFixed(1)}, lower bound ${stats.lowerBound.toFixed(1)}), identifier loss difference ${points(loss, result.n)} points (standard error ${idStats.sePoints.toFixed(1)}), no citation failures, errors or unrun fixtures`,
     };
 }
 
@@ -131,7 +155,7 @@ export function formatSummary(result: SetResult): string {
         `[replay] set ${result.set}: n=${result.n}, unresolved errors ${result.errors}, not run ${result.notRun}, single order ${result.singleOrder}`,
         `baseline wins ${result.baselineWins}, candidate wins ${result.candidateWins}, ties ${result.ties}, citation check failures ${result.checkFailures}`,
         `order disagreements ${result.orderDisagreements} (counted as ties); smallest baseline lead this set would flag: ${(MAX_LEAD_POINTS + Z_ONE_SIDED_95 * sePoints).toFixed(1)} points`,
-        `identifier loss: candidate ${result.candidateIdentifierLoss}, baseline ${result.baselineIdentifierLoss}`,
+        `identifier loss: candidate ${result.candidateIdentifierLoss}, baseline ${result.baselineIdentifierLoss}, both ${result.bothIdentifierLoss}`,
         `verdict: ${verdict.ok ? "PASS" : "FAIL"} (${verdict.reason})`,
     ].join("\n");
 }

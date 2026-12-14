@@ -267,7 +267,7 @@ describe("summarizeResults", () => {
         expect(line!.identifiers.candidateLoss).toEqual({ ok: false, missing: ["FST-2XT"] });
         expect(line!.identifiers.baselineLoss.ok).toBe(true);
         expect(summarizeResults("retrieval", input.resultsFile, [fixture(1).id])).toMatchObject({ candidateIdentifierLoss: 1, baselineIdentifierLoss: 0 });
-        expect(passes({ set: "s", n: 150, baselineWins: 0, candidateWins: 0, ties: 150, checkFailures: 0, errors: 0, candidateIdentifierLoss: 1, baselineIdentifierLoss: 0 }).ok).toBe(true);
+        expect(passes({ set: "s", n: 150, baselineWins: 0, candidateWins: 0, ties: 150, checkFailures: 0, errors: 0, candidateIdentifierLoss: 1, baselineIdentifierLoss: 0, bothIdentifierLoss: 0, singleOrder: 0, orderDisagreements: 0, notRun: 0 }).ok).toBe(true);
     });
 });
 
