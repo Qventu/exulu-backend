@@ -1,5 +1,6 @@
 import { MockLanguageModelV3 } from "ai/test";
 import { generateSuggestions } from "@SRC/exulu/suggestions";
+import { microCall, microCallProviderOptions } from "@EE/agentic-retrieval/pipeline/micro-call";
 import { withUtilityFallback, resolveUtilityModel, utilityModelId, UTILITY_CALLS_STATISTIC } from "./utility-model";
 import { DEFAULT_MEASURES } from "./measures";
 import { OPTIMIZATION_OFF, type ResolvedOptimization } from "./resolve";
@@ -34,16 +35,17 @@ describe("resolveUtilityModel", () => {
         expect(await resolveUtilityModel({ modelId: "cheap", fallback: "own", resolve })).toEqual({ model: "model:cheap", moved: true });
         expect(resolve).toHaveBeenCalledWith("cheap");
     });
-    it("falls back with one warning that carries the model id and message, never the user or payload", async () => {
+    it("falls back with one warning that carries the model id and error name, never the user, payload or message", async () => {
         const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
         const resolve = jest.fn(async () => {
-            throw Object.assign(new Error("denied"), { user: { email: "jane@example.com" }, payload: "secret question text" });
+            throw Object.assign(new Error("denied for jane@example.com"), { user: { email: "jane@example.com" }, payload: "secret question text" });
         });
         expect(await resolveUtilityModel({ modelId: "cheap", fallback: "own", resolve })).toEqual({ model: "own", moved: false });
         expect(warn).toHaveBeenCalledTimes(1);
         const logged = JSON.stringify(warn.mock.calls[0]);
         expect(logged).toContain("cheap");
-        expect(logged).toContain("denied");
+        expect(logged).toContain("Error");
+        expect(logged).not.toContain("denied");
         expect(logged).not.toContain("jane@example.com");
         expect(logged).not.toContain("secret question text");
         warn.mockRestore();
@@ -105,8 +107,67 @@ describe("withUtilityFallback", () => {
         expect(warn).toHaveBeenCalledTimes(1);
         const logged = JSON.stringify(warn.mock.calls[0]);
         expect(logged).toContain("dead-model");
-        expect(logged).toContain("unknown model");
+        expect(logged).not.toContain("unknown model");
         warn.mockRestore();
+    });
+
+    it("the failover warning carries model id, error name and numeric status code, never the message", async () => {
+        const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+        const utility = new MockLanguageModelV3({
+            modelId: "dead-model",
+            doGenerate: async () => {
+                throw Object.assign(new Error("rejected: tags user=jane@example.com team=finance"), { statusCode: 429 });
+            },
+        });
+        const wrapped = withUtilityFallback({ utility, fallback: good("own"), onMoved: () => {} }) as MockLanguageModelV3;
+        await wrapped.doGenerate({ prompt } as never);
+        expect(warn).toHaveBeenCalledTimes(1);
+        const logged = JSON.stringify(warn.mock.calls[0]);
+        expect(logged).toContain("dead-model");
+        expect(logged).toContain("429");
+        expect(logged).not.toContain("jane@example.com");
+        expect(logged).not.toContain("finance");
+        warn.mockRestore();
+    });
+
+    describe("provider options on the fallback (through the real microCall)", () => {
+        const rewrite = <P extends object>(chatModel: MockLanguageModelV3) =>
+            ((params: P) => ({ ...params, providerOptions: microCallProviderOptions(chatModel) })) as <Q extends object>(p: Q) => Q;
+        const failing = (modelId: string) =>
+            new MockLanguageModelV3({
+                modelId,
+                doGenerate: async () => {
+                    throw new Error("boom");
+                },
+            });
+        const disable = { litellm: { reasoningEffort: "disable" } };
+
+        it("a Gemini utility model that fails does not leak its reasoning option to a non-Gemini fallback", async () => {
+            const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+            const utility = failing("gemini-2.5-flash");
+            const fallback = good("claude-sonnet");
+            const model = withUtilityFallback({ utility, fallback, onMoved: () => {}, fallbackParams: rewrite(fallback) });
+            await microCall({ model, prompt: "hi", maxAttempts: 1 });
+            expect(utility.doGenerateCalls[0].providerOptions).toEqual(disable);
+            expect(fallback.doGenerateCalls).toHaveLength(1);
+            expect(fallback.doGenerateCalls[0].providerOptions).toBeUndefined();
+            // a later call goes straight to the fallback and is rewritten too
+            await microCall({ model, prompt: "again", maxAttempts: 1 });
+            expect(fallback.doGenerateCalls).toHaveLength(2);
+            expect(fallback.doGenerateCalls[1].providerOptions).toBeUndefined();
+            warn.mockRestore();
+        });
+
+        it("a non-Gemini utility model that fails gives a Gemini 3 fallback its reasoning option", async () => {
+            const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+            const utility = failing("claude-haiku");
+            const fallback = good("gemini-3-pro-preview");
+            const model = withUtilityFallback({ utility, fallback, onMoved: () => {}, fallbackParams: rewrite(fallback) });
+            await microCall({ model, prompt: "hi", maxAttempts: 1 });
+            expect(utility.doGenerateCalls[0].providerOptions).toBeUndefined();
+            expect(fallback.doGenerateCalls[0].providerOptions).toEqual(disable);
+            warn.mockRestore();
+        });
     });
 
     it("a failing stream request falls back too", async () => {

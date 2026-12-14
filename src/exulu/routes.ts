@@ -1600,6 +1600,7 @@ export const createExpressRoutes = async (
           user: user?.id,
           role: user?.role?.id,
         }),
+        // Its own failure must not turn generated suggestions into a 500.
         ...(movedSuggestionCalls > 0
           ? [
             updateStatistic({
@@ -1610,6 +1611,8 @@ export const createExpressRoutes = async (
               count: movedSuggestionCalls,
               user: user?.id,
               role: user?.role?.id,
+            }).catch((err: unknown) => {
+              console.error("[EXULU] could not record the utility calls of the follow-up suggestions", err);
             }),
           ]
           : []),

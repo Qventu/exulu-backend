@@ -7,6 +7,7 @@ import { checkLicense } from "@EE/entitlements";
 import { resolveReranker } from "@SRC/exulu/resolve-reranker";
 import { resolveModel } from "@SRC/exulu/resolve-model";
 import { resolveUtilityModel, withUtilityFallback } from "@EE/session-optimization/utility-model";
+import { microCallProviderOptions } from "@EE/agentic-retrieval/pipeline/micro-call";
 import { includedSearchFields, withTruncatedItemFields } from "@SRC/exulu/search-fields";
 import { exuluApp } from "@SRC/exulu/app/singleton";
 import { parsePipelineConfig, effectiveKbSettings } from "./config";
@@ -397,7 +398,13 @@ export function createAgenticRetrievalTool(opts: {
             return resolved.languageModel;
           },
         });
-        if (moved) utilityModel = withUtilityFallback({ utility: resolvedModel, fallback: model, onMoved: countMovedCall });
+        if (moved) utilityModel = withUtilityFallback({
+          utility: resolvedModel,
+          fallback: model,
+          onMoved: countMovedCall,
+          // The micro-call's provider options were built for the utility model; the agent's model gets its own.
+          fallbackParams: (params) => ({ ...params, providerOptions: microCallProviderOptions(model) }),
+        });
       }
 
       // ── Preselected items map ─────────────────────────────────────────────

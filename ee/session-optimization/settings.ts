@@ -35,8 +35,10 @@ export async function getInstanceSetting(): Promise<InstanceSetting> {
  */
 export async function resolveOptimizationForAgent(agent: { session_optimization?: unknown }): Promise<ResolvedOptimization> {
     try {
+        // Unlicensed: every measure is off, so the instance setting is not even read.
+        if (!sessionOptimizationLicensed()) return OPTIMIZATION_OFF;
         return resolveOptimization({
-            licensed: sessionOptimizationLicensed(),
+            licensed: true,
             instance: await getInstanceSetting(),
             agent: parseAgentSetting(agent.session_optimization),
         });

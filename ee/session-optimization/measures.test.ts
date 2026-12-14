@@ -65,7 +65,7 @@ describe("catalogue constants", () => {
             dedupe_search_hits: true,
             search_result_cap_enabled: false,
             search_result_cap_tokens: 20000,
-            old_tool_outputs_enabled: true,
+            old_tool_outputs_enabled: false,
             old_tool_outputs_turns: 3,
             utility_model: "",
         });

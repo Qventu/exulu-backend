@@ -1,10 +1,13 @@
 import type { ModelMessage } from "ai";
+import { guardToolOutput } from "@SRC/exulu/tool-output-offload";
 import {
   COLLAPSE_NOTE,
   COLLAPSE_PREVIEW_CHARS,
   HIT_PREVIEW_CHARS,
   collapseOldToolOutputs,
 } from "./collapse-old-tool-outputs";
+
+jest.mock("@SRC/uppy", () => ({ uploadFile: jest.fn(async () => undefined) }));
 
 const user = (text = "hi"): ModelMessage => ({ role: "user", content: text });
 const toolMessage = (value: string, toolCallId = "c"): ModelMessage =>
@@ -132,10 +135,28 @@ describe("collapseOldToolOutputs shortening", () => {
     expect(out.collapsed).toBe(0);
   });
 
-  test("a session-file notice in the first 400 characters survives", () => {
-    const notice = "[session file: /sessions/abc/out.csv] ";
-    const { out } = run(notice + "z".repeat(4000));
-    expect(rawOf(out.messages[1]!).startsWith(notice)).toBe(true);
+  test("the notice of an offloaded output (real guardToolOutput) keeps its session file name", async () => {
+    const guarded = (await guardToolOutput("z".repeat(600_000), {
+      toolName: "run_query",
+      sessionID: "abc",
+      exuluConfig: { fileUploads: {} } as never,
+    })) as { sessionFile?: string; notice: string };
+    expect(guarded.sessionFile).toMatch(/^tool-output-run_query-[0-9a-f]{8}\.txt$/);
+    const messages = [
+      user(),
+      {
+        role: "tool",
+        content: [{ type: "tool-result", toolCallId: "o", toolName: "run_query", output: { type: "json", value: guarded } }],
+      } as ModelMessage,
+      ...filler(5),
+    ];
+    const out = collapseOldToolOutputs(messages, { keepTurns: 3 });
+    const shortened = (out.messages[1]!.content as any)[0].output.value as string;
+    expect(out.collapsed).toBe(1);
+    expect(shortened).toContain(COLLAPSE_NOTE);
+    expect(shortened).toContain("The FULL output is saved as session file");
+    expect(shortened).toContain(guarded.sessionFile!);
+    expect(shortened).toContain("read_session_file");
   });
 
   test("a non-text output is measured and shortened as JSON", () => {

@@ -24,10 +24,17 @@ export async function resolveUtilityModel<M>(input: {
     } catch (err) {
         console.warn(
             `[EXULU] could not resolve utility model "${modelId}", falling back to the agent model:`,
-            err instanceof Error ? err.message : "unknown error",
+            describeError(err),
         );
         return { model: fallback, moved: false };
     }
+}
+
+/** Error name and numeric status code only: a provider's message can repeat request tags such as the user's email. */
+function describeError(err: unknown): string {
+    if (!(err instanceof Error)) return "unknown error";
+    const statusCode = (err as { statusCode?: unknown }).statusCode;
+    return typeof statusCode === "number" ? `${err.name} (status ${statusCode})` : err.name;
 }
 
 /** Tracking name for auxiliary calls moved onto the utility model; the label is the agent id. */
@@ -36,7 +43,7 @@ export const UTILITY_CALLS_STATISTIC = "optimization_utility_calls";
 /**
  * The utility model with the agent's own model behind it. resolveModel does not reject an unknown or
  * forbidden id, so a bad utility model only fails when it is called. The first rejected
- * doGenerate/doStream logs ONE warning (model id and error message only), runs the same call on the
+ * doGenerate/doStream logs ONE warning (model id, error name and status code only), runs the same call on the
  * fallback, and every later call goes straight to the fallback. `onMoved` fires only after the utility
  * model's call resolved, so failed requests are never counted as moved.
  * Not handled: a stream that errors after it has started.
@@ -46,19 +53,25 @@ export function withUtilityFallback(input: {
     utility: LanguageModel;
     fallback: LanguageModel;
     onMoved: () => void;
+    /**
+     * Rewrites the call parameters for the fallback model. Provider options built for the utility
+     * model do not necessarily suit the agent's model, so callers that set them rebuild them here.
+     */
+    fallbackParams?: <P extends object>(params: P) => P;
 }): LanguageModel {
-    const { utility, fallback, onMoved } = input;
+    const { utility, fallback, onMoved, fallbackParams } = input;
     if (typeof utility === "string" || typeof fallback === "string") return fallback;
     const fb = fallback as unknown as {
         doGenerate: (params: unknown) => Promise<unknown>;
         doStream: (params: unknown) => Promise<unknown>;
     };
+    const forFallback = <P extends object>(params: P): P => (fallbackParams ? fallbackParams(params) : params);
     let failed = false;
     const failOver = (err: unknown) => {
         failed = true;
         console.warn(
             `[EXULU] utility model "${(utility as { modelId?: string }).modelId ?? "unknown"}" failed, using the agent model instead:`,
-            err instanceof Error ? err.message : "unknown error",
+            describeError(err),
         );
     };
     return wrapLanguageModel({
@@ -66,25 +79,25 @@ export function withUtilityFallback(input: {
         middleware: {
             specificationVersion: "v3",
             wrapGenerate: async ({ doGenerate, params }) => {
-                if (failed) return (await fb.doGenerate(params)) as never;
+                if (failed) return (await fb.doGenerate(forFallback(params))) as never;
                 try {
                     const result = await doGenerate();
                     onMoved();
                     return result;
                 } catch (err) {
                     failOver(err);
-                    return (await fb.doGenerate(params)) as never;
+                    return (await fb.doGenerate(forFallback(params))) as never;
                 }
             },
             wrapStream: async ({ doStream, params }) => {
-                if (failed) return (await fb.doStream(params)) as never;
+                if (failed) return (await fb.doStream(forFallback(params))) as never;
                 try {
                     const result = await doStream();
                     onMoved();
                     return result;
                 } catch (err) {
                     failOver(err);
-                    return (await fb.doStream(params)) as never;
+                    return (await fb.doStream(forFallback(params))) as never;
                 }
             },
         },

@@ -405,6 +405,38 @@ describe("generateStream: old tool outputs", () => {
     }
   });
 
+  it("with dedupe and shortening both on, a shortened hit is never the target of a reference and the ledger records both", async () => {
+    // The same hit opens every turn's search result, so later turns repeat it.
+    const sharedHit = "Shared hit: The FST-2 carries a 24 month warranty. ".padEnd(800, ".");
+    const repeating: UIMessage[] = longHistory.map((m) => {
+      if (m.role !== "assistant") return m;
+      const part = m.parts[0] as any;
+      const chunks = JSON.parse(part.output.result).chunks;
+      chunks[0] = { ...chunks[0], chunk_content: sharedHit };
+      return { ...m, parts: [{ ...part, output: { result: JSON.stringify({ chunks }) } }, m.parts[1]!] } as UIMessage;
+    });
+    const both: ResolvedOptimization = { ...on, measures: { ...on.measures, dedupe_search_hits: true } };
+    const { model, result } = await runSearchTurn(both, repeating, "And now?", { searches: 0 });
+    const tools = model.doStreamCalls[0]!.prompt.filter((m: any) => m.role === "tool");
+    const chunksOf = (m: any): any[] => JSON.parse(m.content[0].output.value).chunks;
+    const shortened = tools.slice(0, 3).flatMap(chunksOf);
+    const recent = tools.slice(3).flatMap(chunksOf);
+    expect(shortened.length).toBeGreaterThan(0);
+    expect(shortened.every((c) => c.collapsed === true)).toBe(true);
+    // Later turns do repeat the shared hit, and every reference names a hit that was sent whole.
+    const references = recent.filter((c) => typeof c.same_as === "string");
+    expect(references.length).toBeGreaterThan(0);
+    const wholeTags = new Set(recent.filter((c) => typeof c.chunk_content === "string").map((c) => c.hit_ref));
+    const shortenedTags = new Set(shortened.map((c) => c.hit_ref).filter(Boolean));
+    for (const ref of references) {
+      expect(wholeTags.has(ref.same_as)).toBe(true);
+      expect(shortenedTags.has(ref.same_as)).toBe(false);
+    }
+    const saved = result.ledger.snapshot(true).saved;
+    expect(saved.old_tool_outputs).toBeGreaterThan(0);
+    expect(saved.dedupe_search_hits).toBeGreaterThan(0);
+  });
+
   it("a shortening step that throws leaves the turn running with the full outputs, one log line", async () => {
     mockCollapseThrows = true;
     const errorLog = jest.spyOn(console, "error").mockImplementation(() => undefined);
@@ -500,7 +532,8 @@ describe("chat route wiring", () => {
 
   it("the shared helper reads licence, instance and agent setting, and falls back to off when resolving fails", () => {
     const settings = read("ee", "session-optimization", "settings.ts");
-    expect(settings).toContain("licensed: sessionOptimizationLicensed(),");
+    expect(settings).toContain("licensed: true,");
+    expect(settings).toContain("if (!sessionOptimizationLicensed()) return OPTIMIZATION_OFF;");
     expect(settings).toContain("instance: await getInstanceSetting(),");
     expect(settings).toContain("agent: parseAgentSetting(agent.session_optimization),");
     expect(settings.split("resolveOptimization({").length - 1).toBe(1);
@@ -510,6 +543,29 @@ describe("chat route wiring", () => {
   it("passes the resolved optimization to generateStream and its enabled flag to the turn metadata", () => {
     expect(routes).toMatch(/modelUpstream: catalogEntry\?\.upstream_model \?\? undefined,\s+optimization,\s+\}\);/);
     expect(routes).toContain("snapshotSafely(result.ledger, optimization.enabled)");
+  });
+
+  it("the task label runs on the optimization's utility model and a moved call reaches the ledger", () => {
+    const stream = read("src", "exulu", "generate-stream.ts");
+    const label = stream.slice(stream.indexOf("sessionTaskLabelEnabled()) {"));
+    const block = label.slice(0, label.indexOf(".catch(() => { });"));
+    expect(block).toContain("modelId: utilityModelId(optimization),");
+    expect(block).toContain("withUtilityFallback({ utility: candidate, fallback: model, onMoved: () => ledger.addCalls(1) })");
+    expect(block).toContain("setSessionCurrentTask({");
+  });
+
+  it("the follow-up suggestions route resolves the optimization through the helper and records moved calls only above 0", () => {
+    const start = routes.indexOf("let movedSuggestionCalls = 0;");
+    expect(start).toBeGreaterThan(0);
+    const before = routes.slice(Math.max(0, start - 300), start);
+    expect(before).toContain("await resolveOptimizationForAgent(agent)");
+    const after = routes.slice(start, start + 3500);
+    expect(after).toContain("modelId: utilityModelId(optimization),");
+    expect(after).toContain("movedSuggestionCalls > 0");
+    expect(after).toContain("name: UTILITY_CALLS_STATISTIC,");
+    expect(after).toContain("count: movedSuggestionCalls,");
+    // The calls row failing must not fail the suggestions.
+    expect(after).toMatch(/count: movedSuggestionCalls,[\s\S]*?\.catch\(/);
   });
 
   it("leaves the routine caller untouched", () => {
