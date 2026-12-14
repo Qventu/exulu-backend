@@ -1,5 +1,5 @@
 import { postgresClient } from "@SRC/postgres/client";
-import { CAP_RANGE, DEFAULT_MEASURES, type MeasureValues } from "./measures";
+import { CAP_RANGE, TURNS_RANGE, DEFAULT_MEASURES, type MeasureValues } from "./measures";
 import { parseInstanceSetting, type InstanceSetting } from "./resolve";
 import { sessionOptimizationLicensed } from "./licence";
 
@@ -58,5 +58,6 @@ export async function buildSessionOptimizationInfo() {
         enabled: stored.enabled,
         measures: { ...DEFAULT_MEASURES, ...stored.measures },
         capRange: CAP_RANGE,
+        turnsRange: TURNS_RANGE,
     };
 }

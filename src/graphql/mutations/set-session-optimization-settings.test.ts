@@ -133,4 +133,13 @@ describe("setSessionOptimizationSettings", () => {
     const low = await call(admin, { measures: { search_result_cap_tokens: 1 } });
     expect(low.measures.search_result_cap_tokens).toBe(5000);
   });
+
+  it("clamps the turns, trims the utility model and reports turnsRange", async () => {
+    const result = await call(admin, {
+      measures: { old_tool_outputs_turns: 99, utility_model: "  small-model " },
+    });
+    expect(result.measures.old_tool_outputs_turns).toBe(10);
+    expect(result.measures.utility_model).toBe("small-model");
+    expect(result.turnsRange).toEqual({ min: 1, max: 10, step: 1 });
+  });
 });

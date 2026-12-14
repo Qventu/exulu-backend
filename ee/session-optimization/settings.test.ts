@@ -1,5 +1,5 @@
 import { buildSessionOptimizationInfo, getInstanceSetting, saveInstanceSetting } from "./settings";
-import { CAP_RANGE, DEFAULT_MEASURES } from "./measures";
+import { CAP_RANGE, TURNS_RANGE, DEFAULT_MEASURES } from "./measures";
 
 const first = jest.fn();
 const merge = jest.fn();
@@ -92,6 +92,7 @@ describe("buildSessionOptimizationInfo", () => {
             enabled: true,
             measures: { ...DEFAULT_MEASURES, search_result_cap_tokens: 30000 },
             capRange: CAP_RANGE,
+            turnsRange: TURNS_RANGE,
         });
     });
 });

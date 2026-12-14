@@ -68,6 +68,7 @@ describe("readSavings", () => {
             measures: [
                 { measure: "search_result_cap", tokens: 0, alwaysOn: false },
                 { measure: "dedupe_search_hits", tokens: 0, alwaysOn: false },
+                { measure: "old_tool_outputs", tokens: 0, alwaysOn: false },
                 { measure: "slim_search_output", tokens: 0, alwaysOn: true },
             ],
         });
@@ -81,7 +82,7 @@ describe("readSavings", () => {
         ];
         inputRow = { total: "450" };
         const r = await readSavings({ days: 7 });
-        expect(tokens(r)).toEqual({ search_result_cap: 400, dedupe_search_hits: 0, slim_search_output: 50 });
+        expect(tokens(r)).toEqual({ search_result_cap: 400, dedupe_search_hits: 0, old_tool_outputs: 0, slim_search_output: 50 });
         expect(r.savedTokens).toBe(450);
         expect(r.inputTokens).toBe(450);
         expect(r.savedShare).toBeCloseTo(0.5);
@@ -103,11 +104,12 @@ describe("readSavings", () => {
         expect(r.measures.map((m) => m.measure)).toEqual([
             "search_result_cap",
             "dedupe_search_hits",
+            "old_tool_outputs",
             "slim_search_output",
             "alpha_measure",
             "zeta_measure",
         ]);
-        expect(r.measures.slice(3)).toEqual([
+        expect(r.measures.slice(4)).toEqual([
             { measure: "alpha_measure", tokens: 7, alwaysOn: false },
             { measure: "zeta_measure", tokens: 5, alwaysOn: false },
         ]);
@@ -188,7 +190,7 @@ describe("readSavings", () => {
         const r = await readSavings({ days: 14 });
         expect(r.days).toBe(14);
         expect(r.savedTokens).toBe(0);
-        expect(r.measures.map((m) => m.measure)).toEqual(["search_result_cap", "dedupe_search_hits", "slim_search_output"]);
+        expect(r.measures.map((m) => m.measure)).toEqual(["search_result_cap", "dedupe_search_hits", "old_tool_outputs", "slim_search_output"]);
         expect(spy).toHaveBeenCalled();
     });
 });
