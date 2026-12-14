@@ -6,7 +6,7 @@ import { ExuluTool } from "@SRC/exulu/tool";
 import { checkLicense } from "@EE/entitlements";
 import { resolveReranker } from "@SRC/exulu/resolve-reranker";
 import { resolveModel } from "@SRC/exulu/resolve-model";
-import { countingModel, resolveUtilityModel } from "@EE/session-optimization/utility-model";
+import { resolveUtilityModel, withUtilityFallback } from "@EE/session-optimization/utility-model";
 import { includedSearchFields, withTruncatedItemFields } from "@SRC/exulu/search-fields";
 import { exuluApp } from "@SRC/exulu/app/singleton";
 import { parsePipelineConfig, effectiveKbSettings } from "./config";
@@ -397,7 +397,7 @@ export function createAgenticRetrievalTool(opts: {
             return resolved.languageModel;
           },
         });
-        if (moved) utilityModel = countingModel(resolvedModel, countMovedCall);
+        if (moved) utilityModel = withUtilityFallback({ utility: resolvedModel, fallback: model, onMoved: countMovedCall });
       }
 
       // ── Preselected items map ─────────────────────────────────────────────

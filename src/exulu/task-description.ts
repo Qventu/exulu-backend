@@ -3,14 +3,18 @@ import { postgresClient } from "@SRC/postgres/client";
 
 const AGENT_VISUALIZATION_ENABLED = process.env.NEXT_PUBLIC_AGENT_VISUALIZATION === "true";
 
+/** Whether the task label runs at all; callers skip resolving a model for it when it will not. */
+export const sessionTaskLabelEnabled = (): boolean => AGENT_VISUALIZATION_ENABLED;
+
 /**
  * Generates a brief, privacy-safe description of what the agent is currently
  * working on and writes it to the session record — non-blocking.
  *
  * Call this with `.catch(() => {})` — it must never propagate errors into the
  * main generation path.
+ *
+ * Resolves true when the label model was called (the task may still be empty), false when the feature is off.
  */
-/** Resolves true when the label model was called (the task may still be empty), false when the feature is off. */
 export async function setSessionCurrentTask({
   session,
   userMessage,

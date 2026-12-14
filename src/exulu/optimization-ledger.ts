@@ -1,11 +1,10 @@
+import { UTILITY_CALLS_STATISTIC } from "@EE/session-optimization/utility-model";
 import { asSchema } from "ai";
 import { estimateTokens } from "./context-budget";
 import type { PrepareStepFn } from "./context-guard";
 import type { STATISTICS_LABELS } from "@EXULU_TYPES/statistics.ts";
 import { STATISTICS_TYPE_ENUM, type STATISTICS_TYPE } from "@EXULU_TYPES/enums/statistics.ts";
 
-/** Tracking name for auxiliary calls moved onto the utility model; label is the agent id. */
-export const UTILITY_CALLS_STATISTIC = "optimization_utility_calls";
 
 /** Written onto the assistant message's metadata when a turn finishes. */
 export type OptimizationMetadata = {

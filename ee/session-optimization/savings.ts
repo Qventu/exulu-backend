@@ -1,3 +1,4 @@
+import { UTILITY_CALLS_STATISTIC } from "./utility-model";
 import { postgresClient } from "@SRC/postgres/client";
 import { ALWAYS_ON_MEASURES, SWITCHABLE_MEASURES } from "./measures";
 
@@ -19,7 +20,6 @@ const MS_PER_DAY = 86_400_000;
 export const SAVED_TOKENS_STATISTIC = "optimization_saved_tokens";
 /** Written next to the saved counters by recordLedgerStatistics, labelled with the agent id. */
 export const INPUT_TOKENS_STATISTIC = "optimization_input_tokens";
-export const UTILITY_CALLS_STATISTIC = "optimization_utility_calls";
 
 function clampDays(days: number | undefined | null): number {
     if (typeof days !== "number" || !Number.isFinite(days)) return DEFAULT_DAYS;

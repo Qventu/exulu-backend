@@ -25,7 +25,7 @@ import type { ExuluContext } from "./context.ts";
 import { contextGuard, composePrepareSteps } from "./context-guard";
 import { createTurnLedger, type TurnLedger, ledgerStep, estimateToolTokens } from "./optimization-ledger";
 import { estimateTokens } from "./context-budget";
-import { utilityModelId, resolveUtilityModel } from "@EE/session-optimization/utility-model";
+import { utilityModelId, resolveUtilityModel, withUtilityFallback } from "@EE/session-optimization/utility-model";
 import { resolveModel } from "./resolve-model";
 import { dedupeSearchHitsStep } from "@EE/session-optimization/dedupe-search-hits";
 import { collapseOldToolOutputs } from "@EE/session-optimization/collapse-old-tool-outputs";
@@ -35,7 +35,7 @@ import type { ExuluSkill } from "@EXULU_TYPES/skill";
 import { postgresClient } from "@SRC/postgres/client.ts";
 import { isRunSessionMetadata } from "./routines/run-session";
 import { resolveRoutineHandleFactory } from "./routines/routine-handle";
-import { setSessionCurrentTask } from "./task-description.ts";
+import { setSessionCurrentTask, sessionTaskLabelEnabled } from "./task-description.ts";
 import { autoDeclineStaleApprovals } from "./auto-decline-stale-approvals";
 import { sliceHistoryAtCheckpoint, deriveContextBudget, contextOccupancy, ContextCompactionRequiredError, tokensForChars } from "./context-budget";
 import { guardExtractedFileText } from "./tool-output-offload";
@@ -889,21 +889,25 @@ export const generateStream = async ({
     const query = message.parts?.[0]?.type === "text" ? message.parts[0].text : undefined;
 
     // Non-blocking: generate and persist a privacy-safe task description for the dashboard.
-    // With a utility model set by the optimization, the label runs on it and counts as one moved call.
-    if (session && query) {
+    // With a utility model set by the optimization, the label runs on it and a successful call counts
+    // as one moved call; a utility model that fails at call time falls back to the turn's model.
+    if (session && query && sessionTaskLabelEnabled()) {
         resolveUtilityModel<LanguageModel>({
             modelId: utilityModelId(optimization),
             fallback: model,
             resolve: async (modelId) => {
-                const resolved = await resolveModel({ modelId, user, rbacBypass: true });
+                const resolved = await resolveModel({ modelId, user, agent, rbacBypass: true });
                 if (!resolved.languageModel) throw new Error("the model has no language model");
                 return resolved.languageModel;
             },
         })
-            .then(async ({ model: labelModel, moved }) => {
-                const ran = await setSessionCurrentTask({ session, userMessage: query, model: labelModel });
-                if (ran && moved) ledger.addCalls(1);
-            })
+            .then(({ model: candidate, moved }) =>
+                setSessionCurrentTask({
+                    session,
+                    userMessage: query,
+                    model: moved ? withUtilityFallback({ utility: candidate, fallback: model, onMoved: () => ledger.addCalls(1) }) : model,
+                }),
+            )
             .catch(() => { });
     }
 

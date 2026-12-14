@@ -213,7 +213,7 @@ import { exuluApp } from "./app/singleton.ts";
 import { checkLicense } from "@EE/entitlements.ts";
 import type { ResolvedOptimization } from "@EE/session-optimization/resolve";
 import { resolveOptimizationForAgent } from "@EE/session-optimization/settings";
-import { utilityModelId, resolveUtilityModel } from "@EE/session-optimization/utility-model";
+import { utilityModelId, resolveUtilityModel, withUtilityFallback, UTILITY_CALLS_STATISTIC } from "@EE/session-optimization/utility-model";
 import { getEnabledSkills } from "@SRC/utils/enabled-skills.ts";
 import { refreshSessionSkills } from "@EE/invoke-skills/create-sandbox";
 import type { ExuluSkill } from "@EXULU_TYPES/skill.ts";
@@ -1560,17 +1560,28 @@ export const createExpressRoutes = async (
       throw err;
     }
 
-    // The utility model, when the optimization sets one; any failure keeps the agent's model.
+    // The utility model, when the optimization sets one. A model that fails at call time falls
+    // back to the agent's own model, so the route answers as it did before.
     const optimization = await resolveOptimizationForAgent(agent);
-    const { model: suggestionModel, moved: suggestionsMoved } = await resolveUtilityModel({
+    let movedSuggestionCalls = 0;
+    const { model: utilityCandidate, moved: suggestionsMoved } = await resolveUtilityModel({
       modelId: utilityModelId(optimization),
       fallback: resolved.languageModel,
       resolve: async (modelId) => {
-        const utility = await resolveModel({ modelId, user, rbacBypass: true });
+        const utility = await resolveModel({ modelId, user, agent, rbacBypass: true });
         if (!utility.languageModel) throw new Error("the model has no language model");
         return utility.languageModel;
       },
     });
+    const suggestionModel = suggestionsMoved
+      ? withUtilityFallback({
+        utility: utilityCandidate,
+        fallback: resolved.languageModel,
+        onMoved: () => {
+          movedSuggestionCalls += 1;
+        },
+      })
+      : resolved.languageModel;
 
     try {
       const { suggestions, usage } = await generateSuggestions({
@@ -1589,14 +1600,14 @@ export const createExpressRoutes = async (
           user: user?.id,
           role: user?.role?.id,
         }),
-        ...(suggestionsMoved
+        ...(movedSuggestionCalls > 0
           ? [
             updateStatistic({
-              name: "optimization_utility_calls",
+              name: UTILITY_CALLS_STATISTIC,
               label: agent.id,
               type: STATISTICS_TYPE_ENUM.AGENT_RUN as STATISTICS_TYPE,
               trigger: "agent",
-              count: 1,
+              count: movedSuggestionCalls,
               user: user?.id,
               role: user?.role?.id,
             }),

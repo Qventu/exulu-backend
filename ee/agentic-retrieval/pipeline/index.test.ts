@@ -622,6 +622,35 @@ describe("utility model for the pipeline's micro-calls", () => {
     expect(onUtilityCalls).toHaveBeenCalledWith(2);
   });
 
+  it("a utility model whose calls reject: micro-calls succeed on the chat model and report 0", async () => {
+    const { resolveModel } = jest.requireMock("@SRC/exulu/resolve-model");
+    const dead = new MockLanguageModelV3({
+      modelId: "dead",
+      doGenerate: async () => {
+        throw new Error("unknown model");
+      },
+    });
+    resolveModel.mockResolvedValue({ languageModel: dead });
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const chat = mkModel();
+    const { runRoutingPhase } = jest.requireMock("./routing");
+    let microResult: any;
+    runRoutingPhase.mockImplementationOnce(async (args: any) => {
+      microResult = await args.model.doGenerate({ prompt });
+      return {
+        mainContexts: ["docs"], fallbackContexts: [], userPinnedItemIdsByContext: new Map(),
+        userRequestedPage: null, hasExplicitDocAndPage: false, steps: [],
+      };
+    });
+    const onUtilityCalls = jest.fn();
+    const run = makeTool({}, { model: chat, utilityModelId: "dead", onUtilityCalls });
+    await drain(run(inputs));
+    expect(microResult.content).toEqual(generateResult.content);
+    expect(chat.doGenerateCalls).toHaveLength(1);
+    expect(onUtilityCalls).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it("a failing resolve keeps the chat model and reports nothing", async () => {
     const { resolveModel } = jest.requireMock("@SRC/exulu/resolve-model");
     resolveModel.mockRejectedValue(new Error("forbidden"));
