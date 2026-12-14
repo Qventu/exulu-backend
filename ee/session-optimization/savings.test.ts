@@ -7,6 +7,8 @@ const builders: Builder[] = [];
 let savedRows: { label: string; total: string | number }[] = [];
 let inputRow: { total: string | number | null } | undefined;
 let callsRow: { total: string | number | null } | undefined;
+let energyRows: { name: string; total: string | number | null }[] = [];
+let licensed = true;
 let failWith: Error | undefined;
 
 function makeBuilder(table: string) {
@@ -22,6 +24,7 @@ function makeBuilder(table: string) {
                         const first = b.calls.some((c) => c.method === "first");
                         let value: unknown;
                         if (first) value = b.calls.some((c) => c.method === "where" && JSON.stringify(c.args) === '[{"name":"optimization_utility_calls"}]') ? callsRow : inputRow;
+                        else if (b.calls.some((c) => c.method === "whereIn")) value = energyRows;
                         else value = savedRows;
                         resolve(value);
                     };
@@ -40,6 +43,8 @@ jest.mock("@SRC/postgres/client", () => ({
     postgresClient: async () => ({ db: (table: string) => makeBuilder(table) }),
 }));
 
+jest.mock("./licence", () => ({ sessionOptimizationLicensed: () => licensed }));
+
 const NOW = new Date("2026-12-13T10:00:00.000Z");
 
 beforeEach(() => {
@@ -48,6 +53,8 @@ beforeEach(() => {
     inputRow = { total: null };
     callsRow = { total: null };
     failWith = undefined;
+    energyRows = [];
+    licensed = true;
     jest.useFakeTimers({ now: NOW, doNotFake: ["nextTick", "setImmediate", "setTimeout", "setInterval", "queueMicrotask"] });
 });
 afterEach(() => {
@@ -68,6 +75,9 @@ describe("readSavings", () => {
             savedTokens: 0,
             savedShare: 0,
             utilityCalls: 0,
+            energyLowWh: 0,
+            energyHighWh: 0,
+            energyTableVersion: 1,
             measures: [
                 { measure: "search_result_cap", tokens: 0, alwaysOn: false },
                 { measure: "dedupe_search_hits", tokens: 0, alwaysOn: false },
@@ -75,6 +85,42 @@ describe("readSavings", () => {
                 { measure: "slim_search_output", tokens: 0, alwaysOn: true },
             ],
         });
+    });
+
+    it("sums energy rows across table versions, converts string sums and mWh to Wh", async () => {
+        energyRows = [
+            { name: "optimization_energy_mwh_low", total: "1500" },
+            { name: "optimization_energy_mwh_low", total: 500 },
+            { name: "optimization_energy_mwh_high", total: "30000000000" },
+        ];
+        const r = await readSavings({ days: 30 });
+        expect(r.energyLowWh).toBe(2);
+        expect(r.energyHighWh).toBe(30_000_000);
+        expect(r.energyTableVersion).toBe(1);
+        const calls = callsOf("tracking");
+        expect(calls).toContainEqual({ method: "whereIn", args: ["name", ["optimization_energy_mwh_low", "optimization_energy_mwh_high"]] });
+        expect(calls).not.toContainEqual({ method: "whereRaw", args: ["starts_with(label, ?)", expect.anything()] });
+    });
+
+    it("restricts energy rows to the agent label prefix", async () => {
+        await readSavings({ days: 30, agentId: "ag" });
+        const raw = callsOf("tracking").filter((c) => c.method === "whereRaw");
+        expect(raw).toHaveLength(2);
+        expect(raw.every((c) => JSON.stringify(c.args) === '["starts_with(label, ?)",["ag:"]]')).toBe(true);
+    });
+
+    it("returns zero energy and does not query it when unlicensed", async () => {
+        licensed = false;
+        energyRows = [{ name: "optimization_energy_mwh_high", total: 5000 }];
+        const r = await readSavings({ days: 30 });
+        expect(r.energyLowWh).toBe(0);
+        expect(r.energyHighWh).toBe(0);
+        expect(callsOf("tracking").some((c) => c.method === "whereIn")).toBe(false);
+    });
+
+    it("ignores negative energy totals", async () => {
+        energyRows = [{ name: "optimization_energy_mwh_high", total: -4000 }];
+        expect((await readSavings({ days: 30 })).energyHighWh).toBe(0);
     });
 
     it("sums per measure across agents and days, and computes the share", async () => {

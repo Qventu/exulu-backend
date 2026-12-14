@@ -51,5 +51,8 @@ describe("chat route - savings ledger", () => {
     const call = source().match(/await recordLedgerStatistics\(\{[\s\S]*?\}\);/);
     expect(call).not.toBeNull();
     expect(call![0]).toContain("inputTokens: metadata?.inputTokens,");
+    expect(call![0]).toContain("modelId: resolvedModelId,");
+    expect(call![0]).toContain("cachedInputTokens: metadata?.cachedInputTokens,");
+    expect(call![0]).toContain("energyLicensed: sessionOptimizationLicensed(),");
   });
 });

@@ -1,3 +1,4 @@
+import * as energy from "@EE/session-optimization/energy";
 import { createTurnLedger, ledgerStep, recordLedgerStatistics, estimateToolTokens } from "./optimization-ledger";
 
 describe("turn ledger", () => {
@@ -173,4 +174,81 @@ test("a keyed zero resets an earlier amount for that key", () => {
   l.addResident("m", 0, "k");
   l.onStep();
   expect(l.snapshot(false).saved).toEqual({});
+});
+
+describe("recordLedgerStatistics energy estimate", () => {
+  const big = () => {
+    const l = createTurnLedger();
+    l.addResident("search_result_cap", 600_000);
+    l.addResident("slim_search_output", 400_000);
+    l.onStep();
+    return l;
+  };
+  const energyRow = (name: string, count: number) => ({
+    name,
+    label: "a1:v1",
+    type: "AGENT_RUN",
+    trigger: "agent",
+    count,
+    user: 3,
+    role: "r",
+  });
+  const run = (extra: Record<string, unknown>, ledger = big()) => {
+    const update = jest.fn().mockResolvedValue(undefined);
+    return recordLedgerStatistics({
+      ledger,
+      agentId: "a1",
+      trigger: "agent",
+      user: 3,
+      role: "r",
+      inputTokens: 2_000_000,
+      update,
+      ...extra,
+    }).then(() => update);
+  };
+  const energyCalls = (update: jest.Mock) =>
+    update.mock.calls.map((c) => c[0]).filter((c) => String(c.name).startsWith("optimization_energy"));
+
+  afterEach(() => jest.restoreAllMocks());
+
+  test("writes low and high rows for the total of all measures", async () => {
+    const update = await run({ energyLicensed: true, modelId: "claude-sonnet-5" });
+    expect(energyCalls(update)).toEqual([
+      energyRow("optimization_energy_mwh_low", 10_000),
+      energyRow("optimization_energy_mwh_high", 150_000),
+    ]);
+  });
+
+  test("uses the cached share when given", async () => {
+    const update = await run({ energyLicensed: true, modelId: "claude-sonnet-5", cachedInputTokens: 1_000_000 });
+    expect(energyCalls(update)).toEqual([
+      energyRow("optimization_energy_mwh_low", 5_000),
+      energyRow("optimization_energy_mwh_high", 82_500),
+    ]);
+  });
+
+  test("writes none without the licence flag", async () => {
+    expect(energyCalls(await run({ modelId: "claude-sonnet-5" }))).toEqual([]);
+    expect(energyCalls(await run({ energyLicensed: false }))).toEqual([]);
+  });
+
+  test("writes none without a usable input-token count", async () => {
+    expect(energyCalls(await run({ energyLicensed: true, inputTokens: undefined }))).toEqual([]);
+  });
+
+  test("writes none when nothing was saved", async () => {
+    expect(energyCalls(await run({ energyLicensed: true }, createTurnLedger()))).toEqual([]);
+  });
+
+  test("a throwing estimate keeps the token rows and writes no energy rows", async () => {
+    jest.spyOn(energy, "estimateEnergyMilliWh").mockImplementation(() => {
+      throw new Error("boom");
+    });
+    jest.spyOn(console, "error").mockImplementation(() => undefined);
+    const update = await run({ energyLicensed: true });
+    expect(energyCalls(update)).toEqual([]);
+    const names = update.mock.calls.map((c) => c[0].name);
+    expect(names).toContain("optimization_input_tokens");
+    expect(names).toContain("optimization_saved_tokens");
+  });
 });
