@@ -40,9 +40,9 @@ Open **Details** to set each measure individually. The page groups them as follo
 
 | Measure | What it does | Setting |
 | --- | --- | --- |
-| **Shorten tool outputs from earlier turns** | Tool outputs from older turns of a conversation are sent to the model in shortened form. | Own checkbox, **off by default**. When on, the field **Keep the last [n] turns in full** takes a number from 1 to 10. Default 3. |
+| **Shorten tool outputs from earlier turns** | Tool outputs from older turns of a conversation are sent to the model in shortened form. | Own checkbox, **on by default**. The field **Keep the last [n] turns in full** takes a number from 1 to 10. Default 3. |
 
-Stored messages are not changed. Users see the full conversation as before. You can turn the measure on per instance in **Details**, or per agent under **Own values**.
+Stored messages are not changed. Users see the full conversation as before. You can turn the measure off or change the number of turns per instance in **Details**, or per agent under **Own values**.
 
 **What "shortened" means.**
 
@@ -74,7 +74,7 @@ The pattern continues in steps of three turns.
 **After a summary.** When a conversation has been summarized (compacted), turns are counted from the summary on. Some outputs can therefore appear in full again once.
 
 <Warning>
-If a later answer needs the full text of an old search hit, the model has to search again. In an offline check on recorded long conversations, the measure reduced the request size by about 40 to 45 %. An evaluation of answer quality is still pending, which is why the measure is off by default. Pilot it on one agent with **Own values** first.
+If a later answer needs the full text of an old search hit, the model has to search again. In an evaluation on recorded long conversations, the measure cut the input tokens of the affected turns roughly in half, and answer quality was judged equal with and without it. Long conversations are rare, so that evaluation rests on fewer cases than the one for search results. If an agent depends on details from early turns, exclude it or raise the number of turns kept.
 </Warning>
 
 ### Auxiliary calls
