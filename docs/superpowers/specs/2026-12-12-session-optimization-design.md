@@ -553,6 +553,69 @@ Reading:
 
 Result: the repeated-hits measure stays on by default.
 
+## Stage 2b as built (2026-12-14)
+
+Plan: `docs/superpowers/plans/2026-12-14-session-optimization-stage-2b.md`. Built: "Old tool
+outputs" and "Utility model". Not built: "Stored reasoning" and "Earlier summarizing".
+
+**Scope, from an offline look at the recorded fixtures (no model calls):**
+
+- Stored reasoning is 0.0 % of history in all four fixture sets (1 of 597 fixtures has any).
+  The measure would save nothing today. Roadmap.
+- Histories are 40k to 220k tokens at the median and 150k to 290k at the 90th percentile,
+  against 1M context windows for the Gemini models in use. "Earlier summarizing" at a share
+  of the window would rarely fire. Daniel (2026-12-14): the control stays as specified
+  (percent of window); the measure is not built now (plan 2c, parked).
+
+**Old tool outputs (`old_tool_outputs`).**
+
+- Pure transform `collapseOldToolOutputs` on the converted model messages, once per turn,
+  before `streamText`. It is not a prepare step: other prepare steps inject `role: "user"`
+  messages per step, which would change the turn count inside a turn.
+- A turn starts at every user message. With T turns and "keep N":
+  `boundary = floor((T - N) / 3) * 3`; tool results of turns 1..boundary are shortened. The
+  steps of three keep the prompt prefix stable for the provider cache. With N = 3 nothing is
+  shortened before turn 6.
+- A search result keeps its top-level keys; each hit becomes `collapsed: true`, its citation
+  fields and a 200-character preview. Other outputs keep 400 characters plus a note. Outputs
+  of 1,200 characters or less, media outputs and the current turn are untouched; an error
+  output stays an error output.
+- Repeated-hit references never point at a shortened hit: the dedupe step passes shortened
+  hits through, and the next full copy becomes the tagged original.
+- Deviations from the plan: default **off** until the evaluation passes (final review; the
+  plan had a provisional "on"); "once shortened stays shortened" does not hold across a
+  compaction, where turns are renumbered and the prefix changes anyway.
+
+**Utility model.**
+
+- `utility_model` in the measure values ("" = the agent's own model). Used by the search
+  pipeline's micro-calls (only when the search tool sets no utility model of its own), the
+  task label and the follow-up suggestions.
+- `resolveModel` never rejects an unknown or forbidden id, so the fallback sits at call time:
+  `withUtilityFallback` runs a failing call on the agent's model, sends every later call of
+  that wrapper there, and rebuilds the provider options for the fallback model in the search
+  pipeline. Warnings carry the model id, error name and status code, never the provider's
+  message (it can repeat the user's email).
+- Counted as calls moved: tracking name `optimization_utility_calls`, label = agent id, only
+  successful requests. Not part of saved tokens or the saved share. The task-label count can
+  arrive after the turn's statistics are written and is then missed.
+- Not covered by the replay evaluation (recorded tool results are replayed, routing does not
+  run). Ships without a default.
+
+**Offline check of old tool outputs against the `dedupe` arm (request characters; "cited"
+= recorded answers that cite a chunk whose only full copy sits in a shortened turn):**
+
+| Set | n | keep 3: size | keep 3: cited | keep 1: size | keep 1: cited |
+|---|---|---|---|---|---|
+| ALGI late-turn | 57 | -45.1 % | 0 of 2 | -62.4 % | 1 of 2 |
+| ALGI multi-turn | 200 | -0.6 % | 1 of 50 | -13.6 % | 16 of 50 |
+| Newlift late-turn | 20 | -39.2 % | 2 of 13 | -72.0 % | 4 of 13 |
+
+"Keep 1" cuts into hits that answers cite in about a third of citing turns; it is not worth a
+paid evaluation. "Keep 3" is the candidate. The paid evaluation (`dedupe` against
+`collapse3`) is open: it needs more late-turn fixtures (read-only extraction with
+`--per-session 3`) and a budget.
+
 ## Roadmap
 
 - **Memory blocks in the history.** With memory on, every earlier user message keeps the
@@ -569,3 +632,10 @@ Result: the repeated-hits measure stays on by default.
   (see "Stage 2a as built"). A measure that keeps every hit but sends an excerpt around the
   matching passage, with the full hit recoverable, would act where the tokens are (Newlift:
   about 6,000 tokens per hit).
+- **Stored reasoning.** Not sent again on later turns. Not built: no stored reasoning in the
+  recorded sessions (2026-12-14).
+- **Earlier summarizing (plan 2c).** Automatic compaction at a share of the window. Parked;
+  at 1M windows a share rarely fires.
+- **Utility model follow-ups.** A short negative cache for a model that keeps failing (today
+  every request tries it once); the agent in the spend tags of search micro-calls; the
+  reasoning-off option for task-label and suggestion calls on Gemini models.
