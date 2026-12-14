@@ -1,0 +1,10 @@
+{
+  "name": "release-demos",
+  "private": true,
+  "engines": { "node": ">=22.19.0" },
+  "scripts": {
+    "dev": "npx --yes hyperframes@0.10.44 preview",
+    "check": "npx --yes hyperframes@0.10.44 check --samples 87",
+    "render": "npx --yes hyperframes@0.10.44 render --fps 24 --workers 2 --quality looks"
+  }
+}
