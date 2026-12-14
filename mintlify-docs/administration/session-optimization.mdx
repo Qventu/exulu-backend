@@ -129,11 +129,11 @@ At the end of each chat turn, the input tokens saved in that turn are multiplied
 
 Saved tokens are split by the share of the turn's input that the provider served from its prompt cache. Tokens that would have come from the cache count with a much lower value. If a turn reports no cache figure, all its saved tokens count as freshly processed.
 
-The result is stored per day. If the table of values changes later (a new table version), earlier periods keep the figures they were stored with. The note on the page names the table version.
+The result is stored per day. If the table of values changes later (a new table version), earlier periods keep the figures they were stored with. The note on the page names the current table version.
 
 ### Table of values, version 1
 
-Wh per million saved input tokens, including a data-centre share for cooling, processors and idle capacity.
+Wh per million saved input tokens. The high values include a data-centre share. The low values for small and unknown models are for the processors alone, which keeps the low end cautious.
 
 | Model class | Examples | Freshly processed: low | Freshly processed: high | From the cache: low | From the cache: high |
 | --- | --- | --- | --- | --- | --- |
@@ -147,11 +147,11 @@ The class is derived from the model's name. A model with an unusual name falls i
 
 - **Low values.** Measurements on open models of 7 to 8 billion parameters on an efficient serving stack give about 2 to 2.5 Wh per million input tokens for the graphics processors alone ("The Cost of Context", arXiv 2610.19819). For the large class this was scaled up, because those models are considerably larger.
 - **High values.** A study that models closed commercial models gives 0.95, 2.99 and 5.67 Wh for a short, medium and long request to a Claude Sonnet model ("How Hungry is AI?", arXiv 2505.09598). From these, about 147 Wh per million input tokens follows by calculation. The study does not state this value itself.
-- **Data-centre share.** Google measured for Gemini that total consumption is about 1.7 times the consumption of the AI chips alone ("Measuring the environmental impact of delivering AI at Google Scale", arXiv 2508.15734).
+- **Data-centre share.** Google measured for Gemini that total consumption is about 1.7 times the consumption of the AI chips alone. This factor is context for why the range is wide; it is not a factor applied to the values ("Measuring the environmental impact of delivering AI at Google Scale", arXiv 2508.15734).
 - **Cached tokens.** No measured value exists. 0 to 10 % of the fresh value is assumed.
 
 <Warning>
-Treat the figure as an order of magnitude. No provider publishes electricity per token, and Anthropic publishes no consumption figures at all. The measurements come from small open models. The values for Claude and Gemini are scaled up or modelled.
+Treat the figure as a rough range. No provider publishes electricity per token, and Anthropic publishes no consumption figures at all. The measurements come from small open models. The values for Claude and Gemini are scaled up or modelled.
 </Warning>
 
 Input tokens need far less electricity than output tokens, and the optimization saves almost only input tokens. The absolute figures are therefore small. As an example, 67 million saved input tokens (20 % of 337 million) correspond to about 0.1 to 3 kWh on a small model and about 0.7 to 10 kWh on a large model.

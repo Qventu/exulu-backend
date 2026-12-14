@@ -651,7 +651,7 @@ this decision replaces that.
 Plan: `docs/superpowers/plans/2026-12-14-session-optimization-stage-3.md`.
 
 **Coefficient table, version 1, approved by Daniel on 2026-12-14.** Wh per million saved
-input tokens, including a data-centre share:
+input tokens. The high values include a data-centre share (the source study's PUE of 1.14); the low values for small and unknown are GPU-only measurements:
 
 | Class | Examples | fresh low | fresh high | cached low | cached high |
 |---|---|---|---|---|---|
@@ -667,11 +667,13 @@ Where the bounds come from:
   other way. 10 is a judgement, not a measurement.
 - High: "How Hungry is AI?" (arXiv 2505.09598 v6, Table 4) models Claude 3.7 Sonnet at 0.950 /
   2.989 / 5.671 Wh for 100/300, 1k/1k and 10k/1.5k input/output tokens. Solving the three
-  figures for a per-input-token and a per-output-token term gives about 147 Wh per million
-  input tokens and about 2,700 Wh per million output tokens. The study states neither; its
+  figures for a per-input-token term, a per-output-token term and a fixed per-request term gives
+  about 147 Wh per million input tokens, about 2,700 Wh per million output tokens and about
+  0.12 Wh per request. The study states neither; its
   model is latency-based and includes a PUE of 1.14.
 - Data-centre share: Google reports 0.24 Wh for the median Gemini text prompt against 0.14 Wh
-  for the active accelerators, a factor of about 1.7, at a fleet PUE of 1.09 (arXiv 2508.15734).
+  for the active accelerators, a factor of about 1.7, at a fleet PUE of 1.09 (arXiv 2508.15734). This factor is context for
+  the width of the range; it is not applied to any value in the table.
 - Cached tokens: no measured value exists in any source read. 0 to 10 % of the fresh high
   value is assumed.
 - The small class has no direct source for closed models: low is the measured open-model
@@ -690,6 +692,7 @@ Where the bounds come from:
   and `optimization_energy_mwh_high`, label `<agentId>:v<table version>`. Nothing is written
   when the high value rounds to 0.
 - Values are fixed at write time, so a new table version changes future figures only.
+  `energyTableVersion` is the current version, not the versions of the rows in the period.
 - `readSavings` sums both counters over the period (all versions) and returns `energyLowWh`,
   `energyHighWh`, `energyTableVersion`; 0 when unlicensed. A failure in the energy part leaves
   the token figures intact.
