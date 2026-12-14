@@ -274,6 +274,17 @@ const up = async function (knex: Knex) {
     ]);
   }
 
+  // Private user preferences, deliberately outside generic GraphQL CRUD.
+  await knex.raw(`
+    CREATE TABLE IF NOT EXISTS chat_pins (
+      user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      session_id uuid NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+      pinned_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (user_id, session_id)
+    );
+    CREATE INDEX IF NOT EXISTS chat_pins_session_idx ON chat_pins (session_id);
+  `);
+
   if (!(await knex.schema.hasTable("accounts"))) {
     console.log("[EXULU] Creating accounts table.");
     await knex.schema.createTable("accounts", (table) => {

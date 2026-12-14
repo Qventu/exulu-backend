@@ -1,3 +1,4 @@
+import { pinnedChats } from "../chat-pins";
 import type { ExuluTableDefinition } from "@EXULU_TYPES/exulu-table-definition";
 import { exuluProviderFields } from "../utilities/provider-fields";
 import { getChunksTableName } from "@SRC/exulu/context";
@@ -347,6 +348,14 @@ export function createQueries(
       return rows;
     },
   };
+  if (tableNamePlural === "agent_sessions") {
+    queries.myPinnedChats = async (_, args, { db, user }, info) => {
+      const requestedFields = getRequestedFields(info);
+      const fields = sanitizeRequestedFields(table, requestedFields);
+      const result = await pinnedChats({ db, user, table }, args.agentId, fields);
+      return finalizeRequestedFields({ args, table, requestedFields, contexts, tools, result, user });
+    };
+  }
   if (table.type === "items") {
     queries[`${tableNamePlural}VectorSearch`] = async (_, args, context) => {
       const exists = contexts.find((context) => context.id === table.id);

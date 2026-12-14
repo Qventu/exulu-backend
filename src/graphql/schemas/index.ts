@@ -795,6 +795,7 @@ export function createSDL(
       }
 
       ${tableNameSingular}ByIds(ids: [ID!]!): [${tableNameSingular}]!
+      ${tableNamePlural === "agent_sessions" ? "myPinnedChats(agentId: ID!): [agent_session!]!" : ""}
       ${tableNamePlural}Pagination(limit: Int, page: Int, filters: [Filter${tableNameSingularUpperCaseFirst}], sort: SortBy): ${tableNameSingularUpperCaseFirst}PaginationResult
       ${tableNameSingular}One(filters: [Filter${tableNameSingularUpperCaseFirst}], sort: SortBy): ${tableNameSingular}
       ${tableNamePlural}Statistics(filters: [Filter${tableNameSingularUpperCaseFirst}], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
@@ -1248,6 +1249,7 @@ type PageInfo {
   // must come from the server clock (see mutations/mark-session-seen.ts).
   mutationDefs += `
     agentSessionMarkSeen(id: ID!): Boolean!
+    setChatPinned(id: ID!, pinned: Boolean!): Boolean!
     `;
 
   // An API key generated and hashed by the backend; `key` is the plaintext,

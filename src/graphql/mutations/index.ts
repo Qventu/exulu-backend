@@ -57,6 +57,7 @@ import {
 } from "@EE/session-optimization/settings";
 import { sessionOptimizationLicensed } from "@EE/session-optimization/licence";
 import { markSessionSeenForViewer } from "./mark-session-seen";
+import { setChatPinned } from "../chat-pins";
 import { assertSuperAdminKeyGrants, newApiKeyCredentials } from "./create-api-key";
 import { canWritePublicSkill } from "@SRC/skills/skill-access";
 import { hasCompanionWriteGrant } from "@SRC/exulu/companion/write-grant";
@@ -1978,6 +1979,10 @@ export function createMutations(
   // agent_sessions pass only, which is also how the resolver gets the table
   // definition applyAccessControl needs without importing core-schema here.
   if (table.name.plural === "agent_sessions") {
+    mutations["setChatPinned"] = async (_, args, context) => {
+      const { db } = await postgresClient();
+      return setChatPinned({ db, table, user: context?.user }, args.id, args.pinned);
+    };
     mutations["agentSessionMarkSeen"] = async (_, args, context) => {
       const { db } = await postgresClient();
       return markSessionSeenForViewer({
