@@ -113,6 +113,12 @@ const agentSessionsSchema: ExuluTableDefinition = {
       required: false,
     },
     {
+      // True only when the last saved turn needs a tool decision.
+      name: "waiting_for_approval",
+      type: "boolean",
+      required: false,
+    },
+    {
       // When the most recent answer finished.
       name: "last_answer_at",
       type: "date",

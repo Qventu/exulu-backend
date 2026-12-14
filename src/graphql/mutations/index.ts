@@ -8,6 +8,7 @@ import { updateStatistic } from "@SRC/exulu/statistics";
 import type { ExuluTool } from "@SRC/exulu/tool";
 import type { ExuluConfig } from "@SRC/exulu/app";
 import { contextItemsProcessorHandler } from "../resolvers/utils";
+import { auditSearchPolicy } from "@SRC/templates/tools/web-search-policy";
 import { applyAccessControl } from "../utilities/access-control";
 import { getRequestedFields } from "../resolvers/utils";
 import { SALT_ROUNDS } from "@SRC/auth/generate-key.ts";
@@ -578,6 +579,24 @@ export function createMutations(
     }
   };
 
+  // A copied binding would confer control of another user's provider bot.
+  // Leave upload and microphone jobs on their existing paths.
+  async function guardMeetingJob(db: any, id: string, operation: "copy" | "remove" | "update") {
+    if (tableNamePlural !== "transcription_jobs") return;
+    const row = await db(tableNamePlural).where({ id }).select("source", "status").first();
+    if (row?.source === "recall" && (operation === "copy" || ["queued", "transcribing"].includes(row.status))) {
+      throw new Error("Use the dedicated meeting controls for this job.");
+    }
+  }
+
+  function guardMeetingFields(input: Record<string, unknown>, upsert = false) {
+    if (tableNamePlural !== "transcription_jobs") return;
+    if (upsert || input.source === "recall" || Object.keys(input).some(field =>
+      ["recall_bot_id", "recall_recording_id", "recall_transcript_id", "bot_status"].includes(field))) {
+      throw new Error("Only the meeting service can assign a provider bot.");
+    }
+  }
+
   const mutations = {
     [`${tableNamePlural}CopyOneById`]: async (_, args, context, info) => {
       const { db } = context;
@@ -596,6 +615,7 @@ export function createMutations(
       }
 
       await validateWriteAccess(id, context);
+      await guardMeetingJob(db, id, "copy");
 
       const item = await db.from(tableNamePlural).select("*").where({ id }).first();
       if (!item) {
@@ -662,6 +682,7 @@ export function createMutations(
       if (!result[0]) {
         throw new Error("Failed to copy record.");
       }
+      if (tableNamePlural === "agents") auditSearchPolicy(context.user.id, result[0]);
       return {
         item: finalizeRequestedFields({
           args,
@@ -678,6 +699,15 @@ export function createMutations(
       const { db } = context;
       const requestedFields = getRequestedFields(info);
       let { input } = args;
+      guardMeetingFields(input, args.upsert);
+      if (tableNamePlural === "agents" && input.tools !== undefined) {
+        if (!context.user?.super_admin && context.user?.role?.agents !== "write") {
+          throw new Error("Agent write access required to configure tools.");
+        }
+        if (args.upsert && input.id && await db("agents").where({id:input.id}).first()) {
+          await validateWriteAccess(input.id, context);
+        }
+      }
 
       // Handle RBAC input
       const rbacData = input.RBAC;
@@ -783,6 +813,7 @@ export function createMutations(
       }
 
       let results = await insert;
+      if (tableNamePlural === "agents" && input.tools !== undefined) auditSearchPolicy(context.user.id, results[0]);
 
       // WhatsApp channel: never throws, a no-op without the channels licence
       if (tableNamePlural === "agents" && args.upsert) {
@@ -878,6 +909,8 @@ export function createMutations(
         );
       } else {
         await validateWriteAccess(item.id, context, { inputKeys, where: where ?? null });
+        guardMeetingFields(input ?? {});
+        await guardMeetingJob(db, item.id, "update");
       }
       if (table.type === "items") {
         await assertItemFileKeysReadable({
@@ -954,6 +987,7 @@ export function createMutations(
 
       // WhatsApp channel: never throws, a no-op without the channels licence
       if (tableNamePlural === "agents") {
+        if (args.input.tools !== undefined) auditSearchPolicy(context.user.id, result);
         await afterAgentWrite(db, result, args.input);
       }
 
@@ -1027,6 +1061,8 @@ export function createMutations(
         );
       } else {
         await validateWriteAccess(id, context, { inputKeys: Object.keys(input ?? {}) });
+        guardMeetingFields(input ?? {});
+        await guardMeetingJob(db, id, "update");
       }
       if (table.type === "items") {
         await assertItemFileKeysReadable({
@@ -1136,6 +1172,7 @@ export function createMutations(
 
       // WhatsApp channel: never throws, a no-op without the channels licence
       if (tableNamePlural === "agents") {
+        if (args.input.tools !== undefined) auditSearchPolicy(context.user.id, result);
         await afterAgentWrite(db, result, args.input);
       }
       const { job } = await postprocessUpdate({
@@ -1194,6 +1231,7 @@ export function createMutations(
         }
       }
 
+      await guardMeetingJob(db, id, "remove");
       await db(tableNamePlural).where({ id }).del();
 
       if (table.RBAC) {
@@ -1268,6 +1306,7 @@ export function createMutations(
 
       // Delete by the resolved id — safer than re-applying the filter and
       // matches the UpdateOne pattern above (`.where({id: item.id})`).
+      await guardMeetingJob(db, result.id, "remove");
       await db(tableNamePlural).where({ id: result.id }).del();
       await postprocessDeletion({
         table,

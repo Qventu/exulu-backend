@@ -341,6 +341,9 @@ export const transcriptionService = {
     if (!dbRow) throw new Error(`transcription_job ${id} not found`);
     const row = this._rowFromDb(dbRow);
 
+    if (row.source === "recall" && row.status !== "failed") {
+      throw new Error("Use meeting bot controls to cancel attendance or leave a meeting.");
+    }
     if (row.whisper_job_id && transcriptionClient.isConfigured()) {
       try {
         await transcriptionClient.cancelJob(row.whisper_job_id);

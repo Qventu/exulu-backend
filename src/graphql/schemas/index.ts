@@ -62,6 +62,7 @@ import {
   liveRecordingEnabled,
   LIVE_RECORDING_DISABLED_MESSAGE,
 } from "@SRC/exulu/transcription/live-recording";
+import { controlMeeting } from "@SRC/exulu/recall/controls";
 import { recallService } from "@SRC/exulu/recall/service";
 import { recallEnabled, RECALL_NOT_CONFIGURED_MESSAGE } from "@SRC/exulu/recall/env";
 import {
@@ -85,6 +86,7 @@ import { uploadFile } from "@SRC/uppy";
 import { randomUUID } from "node:crypto";
 import { createAgentTool } from "@SRC/exulu/agent-as-tool.ts";
 import { checkMemoryBase } from "@SRC/exulu/memory/memory-base";
+import { agentAccessPreview } from "@SRC/graphql/resolvers/agent-access-preview";
 import { memoryBaseStats } from "@SRC/graphql/resolvers/memory-base-stats";
 import { memoryBaseContributors } from "@SRC/graphql/resolvers/memory-base-contributors";
 import { listMemoryBases, countAgents } from "@SRC/graphql/resolvers/memory-bases";
@@ -712,6 +714,7 @@ export function createSDL(
   let typeDefs = `
     scalar JSON
     scalar Date
+    type AgentAccessPreview { id: ID!, name: String, active: Boolean!, canConfigure: Boolean! }
     scalar Decimal
 
     type RBACData {
@@ -1170,6 +1173,8 @@ type PageInfo {
     `;
 
   typeDefs += `
+    agentAccessPreview(userId: ID, search: String): [AgentAccessPreview!]!
+    myWorkspaceFavourites: JSON!
     memoryBaseStats(contextId: ID!): MemoryBaseStats
     `;
 
@@ -1364,6 +1369,7 @@ type PageInfo {
     transcriptionJobMarkReviewed(id: ID!, input: TranscriptionJobFinalizeInput!): transcription_job
     transcriptionJobCancel(id: ID!): transcription_job
     meetingBotStart(input: MeetingBotStartInput!): transcription_job
+    meetingBotControl(id: ID!, action: MeetingBotAction!, input: MeetingEditInput): transcription_job!
     runTranscriptPostProcessing(id: ID!, prompt_id: ID!, agent_id: ID!): transcription_job
     liveRecordingStart(input: LiveRecordingStartInput!): transcription_job
     liveRecordingStop(id: ID!, input: LiveRecordingStopInput): transcription_job
@@ -1405,6 +1411,20 @@ type PageInfo {
     type TranscriptionJobFinalizeResult {
       job: transcription_job!
       item_id: ID!
+    }
+
+    enum MeetingBotAction { EDIT CANCEL LEAVE CHECK }
+    input MeetingEditInput {
+      expectedUpdatedAt: String!
+      meeting_url: String!
+      join_at: String!
+      title: String
+      language: String
+      project_id: ID
+      target_rights_mode: String!
+      target_rbac_users: [RBACUserInput!]!
+      target_rbac_roles: [RBACRoleInput!]!
+      post_processing_prompts: [PostProcessingPromptInput!]!
     }
 
     input MeetingBotStartInput {
@@ -2751,6 +2771,9 @@ type EmbeddingModelOption {
     return transcriptionService.cancelJob(args.id);
   };
 
+  resolvers.Mutation["meetingBotControl"] = (_, args, context) =>
+    controlMeeting(context.db, context.user, args);
+
   resolvers.Mutation["meetingBotStart"] = async (_, args, context) => {
     const { user } = context;
     if (!user) throw new Error("Authentication required");
@@ -3170,6 +3193,20 @@ type EmbeddingModelOption {
       mapped[field] = clean[field];
     });
     return mapped;
+  };
+
+  resolvers.Query["agentAccessPreview"] = (_, args, {db, user}) => agentAccessPreview(db, user, args);
+
+  // Same boundary as personal preference writes. The caller cannot select a
+  // user or any additional columns. Object access is checked on resolution.
+  resolvers.Query["myWorkspaceFavourites"] = async (_, _args, { db, user }) => {
+    if (!user?.id || user.type === "api" || user.via_companion === true) {
+      throw new Error("Personal favourites require a signed-in workspace user.");
+    }
+    const row = await db("users").where({ id: user.id })
+      .select("favourite_agents", "favourite_projects", "favourite_artifacts").first();
+    if (!row) throw new Error("Workspace user unavailable.");
+    return row;
   };
 
   resolvers.Query["memoryBaseStats"] = async (_, args, context) => {

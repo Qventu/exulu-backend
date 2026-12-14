@@ -10,6 +10,7 @@ import type { ExuluConfig } from "@SRC/exulu/app";
 import type { LanguageModel, Tool } from "ai";
 import type { ExuluAgent } from "@EXULU_TYPES/models/agent";
 import { createSessionItemsRetrievalTool } from "./session-items-retrieval-tool";
+import { automaticWebSearch } from "./web-search-policy";
 import { needsApprovalForCall } from "@SRC/exulu/approval-revalidation";
 import { createAgenticRetrievalTool } from "@EE/agentic-retrieval/pipeline/index";
 import {
@@ -640,7 +641,10 @@ export const convertExuluToolsToAiSdkTools = async (
       const description =
         userDefinedConfigDescription || defaultConfigDescription || toolDescription;
 
-      const approvedForSession = approvedTools?.includes("tool-" + cur.name) ?? false;
+      // Treat the stored agent policy like a grant for new calls only. The
+      // SDK must still revalidate a previously answered approval.
+      const approvedForSession = automaticWebSearch(cur.id, toolVariableConfig) ||
+        (approvedTools?.includes("tool-" + cur.name) ?? false);
       console.log(
         "[EXULU] Tool",
         cur.name,
@@ -668,7 +672,7 @@ export const convertExuluToolsToAiSdkTools = async (
                     // alwaysAskWhen only removes the "allowed for this chat" shortcut for
                     // that call; an answered approval still reads as true, so no denial loop.
                     approvedForSession: approvedForSession && !cur.alwaysAskWhen?.(input),
-                    requiresApproval: !!cur.needsApproval, // todo make configurable
+                    requiresApproval: !!cur.needsApproval,
                   }),
           // Auth-wrapped tools: the model sees scrub text instead of the
           // credentialRequest/oauth payload; the UI stream keeps the raw

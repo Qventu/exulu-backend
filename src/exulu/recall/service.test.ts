@@ -165,6 +165,20 @@ const resetAll = () => {
 
 beforeEach(resetAll);
 
+describe("bot exit confirmation", () => {
+  test("late progress cannot replace a pending or confirmed exit", async () => {
+    firstResults[JOBS] = [{id:"id", source:"recall",bot_status:"leave_requested"}];
+    await recallService.handleWebhookEvent({event:"bot.in_call_recording",data:{bot:{id:"bot"}}});
+    expect(calls[JOBS+".whereRaw"]?.[0]?.[1]).toEqual(expect.arrayContaining(["leave_requested","call_ended","done"]));
+  });
+  test("an actual departure can advance a pending leave", async () => {
+    firstResults[JOBS] = [{id:"id", source:"recall",bot_status:"leave_requested"}];
+    await recallService.handleWebhookEvent({event:"bot.call_ended",data:{bot:{id:"bot"}}});
+    expect(calls[JOBS+".whereRaw"]?.[0]?.[1]).not.toContain("leave_requested");
+    expect(calls[JOBS+".update"]?.[0]?.[0]).toMatchObject({bot_status:"call_ended"});
+  });
+});
+
 describe("_onRecordingDone claim guard", () => {
   test("does not resurrect a cancelled job: the atomic claim excludes 'cancelled'", async () => {
     // Simulate the DB refusing the claim (row is cancelled): update returns 0.

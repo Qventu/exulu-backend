@@ -50,6 +50,13 @@ describe("markSessionGenerating", () => {
 });
 
 describe("markSessionAnswered", () => {
+  it("persists an outstanding approval until the next answer", async () => {
+    const {db, updates} = createFakeDb();
+    await markSessionAnswered(db, "session-1", true);
+    await markSessionAnswered(db, "session-1");
+    expect(updates.map(update => update.patch.waiting_for_approval)).toEqual([true, false]);
+  });
+
   it("stamps last_answer_at and clears generating_since in one write", async () => {
     const { db, updates } = createFakeDb();
     await markSessionAnswered(db, "session-1");

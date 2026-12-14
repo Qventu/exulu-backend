@@ -89,6 +89,7 @@ import { markStreamActive,
   clearStreamActive,
   isStreamActive } from "./active-streams.ts";
 import { persistThroughDisconnect } from "./stream-persistence.ts";
+import { isPendingApprovalToolPart } from "./auto-decline-stale-approvals";
 import { markSessionGenerating,
   markSessionAnswered,
   markSessionIdle } from "./session-activity.ts";
@@ -1155,7 +1156,7 @@ export const createExpressRoutes = async (
               // answer waiting to be read — a stream that died empty has its
               // shell dropped by saveChat, and must not light up the list.
               if (responseMessage?.parts?.length) {
-                await markSessionAnswered(db, headers.session as string);
+                await markSessionAnswered(db, headers.session as string, responseMessage.parts.some(isPendingApprovalToolPart));
               } else {
                 await markSessionIdle(db, headers.session as string);
               }
@@ -5914,7 +5915,11 @@ export const createExpressRoutes = async (
       res.status(403).json({ detail: "You don't have access to this artifact." });
       return;
     }
-    res.json({ agent_slots: readAgentSlots(row.agent_slots) });
+    res.json({
+      agent_slots: readAgentSlots(row.agent_slots),
+      title: row.title ?? null,
+      description: row.description ?? null,
+    });
   });
 
   // POST /shared-artifacts lives in shared-artifact-create-route.ts so its
