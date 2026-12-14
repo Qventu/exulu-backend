@@ -6,6 +6,7 @@ import { ExuluTool } from "@SRC/exulu/tool";
 import { checkLicense } from "@EE/entitlements";
 import { resolveReranker } from "@SRC/exulu/resolve-reranker";
 import { resolveModel } from "@SRC/exulu/resolve-model";
+import { countingModel, resolveUtilityModel } from "@EE/session-optimization/utility-model";
 import { includedSearchFields, withTruncatedItemFields } from "@SRC/exulu/search-fields";
 import { exuluApp } from "@SRC/exulu/app/singleton";
 import { parsePipelineConfig, effectiveKbSettings } from "./config";
@@ -112,6 +113,10 @@ export function createAgenticRetrievalTool(opts: {
   preselected?: string[];
   memoryItems?: VectorSearchChunkResult[];
   projectScope?: ProjectScope;
+  /** Session optimization's utility model; used when the tool's own utility_model is empty. */
+  utilityModelId?: string;
+  /** Called once per run with the number of micro-calls that ran on the optimization's utility model. */
+  onUtilityCalls?: (count: number) => void;
 }): ExuluTool | undefined {
   const {
     contexts,
@@ -123,6 +128,8 @@ export function createAgenticRetrievalTool(opts: {
     preselected,
     memoryItems,
     projectScope,
+    utilityModelId,
+    onUtilityCalls,
   } = opts;
 
   const license = checkLicense();
@@ -329,6 +336,12 @@ export function createAgenticRetrievalTool(opts: {
         tPhase = now;
       };
 
+      // Micro-calls that ran on the optimization's utility model (not the tool's own).
+      let movedCalls = 0;
+      const countMovedCall = () => {
+        movedCalls += 1;
+      };
+
       try {
       // ── Enabled contexts (knowledge_bases.enabled filter + restore-all) ───
       let enabledContexts = contexts.filter(
@@ -373,6 +386,18 @@ export function createAgenticRetrievalTool(opts: {
             err,
           );
         }
+      } else if (utilityModelId) {
+        // The tool's own setting wins; the optimization's model only fills the gap, and counts.
+        const { model: resolvedModel, moved } = await resolveUtilityModel<LanguageModel>({
+          modelId: utilityModelId,
+          fallback: model,
+          resolve: async (modelId) => {
+            const resolved = await resolveModel({ modelId, user, rbacBypass: true });
+            if (!resolved.languageModel) throw new Error("the model has no language model");
+            return resolved.languageModel;
+          },
+        });
+        if (moved) utilityModel = countingModel(resolvedModel, countMovedCall);
       }
 
       // ── Preselected items map ─────────────────────────────────────────────
@@ -849,6 +874,14 @@ export function createAgenticRetrievalTool(opts: {
         });
         yield { result: serializeOutput(result, hideSources) };
         return;
+      } finally {
+        if (movedCalls > 0) {
+          try {
+            onUtilityCalls?.(movedCalls);
+          } catch (err) {
+            console.warn("[EXULU pipeline] reporting utility calls failed:", err);
+          }
+        }
       }
     },
   });

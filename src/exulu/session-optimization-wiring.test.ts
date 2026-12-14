@@ -493,15 +493,18 @@ describe("generateStream: the search result cap switch", () => {
 describe("chat route wiring", () => {
   const routes = read("src", "exulu", "routes.ts");
 
-  it("resolves the optimization once per turn from licence, instance and agent setting", () => {
-    expect(routes).toContain("licensed: sessionOptimizationLicensed(),");
-    expect(routes).toContain("instance: await getInstanceSetting(),");
-    expect(routes).toContain("agent: parseAgentSetting(agent.session_optimization),");
-    expect(routes.split("resolveOptimization({").length - 1).toBe(1);
+  it("resolves the optimization once per turn through the shared helper", () => {
+    expect(routes).toContain("await resolveOptimizationForAgent(agent)");
+    expect(routes).not.toContain("resolveOptimization({");
   });
 
-  it("falls back to off when resolving fails", () => {
-    expect(routes).toContain("let optimization: ResolvedOptimization = OPTIMIZATION_OFF;");
+  it("the shared helper reads licence, instance and agent setting, and falls back to off when resolving fails", () => {
+    const settings = read("ee", "session-optimization", "settings.ts");
+    expect(settings).toContain("licensed: sessionOptimizationLicensed(),");
+    expect(settings).toContain("instance: await getInstanceSetting(),");
+    expect(settings).toContain("agent: parseAgentSetting(agent.session_optimization),");
+    expect(settings.split("resolveOptimization({").length - 1).toBe(1);
+    expect(settings).toContain("return OPTIMIZATION_OFF;");
   });
 
   it("passes the resolved optimization to generateStream and its enabled flag to the turn metadata", () => {

@@ -25,6 +25,8 @@ import type { ExuluContext } from "./context.ts";
 import { contextGuard, composePrepareSteps } from "./context-guard";
 import { createTurnLedger, type TurnLedger, ledgerStep, estimateToolTokens } from "./optimization-ledger";
 import { estimateTokens } from "./context-budget";
+import { utilityModelId, resolveUtilityModel } from "@EE/session-optimization/utility-model";
+import { resolveModel } from "./resolve-model";
 import { dedupeSearchHitsStep } from "@EE/session-optimization/dedupe-search-hits";
 import { collapseOldToolOutputs } from "@EE/session-optimization/collapse-old-tool-outputs";
 import type { ExuluConfig } from "./app";
@@ -876,6 +878,7 @@ export const generateStream = async ({
     }
 
     const model = languageModel;
+    const ledger = createTurnLedger();
 
     // validate messages
     messages = await validateUIMessages({
@@ -885,13 +888,23 @@ export const generateStream = async ({
 
     const query = message.parts?.[0]?.type === "text" ? message.parts[0].text : undefined;
 
-    // Non-blocking: generate and persist a privacy-safe task description for the dashboard
+    // Non-blocking: generate and persist a privacy-safe task description for the dashboard.
+    // With a utility model set by the optimization, the label runs on it and counts as one moved call.
     if (session && query) {
-        setSessionCurrentTask({
-            session,
-            userMessage: query,
-            model: model,
-        }).catch(() => { });
+        resolveUtilityModel<LanguageModel>({
+            modelId: utilityModelId(optimization),
+            fallback: model,
+            resolve: async (modelId) => {
+                const resolved = await resolveModel({ modelId, user, rbacBypass: true });
+                if (!resolved.languageModel) throw new Error("the model has no language model");
+                return resolved.languageModel;
+            },
+        })
+            .then(async ({ model: labelModel, moved }) => {
+                const ran = await setSessionCurrentTask({ session, userMessage: query, model: labelModel });
+                if (ran && moved) ledger.addCalls(1);
+            })
+            .catch(() => { });
     }
 
     const { db: memoryDb } = await postgresClient();
@@ -990,7 +1003,6 @@ export const generateStream = async ({
 
     const memoryDecisions = collectMemoryDecisions(messages);
     const skillDecisions = collectSkillDecisions(messages);
-    const ledger = createTurnLedger();
     // The `routine` object tools receive when this turn is part of a routine
     // run — the worker's run, or a person continuing that run's session.
     const routineHandleFactory =
@@ -1030,6 +1042,8 @@ export const generateStream = async ({
         {
             onRetrievalSaved: (n, toolCallId) => ledger.addResident("slim_search_output", n, toolCallId),
             onRetrievalCapped: (n, toolCallId) => ledger.addResident("search_result_cap", n, toolCallId),
+            utilityModelId: utilityModelId(optimization),
+            onUtilityCalls: (n) => ledger.addCalls(n),
             retrievalCapTokens: optimization.enabled && optimization.measures.search_result_cap_enabled ? optimization.measures.search_result_cap_tokens : undefined,
         },
     )

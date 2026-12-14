@@ -211,9 +211,9 @@ import { clearSessionCurrentTask } from "./task-description.ts";
 import { checkApiKeyScope } from "@SRC/utils/check-api-key-scope.ts";
 import { exuluApp } from "./app/singleton.ts";
 import { checkLicense } from "@EE/entitlements.ts";
-import { OPTIMIZATION_OFF, parseAgentSetting, resolveOptimization, type ResolvedOptimization } from "@EE/session-optimization/resolve";
-import { sessionOptimizationLicensed } from "@EE/session-optimization/licence";
-import { getInstanceSetting } from "@EE/session-optimization/settings";
+import type { ResolvedOptimization } from "@EE/session-optimization/resolve";
+import { resolveOptimizationForAgent } from "@EE/session-optimization/settings";
+import { utilityModelId, resolveUtilityModel } from "@EE/session-optimization/utility-model";
 import { getEnabledSkills } from "@SRC/utils/enabled-skills.ts";
 import { refreshSessionSkills } from "@EE/invoke-skills/create-sandbox";
 import type { ExuluSkill } from "@EXULU_TYPES/skill.ts";
@@ -989,16 +989,7 @@ export const createExpressRoutes = async (
         void markSessionGenerating(db, headers.session as string);
         const turnStartedAt = Date.now();
         // Once per turn. A failure here must never fail the turn: fall back to off.
-        let optimization: ResolvedOptimization = OPTIMIZATION_OFF;
-        try {
-          optimization = resolveOptimization({
-            licensed: sessionOptimizationLicensed(),
-            instance: await getInstanceSetting(),
-            agent: parseAgentSetting(agent.session_optimization),
-          });
-        } catch (err) {
-          console.warn("[EXULU] Could not resolve session optimization, running without it:", (err as Error).message);
-        }
+        const optimization: ResolvedOptimization = await resolveOptimizationForAgent(agent);
         let result: Awaited<ReturnType<typeof generateStream>>;
         try {
           const catalogEntry = await findLiteLLMModel(resolvedModelId);
@@ -1569,9 +1560,21 @@ export const createExpressRoutes = async (
       throw err;
     }
 
+    // The utility model, when the optimization sets one; any failure keeps the agent's model.
+    const optimization = await resolveOptimizationForAgent(agent);
+    const { model: suggestionModel, moved: suggestionsMoved } = await resolveUtilityModel({
+      modelId: utilityModelId(optimization),
+      fallback: resolved.languageModel,
+      resolve: async (modelId) => {
+        const utility = await resolveModel({ modelId, user, rbacBypass: true });
+        if (!utility.languageModel) throw new Error("the model has no language model");
+        return utility.languageModel;
+      },
+    });
+
     try {
       const { suggestions, usage } = await generateSuggestions({
-        languageModel: resolved.languageModel,
+        languageModel: suggestionModel,
         messages,
         agentInstructions: agent.instructions,
       });
@@ -1586,6 +1589,19 @@ export const createExpressRoutes = async (
           user: user?.id,
           role: user?.role?.id,
         }),
+        ...(suggestionsMoved
+          ? [
+            updateStatistic({
+              name: "optimization_utility_calls",
+              label: agent.id,
+              type: STATISTICS_TYPE_ENUM.AGENT_RUN as STATISTICS_TYPE,
+              trigger: "agent",
+              count: 1,
+              user: user?.id,
+              role: user?.role?.id,
+            }),
+          ]
+          : []),
         ...(usage.inputTokens
           ? [
             updateStatistic({

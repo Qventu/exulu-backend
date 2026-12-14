@@ -1,6 +1,13 @@
 import { postgresClient } from "@SRC/postgres/client";
 import { CAP_RANGE, TURNS_RANGE, DEFAULT_MEASURES, type MeasureValues } from "./measures";
-import { parseInstanceSetting, type InstanceSetting } from "./resolve";
+import {
+    OPTIMIZATION_OFF,
+    parseAgentSetting,
+    parseInstanceSetting,
+    resolveOptimization,
+    type InstanceSetting,
+    type ResolvedOptimization,
+} from "./resolve";
 import { sessionOptimizationLicensed } from "./licence";
 
 export const SESSION_OPTIMIZATION_KEY = "session_optimization";
@@ -19,6 +26,23 @@ export async function getInstanceSetting(): Promise<InstanceSetting> {
     } catch (err) {
         console.warn("[EXULU] Could not read the session optimization setting:", (err as Error).message);
         return NEUTRAL();
+    }
+}
+
+/**
+ * The optimization in force for one agent: licence, instance setting, agent setting. A failure
+ * must never fail the caller, so it logs and falls back to off.
+ */
+export async function resolveOptimizationForAgent(agent: { session_optimization?: unknown }): Promise<ResolvedOptimization> {
+    try {
+        return resolveOptimization({
+            licensed: sessionOptimizationLicensed(),
+            instance: await getInstanceSetting(),
+            agent: parseAgentSetting(agent.session_optimization),
+        });
+    } catch (err) {
+        console.warn("[EXULU] Could not resolve session optimization, running without it:", (err as Error).message);
+        return OPTIMIZATION_OFF;
     }
 }
 

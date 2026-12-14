@@ -4,6 +4,9 @@ import type { PrepareStepFn } from "./context-guard";
 import type { STATISTICS_LABELS } from "@EXULU_TYPES/statistics.ts";
 import { STATISTICS_TYPE_ENUM, type STATISTICS_TYPE } from "@EXULU_TYPES/enums/statistics.ts";
 
+/** Tracking name for auxiliary calls moved onto the utility model; label is the agent id. */
+export const UTILITY_CALLS_STATISTIC = "optimization_utility_calls";
+
 /** Written onto the assistant message's metadata when a turn finishes. */
 export type OptimizationMetadata = {
   /** Stage 1: always false (no switch yet). */
@@ -13,6 +16,8 @@ export type OptimizationMetadata = {
   systemTokens: number;
   toolTokens: number;
   steps: number;
+  /** Auxiliary model calls moved onto the utility model this turn. Calls, not tokens. */
+  utilityCalls: number;
 };
 
 export type TurnLedger = {
@@ -28,6 +33,8 @@ export type TurnLedger = {
   addResident(measure: string, savedTokens: number, key?: string): void;
   /** Called once per model request. Adds every resident amount to the totals. */
   onStep(): void;
+  /** Auxiliary model calls that ran on the utility model. Non-positive and non-finite counts are ignored. */
+  addCalls(count: number): void;
   snapshot(enabled: boolean): OptimizationMetadata;
 };
 
@@ -38,6 +45,7 @@ export function createTurnLedger(): TurnLedger {
   let steps = 0;
   let systemTokens = 0;
   let toolTokens = 0;
+  let utilityCalls = 0;
   return {
     setSizes(sizes) {
       systemTokens = sizes.systemTokens;
@@ -63,8 +71,12 @@ export function createTurnLedger(): TurnLedger {
         if (sum > 0) saved[measure] = (saved[measure] ?? 0) + sum;
       }
     },
+    addCalls(count) {
+      if (!Number.isFinite(count) || count <= 0) return;
+      utilityCalls += Math.floor(count);
+    },
     snapshot(enabled) {
-      return { enabled, saved: { ...saved }, systemTokens, toolTokens, steps };
+      return { enabled, saved: { ...saved }, systemTokens, toolTokens, steps, utilityCalls };
     },
   };
 }
@@ -135,11 +147,29 @@ export async function recordLedgerStatistics(opts: {
   }) => Promise<unknown>;
 }): Promise<void> {
   try {
-    const { saved } = opts.ledger.snapshot(false);
+    const { saved, utilityCalls } = opts.ledger.snapshot(false);
+    // Moved calls are independent of the token counters: they are written even without an input-token figure.
+    const callsCounter =
+      utilityCalls > 0
+        ? [
+            opts.update({
+              name: UTILITY_CALLS_STATISTIC,
+              label: opts.agentId,
+              type: STATISTICS_TYPE_ENUM.AGENT_RUN as STATISTICS_TYPE,
+              trigger: opts.trigger,
+              count: utilityCalls,
+              user: opts.user,
+              role: opts.role,
+            }),
+          ]
+        : [];
     const inputTokens = opts.inputTokens;
     // Saved counters and their denominator must cover the same turns: without a usable
     // input-token count the turn is not counted at all.
-    if (typeof inputTokens !== "number" || !Number.isFinite(inputTokens) || inputTokens <= 0) return;
+    if (typeof inputTokens !== "number" || !Number.isFinite(inputTokens) || inputTokens <= 0) {
+      await Promise.all(callsCounter);
+      return;
+    }
     const inputCounter = [
       opts.update({
         name: "optimization_input_tokens",
@@ -152,6 +182,7 @@ export async function recordLedgerStatistics(opts: {
       }),
     ];
     await Promise.all([
+      ...callsCounter,
       ...inputCounter,
       ...Object.entries(saved)
         .filter(([, n]) => n > 0)

@@ -76,6 +76,10 @@ export type RetrievalHooks = {
   onRetrievalCapped?: (cappedTokens: number, toolCallId: string) => void;
   /** Token budget for the hits a search result shows the model; absent = no cap. */
   retrievalCapTokens?: number;
+  /** Optimization's utility model id; the search pipeline's micro-calls use it unless the tool sets its own. */
+  utilityModelId?: string;
+  /** Number of micro-calls that ran on that model, reported once per search run. */
+  onUtilityCalls?: (count: number) => void;
 };
 
 export const buildToolModelOutput = (tool: ExuluTool, hooks?: RetrievalHooks) => {
@@ -451,6 +455,8 @@ export const convertExuluToolsToAiSdkTools = async (
         preselected: sessionItems,
         memoryItems: memoryItems,
         projectScope,
+        utilityModelId: hooks?.utilityModelId,
+        onUtilityCalls: hooks?.onUtilityCalls,
       });
       if (agenticSearchTool) {
         agenticSearchActive = true;
@@ -482,6 +488,8 @@ export const convertExuluToolsToAiSdkTools = async (
           preselected: [...(sessionItems ?? []), ...projectScope.items],
           memoryItems: memoryItems,
           projectScope,
+          utilityModelId: hooks?.utilityModelId,
+          onUtilityCalls: hooks?.onUtilityCalls,
         });
         if (projectSearchTool) {
           projectSearchContextIds = scopedContexts.map((c) => c.id);
