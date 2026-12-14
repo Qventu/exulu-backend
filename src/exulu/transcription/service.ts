@@ -577,7 +577,8 @@ export const transcriptionService = {
   },
 
   /**
-   * Export-route lookup for a job that has been reviewed but not published.
+   * Export-route lookup for a job that has not been published (reviewed or
+   * not — the route only requires that a transcript exists).
    *
    * The item export route (export-route.ts) reads through the
    * transcriptions context's own getItems({ user }), which is where RBAC
