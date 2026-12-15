@@ -25,6 +25,13 @@ export const applyAccessControl = (
   field_prefix?: string,
 ) => {
   const tableNamePlural = table.name.plural.toLowerCase();
+  // Keep the existing public counters available, but never expose person /
+  // project adoption through pagination, by-id lookups or grouped statistics.
+  if (tableNamePlural === "tracking" && !user?.super_admin) {
+    query = query.whereRaw("?? IS DISTINCT FROM ?", [
+      field_prefix ? field_prefix + ".name" : "name", "imp_chat_day_v1",
+    ]);
+  }
 
   // An agents-scoped API key is a PUBLIC credential — the storefront chat widget
   // ships it in the page source of every shop page. It exists so a browser can run

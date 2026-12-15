@@ -174,6 +174,8 @@ export const teamsSchema: ExuluTableDefinition = {
 
 export const statisticsSchema: ExuluTableDefinition = {
     type: "tracking",
+    // Counters come from server writers. Generic edits could forge observations.
+    apiWrites: "super_admin",
     name: {
         plural: "tracking",
         singular: "tracking",
