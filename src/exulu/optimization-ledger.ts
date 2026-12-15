@@ -1,4 +1,10 @@
 import { UTILITY_CALLS_STATISTIC } from "@EE/session-optimization/utility-model";
+import {
+  ENERGY_HIGH_STATISTIC,
+  ENERGY_LOW_STATISTIC,
+  ENERGY_TABLE_VERSION,
+  estimateEnergyMilliWh,
+} from "@EE/session-optimization/energy";
 import { asSchema } from "ai";
 import { estimateTokens } from "./context-budget";
 import type { PrepareStepFn } from "./context-guard";
@@ -133,6 +139,12 @@ export async function recordLedgerStatistics(opts: {
   trigger: STATISTICS_LABELS;
   /** The turn's input tokens: the denominator of the savings share. Without a positive figure nothing is written. */
   inputTokens?: number;
+  /** The model id of the turn; classes the energy estimate. */
+  modelId?: string | null;
+  /** The turn's cached input tokens, when the usage reports them. */
+  cachedInputTokens?: number;
+  /** Write the energy estimate rows too (an Enterprise feature). */
+  energyLicensed?: boolean;
   user?: number;
   role?: string;
   update: (statistic: {
@@ -180,9 +192,39 @@ export async function recordLedgerStatistics(opts: {
         role: opts.role,
       }),
     ];
+    // The energy estimate must never cost the token counters: any failure leaves it out.
+    let energyCounters: Promise<unknown>[] = [];
+    if (opts.energyLicensed) {
+      try {
+        const savedTotal = Object.values(saved).reduce((sum, n) => sum + (n > 0 ? n : 0), 0);
+        const estimate = estimateEnergyMilliWh({
+          savedTokens: savedTotal,
+          inputTokens,
+          cachedInputTokens: opts.cachedInputTokens,
+          modelId: opts.modelId,
+        });
+        if (estimate && estimate.highMilliWh > 0) {
+          const label = `${opts.agentId}:v${ENERGY_TABLE_VERSION}`;
+          const row = (name: string, count: number) =>
+            opts.update({
+              name,
+              label,
+              type: STATISTICS_TYPE_ENUM.AGENT_RUN as STATISTICS_TYPE,
+              trigger: opts.trigger,
+              count,
+              user: opts.user,
+              role: opts.role,
+            });
+          energyCounters = [row(ENERGY_LOW_STATISTIC, estimate.lowMilliWh), row(ENERGY_HIGH_STATISTIC, estimate.highMilliWh)];
+        }
+      } catch (err) {
+        console.error("[EXULU] optimization energy estimate failed", err);
+      }
+    }
     await Promise.all([
       ...callsCounter,
       ...inputCounter,
+      ...energyCounters,
       ...Object.entries(saved)
         .filter(([, n]) => n > 0)
         .map(([measure, n]) =>

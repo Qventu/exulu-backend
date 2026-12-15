@@ -646,6 +646,68 @@ Decision (Daniel, 2026-12-14): the measure is on by default with "keep 3", altho
 150-fixture gate cannot be met. "Stage 2b as built" above still describes the default as off;
 this decision replaces that.
 
+## Stage 3 as built (2026-12-15)
+
+Plan: `docs/superpowers/plans/2026-12-14-session-optimization-stage-3.md`.
+
+**Coefficient table, version 1, approved by Daniel on 2026-12-14.** Wh per million saved
+input tokens. The high values include a data-centre share (the source study's PUE of 1.14); the low values for small and unknown are GPU-only measurements:
+
+| Class | Examples | fresh low | fresh high | cached low | cached high |
+|---|---|---|---|---|---|
+| `large` | Claude Sonnet and Opus, Gemini Pro, GPT | 10 | 150 | 0 | 15 |
+| `small` | Gemini Flash and Flash-Lite, Claude Haiku, "mini" / "nano" / "lite" models | 2 | 40 | 0 | 4 |
+| `unknown` | everything else | 2 | 150 | 0 | 15 |
+
+Where the bounds come from:
+
+- Low: prefill measurements on open 7B to 8B models with vLLM on an A100 give 0.0069 to
+  0.0090 J per input token, GPU only (arXiv 2610.19819, Table 1), which is 1.9 to 2.5 Wh per
+  million. The large class is scaled up from that for model size; newer hardware pulls the
+  other way. 10 is a judgement, not a measurement.
+- High: "How Hungry is AI?" (arXiv 2505.09598 v6, Table 4) models Claude 3.7 Sonnet at 0.950 /
+  2.989 / 5.671 Wh for 100/300, 1k/1k and 10k/1.5k input/output tokens. Solving the three
+  figures for a per-input-token term, a per-output-token term and a fixed per-request term gives
+  about 147 Wh per million input tokens, about 2,700 Wh per million output tokens and about
+  0.12 Wh per request. The study states neither; its
+  model is latency-based and includes a PUE of 1.14.
+- Data-centre share: Google reports 0.24 Wh for the median Gemini text prompt against 0.14 Wh
+  for the active accelerators, a factor of about 1.7, at a fleet PUE of 1.09 (arXiv 2508.15734). This factor is context for
+  the width of the range; it is not applied to any value in the table.
+- Cached tokens: no measured value exists in any source read. 0 to 10 % of the fresh high
+  value is assumed.
+- The small class has no direct source for closed models: low is the measured open-model
+  figure, high is a judgement between that and the large class.
+
+**How it works.**
+
+- Model class from the model id (`modelClass`): small when the id, with "gemini" removed
+  ("gemini" contains "mini"), contains haiku, flash, mini, nano or lite; otherwise large when
+  it contains opus, sonnet, gemini, gpt or claude; otherwise unknown. Known misclassification:
+  ids containing "minimax" count as small, which errs low.
+- At the end of a chat turn (`recordLedgerStatistics`), when licensed: the turn's saved
+  tokens are split by `cachedInputTokens / inputTokens` of the same turn (clamped to 0..1; no
+  cache figure means everything counts as fresh, which raises both bounds), multiplied by the
+  class's four values, and written as two integer counters in mWh: `optimization_energy_mwh_low`
+  and `optimization_energy_mwh_high`, label `<agentId>:v<table version>`. Nothing is written
+  when the high value rounds to 0.
+- Values are fixed at write time, so a new table version changes future figures only.
+  `energyTableVersion` is the current version, not the versions of the rows in the period.
+- `readSavings` sums both counters over the period (all versions) and returns `energyLowWh`,
+  `energyHighWh`, `energyTableVersion`; 0 when unlicensed. A failure in the energy part leaves
+  the token figures intact.
+- Frontend: one line under the token figure ("approx. 0.7–10 kWh electricity saved
+  (estimate)") and a collapsible note. Values below 0.05 Wh show as "< 0.1 Wh". No CO2, no
+  equivalents.
+
+**Deviations from the Stage 3 text above.** Shown on the Session optimization page only, not
+on the usage dashboard. A licensed instance with the switch off still gets a small figure,
+from the always-on Stage 1 savings the page already shows in tokens.
+
+**Scale.** 67 million saved input tokens (20 % of 337 million) are about 0.1 to 3 kWh on a
+small model and 0.7 to 10 kWh on a large one. The token and cost saving is the stronger
+argument; Daniel decided to show the figure anyway (2026-12-14).
+
 ## Roadmap
 
 - **Memory blocks in the history.** With memory on, every earlier user message keeps the

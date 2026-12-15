@@ -72,6 +72,8 @@ import { getChunksTableName,
 import type { ExuluEval } from "./evals.ts";
 import type { STATISTICS_LABELS } from "@EXULU_TYPES/statistics.ts";
 import { updateStatistic } from "./statistics.ts";
+import { recordAdoptionDay, type AdoptionSession } from "./adoption";
+import { sessionOptimizationLicensed } from "@EE/session-optimization/licence";
 import { recordLedgerStatistics, snapshotSafely } from "./optimization-ledger.ts";
 import { generateStream,
   generateSync,
@@ -873,6 +875,7 @@ export const createExpressRoutes = async (
         return;
       }
 
+      let adoptionSession: AdoptionSession | undefined;
       if (headers.session) {
         // Check session RBAC
         const session = await db
@@ -888,6 +891,9 @@ export const createExpressRoutes = async (
           });
           return;
         }
+        // Tools can attach a project during generation. Attribute only future
+        // requests to it, preserving the authorized scope of this request.
+        adoptionSession = session;
       }
 
       console.log(
@@ -1047,6 +1053,7 @@ export const createExpressRoutes = async (
         // — computed once and reused below (recalledMemoriesMetadata's own
         // call site) rather than calling treatAsGuest(req, user) twice.
         const isGuestTurn = treatAsGuest(req, user);
+        let streamFailed = false;
         const claimCheckOnPart = claimCheckStreamMetadata({
           config: pipelineConfigFor(agent).claimCheck,
           user,
@@ -1123,6 +1130,7 @@ export const createExpressRoutes = async (
           sendReasoning: true,
           sendSources: true,
           onError: (error) => {
+            streamFailed = true;
             console.error("[EXULU] chat response error.", error);
             if (headers.session) clearStreamActive(headers.session as string);
             void markSessionIdle(db, headers.session as string);
@@ -1157,6 +1165,12 @@ export const createExpressRoutes = async (
               // shell dropped by saveChat, and must not light up the list.
               if (responseMessage?.parts?.length) {
                 await markSessionAnswered(db, headers.session as string, responseMessage.parts.some(isPendingApprovalToolPart));
+                if (adoptionSession) {
+                  void recordAdoptionDay(db, {
+                    user, session: adoptionSession, agent: agent.id, guest: isGuestTurn,
+                    failed: streamFailed || isAborted, request: message, answer: responseMessage,
+                  });
+                }
               } else {
                 await markSessionIdle(db, headers.session as string);
               }
@@ -1241,6 +1255,9 @@ export const createExpressRoutes = async (
                 agentId: agent.id,
                 trigger: statistics?.trigger ?? "agent",
                 inputTokens: metadata?.inputTokens,
+                modelId: resolvedModelId,
+                cachedInputTokens: metadata?.cachedInputTokens,
+                energyLicensed: sessionOptimizationLicensed(),
                 user: user?.id,
                 role: user?.role?.id,
                 update: updateStatistic,
