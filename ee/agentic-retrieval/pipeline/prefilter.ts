@@ -460,6 +460,7 @@ function isTypoOf(word: string, part: string): boolean {
 
 export async function resolveIdentifierPins({
   question,
+  originalQuestion = question,
   identifierSets,
   contextsById,
   kbKindById,
@@ -467,6 +468,8 @@ export async function resolveIdentifierPins({
   suppressDuplicatePassages = false,
 }: {
   question: string;
+  /** The search request before memory expanded it. Only its identifiers may narrow the file list. */
+  originalQuestion?: string;
   identifierSets: IdentifierSet[];
   contextsById: Map<string, any>;
   kbKindById: Map<string, KbKind>;
@@ -497,7 +500,9 @@ export async function resolveIdentifierPins({
           }),
         });
         if (!output?.hasMatches || !output.matches?.length) return;
-        const matches = identifiersInQuestion(output.matches, question);
+        // Memory can supply helpful vocabulary for ranking. Applying a product name
+        // introduced by memory as a file filter can exclude the requested manual.
+        const matches = identifiersInQuestion(output.matches, originalQuestion);
         if (!matches.length) {
           steps.push({
             text: `Ignored ${set.name} that are not in the question: ${output.matches.join(", ")}`,

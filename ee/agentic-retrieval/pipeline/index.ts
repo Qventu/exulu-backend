@@ -467,6 +467,7 @@ export function createAgenticRetrievalTool(opts: {
       const pinsFor = (question: string) =>
         resolveIdentifierPins({
           question,
+          originalQuestion: userQuery,
           identifierSets: cfg.vocabulary.identifiers,
           contextsById,
           kbKindById,

@@ -371,6 +371,7 @@ describe("engine v2 — identifier pins run alongside memory and routing", () =>
     await drain(run(inputs));
     expect(resolveIdentifierPins).toHaveBeenCalledTimes(2);
     expect(resolveIdentifierPins.mock.calls[1][0].question).toBe("q plus FST-2XT");
+    expect(resolveIdentifierPins.mock.calls[1][0].originalQuestion).toBe("q");
   });
 
   it("passes the merged-call flags to the memory and routing phases", async () => {
@@ -391,6 +392,7 @@ describe("engine v2 — identifier pins run alongside memory and routing", () =>
     await drain(run(inputs));
     expect(resolveIdentifierPins).toHaveBeenCalledTimes(1);
     expect(runMemoryPhase.mock.calls[0][0].mergedCall).toBeFalsy();
+    expect(resolveIdentifierPins.mock.calls[0][0].originalQuestion).toBe(inputs.userQuery);
   });
 });
 
