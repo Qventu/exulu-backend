@@ -1,3 +1,4 @@
+import { isManagedMemoryPool } from "@SRC/exulu/managed-contexts";
 import type { Knex } from "knex";
 import type { User } from "@EXULU_TYPES/models/user";
 import type { ExuluTableDefinition } from "@EXULU_TYPES/exulu-table-definition";
@@ -28,7 +29,7 @@ function retrievalContextIds(agent: ExuluAgent, contexts: ExuluContext[]) {
     else if (entry.name === "knowledge_bases") return;
   }
   const cfg = parsePipelineConfig(config);
-  const bases = contexts.filter((c) => c.id !== agent.memory);
+  const bases = contexts.filter((c) => c.id !== agent.memory && !isManagedMemoryPool(c));
   const enabled = bases.filter((c) => cfg.knowledgeBases[c.id]?.enabled !== false);
   // Preserve the pipeline's restore-all behaviour when no bases are enabled.
   return (enabled.length ? enabled : bases).map((c) => c.id);

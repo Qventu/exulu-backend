@@ -1,3 +1,4 @@
+import { instantiateManagedContext } from "@SRC/exulu/managed-contexts";
 import type { Knex } from "knex";
 import type { User } from "@EXULU_TYPES/models/user";
 import type { ExuluTableDefinition } from "@EXULU_TYPES/exulu-table-definition";
@@ -54,6 +55,25 @@ describe("Connected knowledge agents", () => {
     expect(await agents(null, {}, req)).toEqual([
       { id: "agent", name: "Guide", model: "local", active: true, contexts: ["guide"] },
     ]);
+  });
+
+  it("does not automatically connect a knowledge agent to someone else's memory pool", async () => {
+    const pool = instantiateManagedContext({
+      id: "mem_0000000000001234",
+      created_by: 8,
+      revision: 1,
+      name: "Team",
+      chunker: "sentence",
+      fields: [
+        { name: "information", type: "longText" },
+        { name: "type", type: "enum", enumValues: ["NOTE"] },
+      ],
+    });
+    const resolve = knowledgeAgentsResolver(
+      [...bases, pool],
+      [{ name: { plural: "agents" } } as ExuluTableDefinition],
+    );
+    expect(await resolve(null, {}, request(agent))).toMatchObject([{ contexts: ["guide"] }]);
   });
 
   it("ignores invalid and unrelated tools without hiding other connections", async () => {

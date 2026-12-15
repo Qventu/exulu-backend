@@ -1,3 +1,4 @@
+import { managedContextId } from "@SRC/exulu/managed-contexts";
 import { knowledgeAgentsResolver, knowledgeAgentType } from "../resolvers/knowledge-search";
 import { knowledgeHealth } from "../resolvers/knowledge-health";
 import { fileKnowledgeBase } from "@SRC/postgres/knowledge-folders";
@@ -114,7 +115,7 @@ ExuluContext.
 // their GraphQL enum and filter types local to the base, preserving existing
 // code-defined enum names for clients that refer to them directly.
 function enumTypeName(table: ExuluTableDefinition, field: { name: string }) {
-  const prefix = table.type === "items" && /^kb_[a-f0-9]{16}$/.test(table.id ?? "") ? table.id + "_" : "";
+  const prefix = table.type === "items" && managedContextId.test(table.id ?? "") ? table.id + "_" : "";
   return prefix + field.name + "Enum";
 }
 
@@ -795,6 +796,7 @@ export function createSDL(
     }
 
     type Query {
+    memoryPoolOptions: MemoryPoolOptions
     knowledgeBaseOptions: KnowledgeBaseOptions
     knowledgeAgents: [KnowledgeAgent!]!
     `;
@@ -802,6 +804,7 @@ export function createSDL(
   let mutationDefs = `
     type Mutation {
     moveKnowledgeBase(contextId: ID!, folderId: ID): Boolean!
+    createMemoryPool(input: CreateMemoryPoolInput!): ID!
     createKnowledgeBase(input: CreateKnowledgeBaseInput!): ID!
     updateKnowledgeBase(input: UpdateKnowledgeBaseInput!): ID!
     `;
@@ -823,6 +826,8 @@ export function createSDL(
   };
   const knowledgeBases = knowledgeBaseResolvers(registry, !!config?.fileUploads?.s3Bucket);
   resolvers.Query["knowledgeBaseOptions"] = knowledgeBases.options;
+  resolvers.Query["memoryPoolOptions"] = knowledgeBases.memoryOptions;
+  resolvers.Mutation["createMemoryPool"] = knowledgeBases.createMemory;
   resolvers.Mutation["createKnowledgeBase"] = knowledgeBases.create;
   resolvers.Mutation["updateKnowledgeBase"] = knowledgeBases.update;
 

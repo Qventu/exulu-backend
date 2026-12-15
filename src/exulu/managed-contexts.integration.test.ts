@@ -4,6 +4,7 @@
  */
 import knex from "knex";
 import * as uploads from "@SRC/uppy";
+import { coreSchemas } from "@SRC/postgres/core-schema";
 import { migrateKnowledgePermission } from "@SRC/postgres/init-exulu-db";
 import { rolesSchema } from "@EE/schemas";
 import * as embeddings from "./resolve-embedder";
@@ -13,6 +14,7 @@ jest.mock("tiktoken/load", () => ({
   load: async () => jest.requireActual("tiktoken/encoders/cl100k_base.json"),
 }));
 import { ApolloServer } from "@apollo/server";
+import { createMemoryTools } from "./memory/tools";
 import { exuluApp } from "./app/singleton";
 import * as postgres from "@SRC/postgres/client";
 import * as embeddingModels from "./litellm/parse-embedding-models";
@@ -101,6 +103,7 @@ const url = process.env.EXULU_KB_TEST_URL;
         createSDL(
           [
             rolesSchema,
+            coreSchemas.get().agentsSchema(),
             {
               type: "jobs",
               name: { singular: "transcription_job", plural: "transcription_jobs" },
@@ -348,7 +351,10 @@ const url = process.env.EXULU_KB_TEST_URL;
       expect((await trx(id + "_chunks").first()).content).toContain("Packing list");
       // Advanced choices survive the same reload on a separate worker.
       const queue = { queue: { name: "documents" } };
-      jest.spyOn(exuluApp, "get").mockReturnValue({ queues: () => [queue] } as any);
+      jest.spyOn(exuluApp, "get").mockReturnValue({
+        queues: () => [queue],
+        agent: (id: string) => trx("agents").where({ id }).first(),
+      } as any);
       await expect(run(create, { name: "Unrelated queue", queue: "documents" })).rejects.toThrow(
         /queue/,
       );
@@ -395,6 +401,152 @@ const url = process.env.EXULU_KB_TEST_URL;
         management: { chunker: "recursive", canEdit: true },
         embedder: { model: "test_model", queue: "documents" },
       });
+
+      const pool = "mutation($input: CreateMemoryPoolInput!) {createMemoryPool(input: $input)}";
+      const poolEditor = { ...user, role: { ...user.role, agents: "write" } };
+      for (const caller of [reader, user, agentEditor, { ...admin, type: "api" }]) {
+        expect(
+          (await run("{memoryPoolOptions {types}}", undefined, caller)).memoryPoolOptions,
+        ).toBeNull();
+        await expect(run(pool, { name: "Denied" }, caller)).rejects.toThrow("unavailable");
+      }
+      const defaults = (await run("{memoryPoolOptions {models types}}", undefined, poolEditor))
+        .memoryPoolOptions;
+      expect(defaults.types).toContain("PREFERENCE");
+      await expect(run(pool, { name: "Bad", types: ["a", "A"] }, poolEditor)).rejects.toThrow(
+        "unique",
+      );
+      const { createMemoryPool: poolId } = await run(pool, { name: "Team learning" }, poolEditor);
+      await expect(run(pool, { name: "team learning" }, poolEditor)).rejects.toThrow(
+        "already in use",
+      );
+      const { createMemoryPool: pool2 } = await run(
+        pool,
+        { name: "Support", types: ["case", "LESSON"] },
+        poolEditor,
+      );
+      expect(
+        (schema.getType(poolId + "_typeEnum") as any).getValues().map((v: any) => v.name),
+      ).toEqual(defaults.types);
+      expect(
+        (schema.getType(pool2 + "_typeEnum") as any).getValues().map((v: any) => v.name),
+      ).toEqual(["CASE", "LESSON"]);
+      expect(
+        (
+          await run(
+            `{contextById(id:"${poolId}"){id memoryBase{ok} management{canEdit}}}`,
+            undefined,
+            agentEditor,
+          )
+        ).contextById,
+      ).toEqual({ id: poolId, memoryBase: { ok: true }, management: null });
+      await worker.refresh(trx);
+      const restored = worker.contexts.find((context) => context.id === poolId)!;
+      expect(restored.configuration?.defaultRightsMode).toEqual("private");
+      expect(restored.embedder?.model).toEqual("test_model");
+      const record = await run(
+        `mutation { ${poolId}_itemsCreateOne(input:{name:"Formatting",information:"Use metric units",type:PREFERENCE,source_session:"session-id"}){item{id rights_mode}}}`,
+        undefined,
+        poolEditor,
+      );
+      const savedMemory = record[poolId + "_itemsCreateOne"].item;
+      expect(savedMemory.rights_mode).toBe("private");
+      const lookup = `{${poolId}_itemsById(id:"${savedMemory.id}"){information type source_session}}`;
+      expect((await run(lookup, undefined, agentEditor))[poolId + "_itemsById"]).toMatchObject({
+        information: "Use metric units",
+        type: "PREFERENCE",
+        source_session: "session-id",
+      });
+      const embedded = (await trx(poolId + "_chunks").first()).content;
+      expect(embedded).toContain("Use metric units");
+      expect(embedded).not.toContain("session-id");
+
+      // Exercise exactly the minimal mutation used by the pool picker.
+      await trx.raw(`CREATE TABLE agents (
+        id uuid primary key default gen_random_uuid(), name text, active boolean, memory text,
+        memory_config jsonb, created_by int, rights_mode text, "updatedAt" timestamp
+      )`);
+      await trx.raw("CREATE TABLE users (id int, firstname text, lastname text, email text)");
+      const [agent] = await trx("agents")
+        .insert({
+          name: "Test",
+          active: true,
+          memory_config: { limit: 3 },
+          created_by: user.id,
+          rights_mode: "private",
+        })
+        .returning("*");
+      const current = `{ agentById(id:"${agent.id}") { id memory } }`;
+      expect((await run(current, undefined, agentEditor)).agentById.memory).toBeNull();
+      for (const destination of [poolId, pool2, null]) {
+        const assign = `mutation($input:String) {
+          agentsUpdateOneById(id:"${agent.id}", input:{memory:$input}) { item {id memory} }
+        }`;
+        const result = await run(assign, destination, agentEditor);
+        expect(result.agentsUpdateOneById.item).toEqual({ id: agent.id, memory: destination });
+        const { memoryBases } = await run(
+          "{memoryBases { id valid stats { total visible } agents { id } }}",
+          undefined,
+          agentEditor,
+        );
+        expect(memoryBases).toEqual(
+          expect.arrayContaining([
+            {
+              id: poolId,
+              valid: true,
+              stats: { total: 1, visible: 1 },
+              agents: destination === poolId ? [{ id: agent.id }] : [],
+            },
+          ]),
+        );
+        expect(await trx("agents").where({ id: agent.id }).first()).toMatchObject({
+          memory: destination,
+          memory_config: { limit: 3 },
+          name: "Test",
+          active: true,
+        });
+      }
+      const { memoryBases: otherView } = await run(
+        "{memoryBases { id stats { visible } }}",
+        undefined,
+        { ...agentEditor, id: 9 },
+      );
+      expect(otherView.find((base: any) => base.id === poolId).stats.visible).toEqual(0);
+
+      // Memory tools save through ExuluContext, separately from GraphQL item CRUD.
+      const support = worker.contexts.find((context) => context.id === pool2)!;
+      const remember = createMemoryTools({
+        agent: { ...agent, memory: pool2 },
+        context: support,
+        user: agentEditor,
+      }).find((tool) => tool.id === "memory_remember")!;
+      const memory = await remember.tool.execute!(
+        {
+          title: "Service requests",
+          information: "Include a reference number.",
+          type: "LESSON",
+          whySaved: "Customer preference",
+          sessionID: "test-2",
+          user: agentEditor,
+          exuluConfig: {},
+        } as any,
+        {} as any,
+      );
+      expect(memory).toMatchObject({
+        type: "memory_saved",
+        contextId: pool2,
+        rights_mode: "private",
+      });
+      expect(await trx(pool2 + "_items").first()).toMatchObject({
+        source_session: "test-2",
+        type: "LESSON",
+        rights_mode: "private",
+      });
+      expect(
+        await trx(poolId + "_items")
+          .where({ id: savedMemory.id })
+          .first(),
+      ).toBeDefined();
     } finally {
       await server?.stop();
       jest.restoreAllMocks();

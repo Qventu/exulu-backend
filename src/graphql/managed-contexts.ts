@@ -8,12 +8,16 @@ import {
   resolveLiteLLMConfigPath,
 } from "@SRC/exulu/litellm/parse-embedding-models";
 import { global_queues } from "@EE/queues/queues";
+import { hasAgentsWriteAccess } from "./utilities/access-control";
 import { resolveAvailableQueues, resolveContextQueues } from "./available-queues";
 import type { ExuluContext } from "@SRC/exulu/context";
 import {
   canManageBase,
   chunkerPresets,
   createKnowledgeBase,
+  createMemoryPool,
+  defaultMemoryTypes,
+  isManagedMemoryPool,
   managedDefinition,
   updateKnowledgeBase,
   type ContextRegistry,
@@ -23,6 +27,19 @@ import {
 } from "@SRC/exulu/managed-contexts";
 
 export const knowledgeBaseTypes = `
+  type MemoryPoolOptions {
+    models: [String!]!
+    queues: [String!]!
+    defaultQueue: String
+    types: [String!]!
+  }
+  input CreateMemoryPoolInput {
+    name: String!
+    description: String! = ""
+    types: [String!]
+    model: String
+    queue: String
+  }
   type KnowledgeBaseOptions {
     filesEnabled: Boolean!
     models: [String!]!
@@ -65,7 +82,7 @@ export const knowledgeBaseTypes = `
 
 export function managementFor(context: ExuluContext, user?: User) {
   const definition = managedDefinition(context);
-  if (!definition) return null;
+  if (!definition || isManagedMemoryPool(context)) return null;
   const { revision, chunker, created_by } = definition;
   return { revision, chunker, cover: definition.cover, canEdit: canManageBase(user, created_by) };
 }
@@ -102,8 +119,16 @@ export async function knowledgeBaseOptions(contexts: ExuluContext[], user: User)
 type Request = { user: User; db: Knex };
 
 export function knowledgeBaseResolvers(registry?: ContextRegistry, filesEnabled = false) {
-  const save = async (operation: "create" | "update", input: unknown, { db, user }: Request) => {
-    if (!registry?.enabled || !canManageBase(user))
+  const save = async (
+    operation: "create" | "update" | "memory",
+    input: unknown,
+    { db, user }: Request,
+  ) => {
+    if (
+      !registry?.enabled ||
+      !canManageBase(user) ||
+      (operation === "memory" && !hasAgentsWriteAccess(user))
+    )
       throw new Error("Knowledge base management is unavailable.");
     const fields = input as { fields?: { type: string }[]; addFields?: { type: string }[] };
     if (!filesEnabled && (fields.fields ?? fields.addFields)?.some((f) => f.type === "file")) {
@@ -112,8 +137,8 @@ export function knowledgeBaseResolvers(registry?: ContextRegistry, filesEnabled 
     let id: string;
     try {
       id =
-        operation === "create"
-          ? await createKnowledgeBase(
+        operation !== "update"
+          ? await (operation === "memory" ? createMemoryPool : createKnowledgeBase)(
               db,
               registry.contexts,
               user,
@@ -150,6 +175,12 @@ export function knowledgeBaseResolvers(registry?: ContextRegistry, filesEnabled 
       registry?.enabled && canManageBase(user)
         ? { ...(await knowledgeBaseOptions(registry.contexts, user)), filesEnabled }
         : null,
+    memoryOptions: async (_: unknown, args: unknown, { user }: Request) =>
+      registry?.enabled && canManageBase(user) && hasAgentsWriteAccess(user)
+        ? { ...(await knowledgeBaseOptions(registry.contexts, user)), types: defaultMemoryTypes }
+        : null,
+    createMemory: (_: unknown, { input }: { input: unknown }, request: Request) =>
+      save("memory", input, request),
     create: (_: unknown, { input }: { input: unknown }, request: Request) =>
       save("create", input, request),
     update: (_: unknown, { input }: { input: unknown }, request: Request) =>

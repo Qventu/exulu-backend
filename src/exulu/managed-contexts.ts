@@ -7,8 +7,12 @@ import { RecursiveChunker } from "@SRC/chunking/recursive";
 import { SentenceChunker } from "@SRC/chunking/sentence";
 import { syncContextTables } from "@SRC/postgres/context-tables";
 import { fileKnowledgeBase } from "@SRC/postgres/knowledge-folders";
-import { hasKnowledgeWriteAccess } from "@SRC/graphql/utilities/access-control";
+import {
+  hasAgentsWriteAccess,
+  hasKnowledgeWriteAccess,
+} from "@SRC/graphql/utilities/access-control";
 import { fileKinds, knowledgeFileTypes } from "./knowledge-files";
+import { checkMemoryBase } from "./memory/memory-base";
 import { ExuluContext } from "./context";
 import { getChunksTableName, getTableName } from "./table-names";
 import { setEmbedderSetting } from "./embedder-settings";
@@ -16,7 +20,7 @@ import { hydrateContextEmbedders } from "./hydrate-embedders";
 
 const TABLE = "context_definitions";
 
-// This table deliberately has no generic GraphQL CRUD. Only the two
+// This table deliberately has no generic GraphQL CRUD. Only the
 // operations below may change the registry and its physical schema.
 export async function ensureContextRegistry(db: Knex) {
   await db.raw(`CREATE TABLE IF NOT EXISTS context_definitions (
@@ -117,8 +121,11 @@ const metadata = z.object({
   name: z.string().trim().min(1).max(100),
   description: z.string().trim().max(2000).default(""),
 });
+// Both prefixes are minted exclusively by the server. An ordinary KB with
+// fields named "type" and "information" must not acquire Memory permissions.
+export const managedContextId = /^(kb|mem)_[a-f0-9]{16}$/;
 const definition = metadata.extend({
-  id: z.string().regex(/^kb_[a-f0-9]{16}$/),
+  id: z.string().regex(managedContextId),
   created_by: z.number().int().positive(),
   revision: z.number().int().positive(),
   fields: z.array(field).min(1).max(32),
@@ -160,11 +167,16 @@ export function parseDefinition(raw: unknown): Definition {
     }
     seen.add(name);
   }
+  if (data.id.startsWith("mem_") && !checkMemoryBase(data).ok)
+    throw new InvalidKnowledgeField("Invalid memory pool schema.");
   return data;
 }
 
 const definitions = new WeakMap<ExuluContext, Definition>();
 export const managedDefinition = (context: ExuluContext) => definitions.get(context);
+
+export const isManagedMemoryPool = (context: ExuluContext) =>
+  managedDefinition(context)?.id.startsWith("mem_") === true;
 
 export function canManageBase(user?: User, owner?: number): boolean {
   return (
@@ -182,8 +194,11 @@ export function canManageBase(user?: User, owner?: number): boolean {
 
 export function instantiateManagedContext(raw: unknown) {
   const data = parseDefinition(raw);
+  // The source conversation id is navigation metadata, never embedding text.
   const textFields = data.fields.filter((f) =>
-    ["text", "shortText", "longText", "code", "markdown"].includes(f.type),
+    data.id.startsWith("mem_")
+      ? f.name === "information"
+      : ["text", "shortText", "longText", "code", "markdown"].includes(f.type),
   );
   const files = data.fields.filter((f) => f.type === "file");
   const context = new ExuluContext({
@@ -269,9 +284,27 @@ const createInput = metadata
     queue: z.string().nullable().optional(),
   })
   .strict();
+export const defaultMemoryTypes = [
+  "FACT",
+  "PREFERENCE",
+  "INSTRUCTION",
+  "DECISION",
+  "FEEDBACK",
+  "OTHER",
+];
+const memoryInput = createInput
+  .pick({
+    name: true,
+    description: true,
+    model: true,
+    queue: true,
+  })
+  .extend({ types: field.shape.enumValues.default(defaultMemoryTypes) })
+  .strict();
+
 const updateInput = metadata
   .extend({
-    id: definition.shape.id,
+    id: z.string().regex(/^kb_[a-f0-9]{16}$/),
     revision: definition.shape.revision,
     addFields: z.array(field).max(31).default([]),
   })
@@ -288,6 +321,47 @@ export async function createKnowledgeBase(
     throw new Error("You do not have permission to create knowledge bases.");
   const parsed = createInput.safeParse(input);
   if (!parsed.success) throw new Error("Invalid knowledge base name, fields or search settings.");
+  return provisionContext(db, contexts, user, parsed.data, options, "kb");
+}
+
+export async function createMemoryPool(
+  db: Knex,
+  contexts: ExuluContext[],
+  user: User,
+  input: unknown,
+  options: KnowledgeBaseOptions,
+) {
+  if (!canManageBase(user) || !hasAgentsWriteAccess(user))
+    throw new Error("You do not have permission to create memory pools.");
+  const parsed = memoryInput.safeParse(input);
+  if (!parsed.success) throw new InvalidKnowledgeField("Invalid memory pool name or categories.");
+  const { types, ...metadata } = parsed.data;
+  return provisionContext(
+    db,
+    contexts,
+    user,
+    {
+      ...metadata,
+      chunker: "sentence",
+      fields: [
+        { name: "information", type: "longText", index: false },
+        { name: "type", type: "enum", enumValues: types, index: true },
+        { name: "source_session", type: "text", index: false },
+      ],
+    },
+    options,
+    "mem",
+  );
+}
+
+async function provisionContext(
+  db: Knex,
+  contexts: ExuluContext[],
+  user: User,
+  input: z.infer<typeof createInput>,
+  options: KnowledgeBaseOptions,
+  kind: "kb" | "mem",
+) {
   const {
     name,
     description,
@@ -295,7 +369,7 @@ export async function createKnowledgeBase(
     chunker,
     model = options.models[0],
     queue = options.defaultQueue,
-  } = parsed.data;
+  } = input;
   if (!model || !options.models.includes(model))
     throw new Error("Choose a configured embedding model.");
   if (queue !== null && !options.queues.includes(queue))
@@ -303,18 +377,18 @@ export async function createKnowledgeBase(
 
   // Short, immutable, server-generated identifiers leave room for every
   // generated index suffix within PostgreSQL's 63-byte limit.
-  const id = "kb_" + randomBytes(8).toString("hex");
+  const id = kind + "_" + randomBytes(8).toString("hex");
   assertFreeId(contexts, id);
   assertFreeName(contexts, name);
   const context = instantiateManagedContext({
     id,
     name,
     description,
-    cover: parsed.data.cover,
+    cover: input.cover,
     created_by: Number(user.id),
     revision: 1,
     chunker,
-    fields: [{ name: "content", type: "markdown" }, ...fields],
+    fields: kind === "mem" ? fields : [{ name: "content", type: "markdown" }, ...fields],
   });
   const row = managedDefinition(context)!;
   await db.transaction(async (trx) => {
@@ -325,7 +399,7 @@ export async function createKnowledgeBase(
       throw new Error("Knowledge base storage already exists.");
     }
     await trx(TABLE).insert({ ...row, fields: JSON.stringify(row.fields) });
-    if (parsed.data.folderId) await fileKnowledgeBase(trx, user, id, parsed.data.folderId);
+    if (input.folderId) await fileKnowledgeBase(trx, user, id, input.folderId);
     await setEmbedderSetting(id, model, queue, trx);
     context.embedder = { model }; // DDL only. Runtime instances hydrate from the setting.
     await syncContextTables(trx, context, true);
