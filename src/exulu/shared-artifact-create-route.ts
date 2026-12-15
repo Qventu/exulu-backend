@@ -18,6 +18,9 @@ import {
   ownsObjectKey,
   slugifyShareName,
   teamNamesByIds,
+  isAgentId,
+  isHtmlKey,
+  validateAgentSlots,
   validateCreateInput,
   validateExternalAccess,
 } from "./shared-artifacts";
@@ -101,6 +104,19 @@ export function registerCreateShareRoute(app: Express, deps: CreateShareRouteDep
       return;
     }
     const auth_mode = req.body.auth_mode as "public" | "password" | "regular";
+    const slots = validateAgentSlots(req.body.agent_slots === undefined ? [] : req.body.agent_slots);
+    if (!slots.ok) {
+      res.status(400).json({ detail: slots.message });
+      return;
+    }
+    if (slots.slots.some(({ agentId }) => !isAgentId(agentId))) {
+      res.status(400).json({ detail: "A valid agentId is required." });
+      return;
+    }
+    if (slots.slots.length && (auth_mode !== "regular" || !isHtmlKey(s3key))) {
+      res.status(400).json({ detail: "Only login-required HTML apps can link agents." });
+      return;
+    }
     const password_hash =
       auth_mode === "password" ? await hashSharePassword(req.body.password) : null;
     // "public" is safe as a sentinel for non-regular rows because public/password
@@ -122,6 +138,7 @@ export function registerCreateShareRoute(app: Express, deps: CreateShareRouteDep
         created_by: auth.user.id,
         ...details.patch,
         // jsonb: stringified at the db boundary, see the PATCH route on agent_slots.
+        ...(slots.slots.length ? { agent_slots: JSON.stringify(slots.slots.map(({ key, agentId }) => ({ key, agentId: agentId.toLowerCase() }))) } : {}),
         ...(details.patch.tags !== undefined ? { tags: JSON.stringify(details.patch.tags) } : {}),
         updated_by: userIdOf(auth.user.id),
       })

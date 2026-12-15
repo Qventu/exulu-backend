@@ -10,6 +10,7 @@ export type CreateShareInput = {
   password?: string;
   expires_at?: string | null;
   content_type?: string | null;
+  agent_slots?: unknown;
   external_access?: unknown;
 };
 
@@ -83,6 +84,10 @@ export type UpdateShareInput = {
   agent_slots?: unknown;
   external_access?: unknown;
 };
+
+/** Agent ids are Postgres UUIDs. Reject malformed input before a lookup. */
+export const isAgentId = (id: unknown): id is string =>
+  typeof id === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id);
 
 /** One agent bound to a named slot on an artifact's panel. */
 export type AgentSlot = { key: string; agentId: string };
