@@ -1,3 +1,4 @@
+import type { ContextRegistry } from "@SRC/exulu/managed-contexts";
 import IORedis from "ioredis";
 import { redisServer } from "@EE/queues/server.ts";
 import { guardRedisStartup, logRedisErrors } from "@EE/queues/redis-startup.ts";
@@ -155,6 +156,7 @@ export const createWorkers = async (
   evals: ExuluEval[],
   tools: ExuluTool[],
   tracer?: Tracer,
+  registry?: ContextRegistry,
 ) => {
   console.log("[EXULU] creating workers for " + queues?.length + " queues.");
   console.log(
@@ -310,6 +312,8 @@ export const createWorkers = async (
             console.log(
               `[EXULU] Job ${bullmqJob.id} - Log file: logs/jobs/job-${bullmqJob.id}.log`,
             );
+            // A different server process may just have created this job’s context.
+            await registry?.refresh(db);
             bullmq.validate(bullmqJob.id, data);
 
             if (data.type === "embedder") {

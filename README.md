@@ -326,6 +326,32 @@ const { key } = await ExuluDatabase.api.key.generate(
 console.log(`API Key: ${key}`);
 ```
 
+### Knowledge bases created in the UI
+
+Internal users with **Knowledge bases** write access can open **Knowledge → New knowledge base** and enter a name. Each base starts with an editable Markdown `content` field. Items are private by default. The name, description and text fields are embedded automatically on writes. The base definition is visible in the shared library, so keep confidential information in the items.
+
+#### One-time rollout
+
+1. Update the backend used by the server, workers and database initialization script. Use PostgreSQL with pgvector and give the runtime database role permission to create tables and indexes in the application schema and alter its own tables.
+2. Set `EXULU_USE_LITELLM=true` and configure an embedding model in `config.litellm.yaml` on the server and workers. Set `model_info.dimensionality` to the actual output size. The HNSW index supports up to 2,000 dimensions. Creation is disabled if no compatible model is available.
+3. Run the project's usual initialization script with `await ExuluDatabase.init({ contexts: app.contexts })`. It creates `context_definitions`, adds `roles.knowledge` and reconciles tables for both kinds of context. Start the updated server and workers, then deploy the frontend.
+
+#### Role permissions
+
+In **Users & access → Roles**, set **Knowledge bases** independently of **Agents**. Read grants access to the library, item viewer and processing status. Write also enables base creation, item changes, imports and processing. Record sharing and owner checks still apply. None removes direct Knowledge access. Agents can continue to use their configured sources under their existing access rules.
+
+The migration copies existing roles’ Agents read or write level once. Later initialization runs preserve independent changes, including None. Newly created custom roles start with no Knowledge access unless explicitly granted. The seeded admin and default roles get write access, and external users get none.
+
+Subsequent creates and edits take effect without another deployment or initialization run. GraphQL refreshes its schema before handling requests, and workers refresh before validating jobs. Long-running SDK clients can call `await app.refreshContexts()` before reading `app.contexts` or `app.context(id)`.
+
+#### Search and editing
+
+- The defaults are the first compatible embedding model, sentence splitting, and an existing embedding queue from a code-defined context when available. Otherwise embedding runs inline. Users can select recursive splitting for structured documents.
+- Editors can select queues already used by Knowledge. A super admin can assign another registered application queue, which also makes its jobs accessible under Knowledge queue permissions. Ensure a worker services the chosen queue. Super admins can change the model and queue later in the existing Pipeline settings.
+- The creator with Knowledge write access or a super admin can rename a base, edit its description and add up to 31 custom fields alongside `content`. Short text, numbers, decimals, booleans, choices, dates and UUIDs support optional indexes. You can also add text, long text, Markdown, code, JSON and files. Adding fields preserves the base ID and existing items. The editor keeps existing field names, types and the chunking preset fixed.
+- File fields require `fileUploads` on the server and workers. The item picker and importer use the shared upload directory. A private item controls access to the indexed content, while the original file follows the workspace’s shared storage permissions. PDF, DOCX, XLSX and PPTX files use the existing document reader, including configured OCR. TXT, Markdown, CSV, JSON, SRT and HTML are read as text. Images, media and legacy Office files are attachments only.
+- Keep custom file processing, scheduled sources and application logic in code-defined `ExuluContext` instances. The UI leaves their definitions under source control.
+
 ### Background workers
 
 Process long-running tasks with BullMQ:

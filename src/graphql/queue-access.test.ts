@@ -1,6 +1,6 @@
 import { assertQueueAccess, createQueueMutationResolvers } from "./queue-access";
 
-const role = (r: Partial<Record<"agents" | "workflows" | "evals" | "variables" | "users", "read" | "write">>) => ({
+const role = (r: Partial<Record<"agents" | "knowledge" | "workflows" | "evals" | "variables" | "users", "read" | "write">>) => ({
   id: "r",
   name: "r",
   agents: "read",
@@ -14,7 +14,7 @@ const reader = { id: 3, type: "user", super_admin: false, role: role({}) } as an
 const noRole = { id: 4, type: "user", super_admin: false } as any;
 const admin = { id: 1, super_admin: true } as any;
 const routineEditor = { id: 5, super_admin: false, role: role({ workflows: "write" }) } as any;
-const kbEditor = { id: 6, super_admin: false, role: role({ agents: "write" }) } as any;
+const kbEditor = { id: 6, super_admin: false, role: role({ knowledge: "write" }) } as any;
 const evalEditor = { id: 7, super_admin: false, role: role({ evals: "write" }) } as any;
 const internalKey = { id: 192837465, type: "api", role: role({}) } as any;
 
@@ -40,9 +40,13 @@ describe("assertQueueAccess", () => {
     expect(await ok(routineEditor, "import", "write")).toBe(false);
   });
 
-  it("knowledge editors (agents:write) act only on context queues", async () => {
+  it("knowledge editors (knowledge:write) act only on context queues", async () => {
     expect(await ok(kbEditor, "kb_embed", "write")).toBe(true);
     expect(await ok(kbEditor, "reports", "write")).toBe(false);
+    const agentsOnly = { role: { agents: "write" } };
+    expect(await ok(agentsOnly, "kb_embed", "read")).toBe(false);
+    expect(await ok(agentsOnly, "kb_embed", "write")).toBe(false);
+    expect(await ok({ role: { knowledge: "read" } }, "kb_embed", "read")).toBe(true);
   });
 
   it("eval editors (evals:write) act only on eval_runs", async () => {

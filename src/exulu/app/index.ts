@@ -1,3 +1,4 @@
+import { ContextRegistry } from "../managed-contexts";
 import { type Express } from "express";
 import { createExpressRoutes } from "@SRC/exulu/routes.ts";
 import { ExuluMCP } from "@SRC/mcp/index.ts";
@@ -171,7 +172,7 @@ export class ExuluApp {
   private _config?: ExuluConfig;
   private _evals: ExuluEval[] = [];
   private _queues: ExuluQueueConfig[] = [];
-  private _contexts?: Record<string, ExuluContext> = {};
+  private registry = new ContextRegistry([]);
   private _tools: ExuluTool[] = [];
   private _expressApp: Express | null = null;
   private _audit?: AuditLogger;
@@ -212,10 +213,7 @@ export class ExuluApp {
     // built-in transcriptions context is referenced by the transcription
     // feature and silently letting a consumer override it would break that
     // feature in ways that are hard to debug.
-    this._contexts = {
-      ...contexts,
-      ...builtInContexts,
-    };
+    this.registry = new ContextRegistry(Object.values({ ...contexts, ...builtInContexts }));
 
     this._agents = [...(agents ?? [])];
 
@@ -297,9 +295,9 @@ export class ExuluApp {
       id: string;
       type: "context" | "agent" | "tool";
     }[] = [
-        ...Object.keys(this._contexts || {}).map((x) => ({
-          name: this._contexts?.[x]?.name ?? "",
-          id: this._contexts?.[x]?.id ?? "",
+        ...this.contexts.map((context) => ({
+          name: context.name,
+          id: context.id,
           type: "context" as const,
         })),
         ...this._tools.map((tool) => ({
@@ -431,6 +429,9 @@ export class ExuluApp {
     // in the code without having to pass 
     // it around.
     exuluApp.set(this);
+    // Keep database-free tooling usable. The server and worker also load
+    // on startup, including deployments using pg's implicit local host.
+    if (process.env.POSTGRES_DB_HOST) await this.refreshContexts();
     return this;
   };
 
@@ -658,11 +659,18 @@ export class ExuluApp {
   }
 
   public context(id: string): ExuluContext | undefined {
-    return Object.values(this._contexts ?? {}).find((x) => x.id === id);
+    return this.registry.contexts.find((x) => x.id === id);
   }
 
   public get contexts(): ExuluContext[] {
-    return Object.values(this._contexts ?? {});
+    return [...this.registry.contexts];
+  }
+
+  /** For long-running SDK clients. HTTP and worker entry points refresh automatically. */
+  public async refreshContexts() {
+    const { db } = await postgresClient();
+    if (this.registry.enabled) await this.registry.refresh(db);
+    else await this.registry.initialize(db);
   }
 
   public get audit(): AuditLogger {
@@ -781,8 +789,9 @@ export class ExuluApp {
           ));
         }
 
+        await this.refreshContexts();
         // Create ContextSource schedulers
-        const contexts = Object.values(this._contexts ?? {});
+        const contexts = this.registry.contexts;
         let sources: (ExuluContextSource & { context: string })[] = [];
         for (const context of contexts) {
           for (const source of context.sources) {
@@ -839,10 +848,11 @@ export class ExuluApp {
         return await createWorkers(
           filteredQueues,
           this._config,
-          Object.values(this._contexts ?? {}),
+          this.registry.contexts,
           this._evals,
           this._tools,
           tracer,
+          this.registry,
         );
       },
     },
@@ -881,13 +891,15 @@ export class ExuluApp {
           );
         }
 
+        await this.refreshContexts();
         await createExpressRoutes(
           app,
           this._tools,
-          Object.values(this._contexts ?? {}),
+          this.registry.contexts,
           this._config,
           this._evals,
           tracer,
+          this.registry,
         );
 
         if (this._config?.MCP.enabled) {
@@ -895,7 +907,7 @@ export class ExuluApp {
           await mcp.create({
             express: app,
             allTools: this._tools,
-            allContexts: Object.values(this._contexts ?? {}),
+            allContexts: this.registry.contexts,
             config: this._config,
           });
         }
