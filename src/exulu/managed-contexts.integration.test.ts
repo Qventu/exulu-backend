@@ -14,6 +14,7 @@ jest.mock("tiktoken/load", () => ({
   load: async () => jest.requireActual("tiktoken/encoders/cl100k_base.json"),
 }));
 import { ApolloServer } from "@apollo/server";
+import { replaceItemChunks } from "./chunk-writes";
 import { createMemoryTools } from "./memory/tools";
 import { exuluApp } from "./app/singleton";
 import * as postgres from "@SRC/postgres/client";
@@ -444,11 +445,13 @@ const url = process.env.EXULU_KB_TEST_URL;
       const restored = worker.contexts.find((context) => context.id === poolId)!;
       expect(restored.configuration?.defaultRightsMode).toEqual("private");
       expect(restored.embedder?.model).toEqual("test_model");
+      const changes = jest.spyOn(exuluApp, "chunksChanged");
       const record = await run(
         `mutation { ${poolId}_itemsCreateOne(input:{name:"Formatting",information:"Use metric units",type:PREFERENCE,source_session:"session-id"}){item{id rights_mode}}}`,
         undefined,
         poolEditor,
       );
+      expect(changes.mock.calls).toEqual([[poolId]]);
       const savedMemory = record[poolId + "_itemsCreateOne"].item;
       expect(savedMemory.rights_mode).toBe("private");
       const lookup = `{${poolId}_itemsById(id:"${savedMemory.id}"){information type source_session}}`;
@@ -535,15 +538,31 @@ const url = process.env.EXULU_KB_TEST_URL;
       ]) {
         expect((await run(network, undefined, who)).memoryNetwork).toEqual([]);
       }
-      await trx(poolId + "_items")
-        .where({ id: savedMemory.id })
-        .update({ archived: true });
-      await trx(poolId + "_chunks")
-        .where({ source: secondId })
-        .delete();
+      changes.mockClear();
+      await restored.updateItem(
+        { id: savedMemory.id, archived: true },
+        {} as any,
+        undefined,
+        undefined,
+        false,
+        false,
+      );
+      expect(changes.mock.calls).toEqual([[poolId]]);
+      changes.mockClear();
+      const remove = `mutation { ${poolId}_itemsRemoveOneById(id:"${secondId}"){id} }`;
+      await run(
+        `mutation { ${poolId}_itemsDeleteChunks(where:[{id:{eq:"${secondId}"}}]){items} }`,
+        undefined,
+        admin,
+      );
+      expect(changes.mock.calls).toEqual([[poolId]]);
       expect((await run(network, undefined, agentEditor)).memoryNetwork).toEqual([
         { id: secondId, name: "Dimensions", type: "FACT", links: [] },
       ]);
+
+      await run(remove, undefined, admin);
+      expect(changes.mock.calls).toEqual([[poolId]]); // No chunks left to delete.
+      changes.mockClear();
 
       // Memory tools save through ExuluContext, separately from GraphQL item CRUD.
       const support = worker.contexts.find((context) => context.id === pool2)!;
@@ -569,6 +588,7 @@ const url = process.env.EXULU_KB_TEST_URL;
         contextId: pool2,
         rights_mode: "private",
       });
+      expect(changes.mock.calls).toEqual([[pool2]]);
       expect(await trx(pool2 + "_items").first()).toMatchObject({
         source_session: "test-2",
         type: "LESSON",
@@ -579,6 +599,37 @@ const url = process.env.EXULU_KB_TEST_URL;
           .where({ id: savedMemory.id })
           .first(),
       ).toBeDefined();
+      const { id: source } = await trx(pool2 + "_items").first();
+      changes.mockClear();
+      // A vector of the wrong width must roll back the delete and publish nothing.
+      await expect(
+        replaceItemChunks(trx, pool2, source, [{ source, embedding: "[1,0]" }]),
+      ).rejects.toThrow();
+      expect(await trx(pool2 + "_chunks")).toHaveLength(1);
+      expect(changes).not.toHaveBeenCalled();
+      await replaceItemChunks(trx, pool2, source, [
+        { source, embedding: "[1,0,0]", content: "One", chunk_index: 0 },
+        { source, embedding: "[0,1,0]", content: "Two", chunk_index: 1 },
+      ]);
+      expect(changes.mock.calls).toEqual([[pool2]]);
+      changes.mockClear();
+      const limited = (limit: number) =>
+        run(`mutation { ${pool2}_itemsDeleteChunks(limit:${limit}) {items} }`, undefined, admin);
+      await expect(limited(0)).rejects.toThrow(/positive integer/);
+      expect(await trx(pool2 + "_chunks")).toHaveLength(2);
+      expect(changes).not.toHaveBeenCalled();
+      await limited(1);
+      expect(await trx(pool2 + "_chunks")).toHaveLength(1);
+      expect(changes.mock.calls).toEqual([[pool2]]);
+      changes.mockClear();
+      await support.deleteAll();
+      expect(changes.mock.calls).toEqual([[pool2]]);
+      await run(
+        `mutation { ${poolId}_itemsRemoveOneById(id:"${savedMemory.id}"){id} }`,
+        undefined,
+        admin,
+      );
+      expect(changes.mock.calls).toEqual([[pool2], [poolId]]);
     } finally {
       await server?.stop();
       jest.restoreAllMocks();

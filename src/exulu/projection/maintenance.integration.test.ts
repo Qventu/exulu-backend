@@ -1,5 +1,5 @@
 import knex from "knex";
-import { maintainProjection, maintainProjections } from "./maintenance";
+import { maintainProjection, runProjectionJob } from "./maintenance";
 import { chunkCoordinates, clearProjectionCache, dropProjection } from "./store";
 
 const url = process.env.EXULU_KB_TEST_URL;
@@ -30,13 +30,16 @@ const url = process.env.EXULU_KB_TEST_URL;
           [archived, n],
         );
       };
-      // A concurrent scanner must skip the context without waiting for the fit.
+      // A concurrent worker must skip the context without waiting for the fit.
+      const contexts = [{ id: contextId }, { id: "ignored", active: false }];
+      const processChange = (id?: string) => runProjectionJob(trx, contexts, id, { sample: 20 });
       const other = await db.transaction();
       try {
         await other.raw("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", [
           "exulu:map:projection_test",
         ]);
         expect(await maintain()).toBe("busy");
+        await expect(processChange(contextId)).rejects.toThrow("busy");
       } finally {
         await other.rollback();
       }
@@ -78,11 +81,15 @@ const url = process.env.EXULU_KB_TEST_URL;
       expect(await maintain()).toBe("fitted");
       await dropProjection(trx, contextId);
       expect(await coords()).toEqual([null]);
-      expect(
-        await maintainProjections(trx, [{ id: contextId }, { id: "ignored", active: false }], {
-          sample: 20,
-        }),
-      ).toEqual({ fitted: 1 });
+      expect(await processChange()).toBe("skipped"); // retired scheduler payload
+      expect(await processChange("ignored")).toBe("skipped");
+      expect(await processChange("removed")).toBe("skipped");
+      expect(await trx("context_projections")).toHaveLength(0);
+      expect(await processChange(contextId)).toBe("fitted");
+      await trx("projection_test_chunks").delete();
+      expect(await processChange(contextId)).toBe("cleared");
+      expect(await trx("context_map_topics")).toHaveLength(0);
+      expect(await coords()).toEqual([null]);
       expect(await maintainProjection(trx, contextId, { enabled: false })).toBe("disabled");
     } finally {
       clearProjectionCache();

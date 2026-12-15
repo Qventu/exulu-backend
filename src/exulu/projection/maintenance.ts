@@ -12,7 +12,7 @@ import {
   type LayoutInput,
   type LayoutResult,
 } from "./fit";
-import { readProjectionRow } from "./store";
+import { dropProjection, readProjectionRow } from "./store";
 
 export interface ProjectionOptions {
   enabled?: boolean;
@@ -20,20 +20,12 @@ export interface ProjectionOptions {
   minChunks?: number;
   /** Fractional growth since the last fit (default 0.25). */
   refitGrowth?: number;
-  /** Maintenance cadence in milliseconds (default five minutes). */
-  intervalMs?: number;
   /** Upper bound on vectors used for the CPU-intensive fit (default 2000). */
   sample?: number;
 }
 
 export function projectionOptions(options: ProjectionOptions = {}) {
-  const {
-    enabled = true,
-    minChunks = 20,
-    refitGrowth = 0.25,
-    intervalMs = 300_000,
-    sample = 2000,
-  } = options;
+  const { enabled = true, minChunks = 20, refitGrowth = 0.25, sample = 2000 } = options;
   if (
     !Number.isSafeInteger(minChunks) ||
     minChunks < 4 ||
@@ -41,16 +33,13 @@ export function projectionOptions(options: ProjectionOptions = {}) {
     sample < minChunks ||
     sample > 20_000 ||
     !Number.isFinite(refitGrowth) ||
-    refitGrowth <= 0 ||
-    !Number.isSafeInteger(intervalMs) ||
-    intervalMs < 10_000 ||
-    intervalMs > 2_147_483_647
+    refitGrowth <= 0
   ) {
     throw new Error(
-      "Invalid projection settings. Use 4 ≤ minChunks ≤ sample ≤ 20000, positive refitGrowth and an interval of at least 10 seconds.",
+      "Invalid projection settings. Use 4 ≤ minChunks ≤ sample ≤ 20000 and positive refitGrowth.",
     );
   }
-  return { enabled, minChunks, refitGrowth, intervalMs, sample };
+  return { enabled, minChunks, refitGrowth, sample };
 }
 
 async function backgroundLayout(input: LayoutInput): Promise<LayoutResult> {
@@ -82,7 +71,7 @@ export function needsFit(total: number, baseline: number, options: Required<Proj
   );
 }
 
-/** The transaction also fences concurrent scans, model changes and partial backfills.
+/** The transaction also fences concurrent fits, model changes and partial backfills.
  * Recheck under the lock: a retry can arrive after another replica finished fitting. */
 export async function maintainProjection(
   db: Knex,
@@ -134,6 +123,10 @@ export async function maintainProjection(
           )
         : 0;
       const total = Number(counts.total);
+      if (!total && row) {
+        await dropProjection(trx, contextId);
+        return "cleared";
+      }
       if (needsFit(total, baseline, policy)) {
         const result = await fitContextProjection({
           db: trx,
@@ -163,44 +156,17 @@ export async function maintainProjection(
   );
 }
 
-type Target = { id: string; active?: boolean };
-export async function maintainProjections(
+/** Never expand a missing or obsolete job target into a registry-wide scan. */
+export async function runProjectionJob(
   db: Knex,
-  contexts: Target[],
+  contexts: readonly { id: string; active?: boolean }[],
+  contextId: string | undefined,
   options?: ProjectionOptions,
 ) {
-  const results: Record<string, number> = {};
-  for (const ctx of [...contexts]) {
-    if (ctx.active === false) continue;
-    try {
-      const result = await maintainProjection(db, ctx.id, options);
-      results[result] = (results[result] ?? 0) + 1;
-    } catch (error) {
-      console.warn(`[EXULU] Projection for ${ctx.id} failed, will retry next scan`, error);
-      results.failed = (results.failed ?? 0) + 1;
-    }
-  }
-  return results;
-}
-
-/** Redis-free deployments run the same scan in the background. */
-export function startProjectionTimer(scan: () => Promise<unknown>, intervalMs: number) {
-  let running = false;
-  const tick = async () => {
-    if (running) return;
-    running = true;
-    try {
-      await scan();
-    } catch (error) {
-      console.warn("[EXULU] Projection maintenance failed", error);
-    } finally {
-      running = false;
-    }
-  };
-  const initial = setTimeout(tick, 1000).unref();
-  const interval = setInterval(tick, intervalMs).unref();
-  return () => {
-    clearTimeout(initial);
-    clearInterval(interval);
-  };
+  if (!contextId || !contexts.some((ctx) => ctx.id === contextId && ctx.active !== false))
+    return "skipped";
+  const result = await maintainProjection(db, contextId, options);
+  // A concurrent fit may have taken its snapshot before this write. Retry this event.
+  if (result === "busy") throw new Error(`Projection for ${contextId} is busy`);
+  return result;
 }

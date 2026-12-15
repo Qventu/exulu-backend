@@ -4,7 +4,7 @@ import { redisServer } from "@EE/queues/server.ts";
 import { guardRedisStartup, logRedisErrors } from "@EE/queues/redis-startup.ts";
 import { Job, Worker, type JobState } from "bullmq";
 import { global_queues } from "./queues/queues";
-import { maintainProjections } from "@SRC/exulu/projection/maintenance";
+import { runProjectionJob } from "@SRC/exulu/projection/maintenance";
 import { bullmq } from "@SRC/validators/bullmq.ts";
 import { serializeError } from "@SRC/utils/serialize-error.ts";
 import { jsonbSafeStringify } from "@SRC/utils/jsonb-safe.ts";
@@ -318,7 +318,7 @@ export const createWorkers = async (
             await registry?.refresh(db);
             if (queue.queue.name === global_queues.projections) {
               if (data.type !== "projections") throw new Error("Unexpected projection job");
-              const result = await maintainProjections(db, registry?.contexts ?? contexts, config.projections);
+              const result = await runProjectionJob(db, registry?.contexts ?? contexts, data.context, config.projections);
               return { result, metadata: {} };
             }
             bullmq.validate(bullmqJob.id, data);
@@ -1418,7 +1418,7 @@ export const createWorkers = async (
 
     worker.on("failed", async (job, error: Error, prev: string) => {
       if (queue.queue.name === global_queues.projections) {
-        console.warn("[EXULU] Projection scan failed", error);
+        console.warn("[EXULU] Projection failed for", job?.data.context, error);
         return;
       }
       if (job?.id) {
