@@ -5917,6 +5917,7 @@ export const createExpressRoutes = async (
     }
     res.json({
       agent_slots: readAgentSlots(row.agent_slots),
+      can_manage: !row.archived_at && canManageShare(row, auth.user),
       title: row.title ?? null,
       description: row.description ?? null,
     });
@@ -5939,6 +5940,7 @@ export const createExpressRoutes = async (
     authenticate: (req) => requestValidators.authenticate(req),
     getDb: async () => (await postgresClient()).db,
     visibleTo: (query, user) => applyAccessControl(sharedArtifactsSchema(), query, user),
+    agentsVisibleTo: (query, user) => applyAccessControl(agentsSchema(), query, user),
     getBytes: (s3key) => getS3ObjectBytes(s3key, config),
   });
 
