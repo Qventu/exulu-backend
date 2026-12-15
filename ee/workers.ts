@@ -3,6 +3,8 @@ import IORedis from "ioredis";
 import { redisServer } from "@EE/queues/server.ts";
 import { guardRedisStartup, logRedisErrors } from "@EE/queues/redis-startup.ts";
 import { Job, Worker, type JobState } from "bullmq";
+import { global_queues } from "./queues/queues";
+import { maintainProjections } from "@SRC/exulu/projection/maintenance";
 import { bullmq } from "@SRC/validators/bullmq.ts";
 import { serializeError } from "@SRC/utils/serialize-error.ts";
 import { jsonbSafeStringify } from "@SRC/utils/jsonb-safe.ts";
@@ -314,6 +316,11 @@ export const createWorkers = async (
             );
             // A different server process may just have created this job’s context.
             await registry?.refresh(db);
+            if (queue.queue.name === global_queues.projections) {
+              if (data.type !== "projections") throw new Error("Unexpected projection job");
+              const result = await maintainProjections(db, registry?.contexts ?? contexts, config.projections);
+              return { result, metadata: {} };
+            }
             bullmq.validate(bullmqJob.id, data);
 
             if (data.type === "embedder") {
@@ -1386,6 +1393,7 @@ export const createWorkers = async (
           metadata: any;
         },
       ) => {
+        if (queue.queue.name === global_queues.projections) return;
         console.log(`[EXULU] completed job ${job.id}.`, returnvalue);
 
         const { db } = await postgresClient();
@@ -1409,6 +1417,10 @@ export const createWorkers = async (
     );
 
     worker.on("failed", async (job, error: Error, prev: string) => {
+      if (queue.queue.name === global_queues.projections) {
+        console.warn("[EXULU] Projection scan failed", error);
+        return;
+      }
       if (job?.id) {
         const { db } = await postgresClient();
 

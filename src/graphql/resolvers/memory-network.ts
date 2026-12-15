@@ -7,8 +7,8 @@ import { applyAccessControl, hasAgentsReadAccess } from "../utilities/access-con
 import { canReadContext } from "../knowledge-access";
 import { checkMemoryBase } from "@SRC/exulu/memory/memory-base";
 
-// Bound the pairwise comparison even on a large workspace. Only titles and
-// links leave the database. A missing embedding should never hide the item.
+// Bound the pairwise comparison even on a large workspace. Keep embeddings
+// in Postgres. A missing embedding should never hide the item.
 const LIMIT = 128;
 export async function memoryNetwork(db: Knex, context: ExuluContext | undefined, user?: User) {
   if (
@@ -40,6 +40,11 @@ export async function memoryNetwork(db: Knex, context: ExuluContext | undefined,
     return (await visible).map((row) => ({ ...row, links: [] }));
   }
 
+  // Older tables can serve similarity even before the coordinate migration.
+  const position = (await db.schema.hasColumn(chunks, "px"))
+    ? db.raw("avg(c.px) AS x, avg(c.py) AS y, avg(c.pz) AS z")
+    : db.raw("NULL::real AS x, NULL::real AS y, NULL::real AS z");
+
   // Materialize the same authorized window for both endpoints. Order the
   // neighbours by cosine distance in the original embedding space. Link
   // backwards in time so replay never depends on future memories.
@@ -47,11 +52,11 @@ export async function memoryNetwork(db: Knex, context: ExuluContext | undefined,
     `
     WITH visible AS MATERIALIZED (?),
     vectors AS MATERIALIZED (
-      SELECT v.id, v."createdAt", avg(c.embedding) AS embedding
+      SELECT v.id, v."createdAt", avg(c.embedding) AS embedding, ?
       FROM visible v JOIN ?? c ON c.source = v.id
       WHERE c.embedding IS NOT NULL GROUP BY v.id, v."createdAt"
     )
-    SELECT m.*, ARRAY(
+    SELECT m.*, a.x, a.y, a.z, ARRAY(
       SELECT b.id FROM vectors b
       WHERE (b."createdAt", b.id) < (m."createdAt", m.id)
         AND (a.embedding <=> b.embedding) <= 0.55
@@ -60,7 +65,7 @@ export async function memoryNetwork(db: Knex, context: ExuluContext | undefined,
     FROM visible m LEFT JOIN vectors a ON a.id = m.id
     ORDER BY m."createdAt" DESC NULLS LAST, m.id DESC
   `,
-    [visible, chunks],
+    [visible, position, chunks],
   );
   return result.rows;
 }

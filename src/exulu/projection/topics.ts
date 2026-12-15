@@ -1,4 +1,4 @@
-import { getChunksTableName } from "@SRC/exulu/table-names";
+import { getChunksTableName, getTableName } from "@SRC/exulu/table-names";
 import { sanitizeName } from "@SRC/utils/sanitize-name";
 
 import {
@@ -249,17 +249,18 @@ export async function stopLexemes(db: any, languages: string[], lexemes: string[
 }
 
 export async function lexemeCounts({
-  db, chunksTable, ids, assignments,
-}: { db: any; chunksTable: string; ids: string[]; assignments: number[] }): Promise<Map<number, Map<string, number>>> {
+  db, chunksTable, ids, assignments, publicItems,
+}: { db: any; publicItems?: string; chunksTable: string; ids: string[]; assignments: number[] }): Promise<Map<number, Map<string, number>>> {
   if (ids.length !== assignments.length) throw new Error("ids and assignments must have equal length");
   const result = await db.raw(
     `SELECT a.cluster AS cluster, l.lexeme AS lexeme, count(*)::int AS df
        FROM unnest(?::uuid[], ?::int[]) AS a(id, cluster)
        JOIN ?? ch ON ch.id = a.id
+       ${publicItems ? "JOIN ?? i ON i.id = ch.source AND i.rights_mode = 'public' AND i.archived IS NOT TRUE" : ""}
        CROSS JOIN LATERAL unnest(ch.fts) AS l(lexeme, positions, weights)
       WHERE length(l.lexeme) >= ?
       GROUP BY 1, 2`,
-    [ids, assignments, chunksTable, TOPIC_MIN_LEXEME],
+    [ids, assignments, chunksTable, ...(publicItems ? [publicItems] : []), TOPIC_MIN_LEXEME],
   );
   const rows: any[] = result?.rows ?? result ?? [];
   const out = new Map<number, Map<string, number>>();
@@ -341,9 +342,10 @@ async function replaceTopics(db: any, contextId: string, rows: any[]): Promise<n
  * fit that found no table has already backfilled every coordinate.
  */
 export async function computeTopics({
-  db, contextId, ids, coordinates, seed, fittedAt, clusteringFn = kmeans,
+  db, contextId, ids, coordinates, seed, fittedAt, publicLabelsOnly, clusteringFn = kmeans,
 }: {
   db: any; contextId: string; ids: string[]; coordinates: number[][]; seed: number; fittedAt: Date;
+  publicLabelsOnly?: boolean;
   clusteringFn?: (points: number[][], k: number, seed: number) => { assignments: number[]; centroids: number[][] };
 }): Promise<number> {
   if (!(await topicTableExists(db))) {
@@ -356,7 +358,12 @@ export async function computeTopics({
     throw new Error("ids and coordinates must have equal length");
   }
   const { assignments, centroids } = clusteringFn(coordinates, topicCount(ids.length), seed);
-  const counts = await lexemeCounts({ db, chunksTable: getChunksTableName(contextId), ids, assignments });
+  // Topic labels are visible to the entire context. Automatic fits may group
+  // private points geometrically, but must never promote their text to labels.
+  const counts = await lexemeCounts({
+    db, chunksTable: getChunksTableName(contextId), ids, assignments,
+    publicItems: publicLabelsOnly ? getTableName(contextId) : undefined,
+  });
 
   const corpus = new Map<string, number>();
   for (const perCluster of counts.values()) {

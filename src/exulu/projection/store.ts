@@ -117,7 +117,7 @@ export async function dropProjection(db: any, contextId: string): Promise<void> 
 }
 
 /** The context's projection, or null when it is missing, stale or unreadable. Never throws. */
-export async function loadProjection(db: any, contextId: string, now = Date.now()): Promise<StoredProjection | null> {
+export async function loadProjection(db: any, contextId: string, now = Date.now(), verify = false): Promise<StoredProjection | null> {
   // The fit writes `context: sanitizeName(contextId)` (it is the only form the
   // `--all` entry point can recover from a table name), so readers sanitise
   // too - for the lookup and for the cache key, or "My Docs" and "my_docs"
@@ -128,7 +128,16 @@ export async function loadProjection(db: any, contextId: string, now = Date.now(
   try {
     key = sanitizeName(contextId);
     const hit = cache.get(key);
-    if (hit && now - hit.loadedAt < PROJECTION_CACHE_TTL_MS) return hit.projection;
+    if (hit && now - hit.loadedAt < PROJECTION_CACHE_TTL_MS) {
+      if (!verify) return hit.projection;
+      if (hit.projection) {
+        // Other workers can publish or invalidate a projection between two writes.
+        // Compare just the revision, keeping the large PCA matrix in process.
+        const current = await db("context_projections").where({ context: key }).first("version", "fitted_at");
+        if (current && Number(current.version) === PROJECTION_VERSION &&
+          +new Date(current.fitted_at) === +new Date(hit.projection.fitted_at)) return hit.projection;
+      }
+    }
     const row = await db("context_projections").where({ context: key }).first();
     if (!row) announceUnfitted(key, contextId, "never fitted");
     else if (Number(row.version) !== PROJECTION_VERSION) {
@@ -156,7 +165,7 @@ export async function chunkCoordinates({
 }: { db: any; contextId: string; vectors: ArrayLike<number>[] }): Promise<({ x: number; y: number; z: number } | null)[]> {
   if (vectors.length === 0) return [];
   try {
-    const projection = await loadProjection(db, contextId);
+    const projection = await loadProjection(db, contextId, Date.now(), true);
     if (!projection) return vectors.map(() => null);
     const mean = Float32Array.from(projection.mean);
     const basis = projection.basis.map((b) => Float32Array.from(b));

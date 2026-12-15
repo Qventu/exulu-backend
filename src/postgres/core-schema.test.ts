@@ -147,6 +147,7 @@ describe("context_projections schema", () => {
     expect(byName.method).toMatchObject({ type: "text", required: true });
     expect(byName.version).toMatchObject({ type: "number", required: true });
     expect(byName.sample_size).toMatchObject({ type: "number" });
+    expect(byName.population).toMatchObject({ type: "number" });
     expect(byName.residual).toMatchObject({ type: "number" });
     expect(byName.fitted_at).toMatchObject({ type: "date", required: true });
     expect(byName.created_by).toBeUndefined();

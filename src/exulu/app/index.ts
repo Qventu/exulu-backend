@@ -1,3 +1,4 @@
+import { maintainProjections, projectionOptions, startProjectionTimer, type ProjectionOptions } from "../projection/maintenance";
 import { ContextRegistry } from "../managed-contexts";
 import { type Express } from "express";
 import { createExpressRoutes } from "@SRC/exulu/routes.ts";
@@ -105,6 +106,8 @@ const createLogMethod = (logger: winston.Logger, logLevel: "info" | "warn" | "er
 };
 
 export type ExuluConfig = {
+  /** Automatically maintain semantic maps for registered knowledge and memory contexts. */
+  projections?: ProjectionOptions;
   telemetry?: {
     enabled: boolean;
   };
@@ -368,6 +371,9 @@ export class ExuluApp {
       // helper the StartImport/CancelImport resolvers also use, so the two
       // registrations cannot drift (ee/queues/import-queue.ts).
       registerImportQueue();
+      if (config.workers.enabled && license.queues && projectionOptions(config.projections).enabled) {
+        ExuluQueues.register(global_queues.projections, { worker: 1, queue: 1 }, 1, 3600);
+      }
       // Inbound channel messages (WhatsApp): the webhook enqueues, a worker runs the agent.
       // Same helper as the enqueue side (channels/queue.ts), so the parameters cannot drift.
       registerChannelQueue();
@@ -442,6 +448,14 @@ export class ExuluApp {
         this._expressApp = express();
         await this.server.express.init();
         console.log("[EXULU] Express app initialized.");
+        const policy = projectionOptions(this.config.projections);
+        if (policy.enabled && !this._queues.some(q => q.queue.name === global_queues.projections)) {
+          startProjectionTimer(async () => {
+            await this.refreshContexts();
+            const { db } = await postgresClient();
+            await maintainProjections(db, this.registry.contexts, policy);
+          }, policy.intervalMs);
+        }
       }
 
       // Spawn the LiteLLM proxy when EXULU_USE_LITELLM=true. Resolves once LiteLLM
@@ -845,6 +859,16 @@ export class ExuluApp {
           }
         }
 
+        // A single recurring job across replicas. Read the current registry at
+        // execution time so UI-created bases join without restarting a worker.
+        const maps = filteredQueues.find(q => q.queue.name === global_queues.projections);
+        if (maps && projectionOptions(this._config.projections).enabled) {
+          await maps.queue.upsertJobScheduler(
+            "maintain-projections", { every: projectionOptions(this._config.projections).intervalMs },
+            { name: "maintain-projections", data: { type: "projections" },
+              opts: { removeOnComplete: 5, removeOnFail: 10 } },
+          );
+        }
         return await createWorkers(
           filteredQueues,
           this._config,

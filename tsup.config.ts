@@ -2,7 +2,7 @@ import { defineConfig } from "tsup";
 
 export default defineConfig({
     format: ["cjs", "esm"],
-    entry: ["./src/index.ts", "./src/cli/start-whisper.ts"],
+    entry: ["./src/index.ts", "./src/cli/start-whisper.ts", "./src/cli/projection-layout.ts"],
     dts: true,
     shims: true,
     skipNodeModulesBundle: true,

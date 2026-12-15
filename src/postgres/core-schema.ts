@@ -862,6 +862,7 @@ const contextProjectionsSchema: ExuluTableDefinition = {
     { name: "method", type: "text", required: true },
     { name: "version", type: "number", required: true },
     { name: "sample_size", type: "number" },
+    { name: "population", type: "number" },
     { name: "residual", type: "number" },
     { name: "fitted_at", type: "date", required: true },
   ],

@@ -455,6 +455,9 @@ type MemoryNetworkNode {
     type: String
     createdAt: Date
     links: [ID!]!
+    x: Float
+    y: Float
+    z: Float
 }
 type MemoryBaseStats {
     total: Int!
