@@ -513,6 +513,38 @@ const url = process.env.EXULU_KB_TEST_URL;
       );
       expect(otherView.find((base: any) => base.id === poolId).stats.visible).toEqual(0);
 
+      const network = `{ memoryNetwork(contextId:"${poolId}") { id name type links } }`;
+      const second = await run(
+        `mutation { ${poolId}_itemsCreateOne(input:{name:"Dimensions",information:"Measure in meters",type:FACT}){item{id}}}`,
+        undefined,
+        poolEditor,
+      );
+      const secondId = second[poolId + "_itemsCreateOne"].item.id;
+      // The test embedder gives each item the same unit vector. No projection was run.
+      await trx(poolId + "_items")
+        .where({ id: secondId })
+        .update({ createdAt: new Date(Date.now() + 1000) });
+      expect((await run(network, undefined, agentEditor)).memoryNetwork).toEqual([
+        { id: secondId, name: "Dimensions", type: "FACT", links: [savedMemory.id] },
+        { id: savedMemory.id, name: "Formatting", type: "PREFERENCE", links: [] },
+      ]);
+      for (const who of [
+        { ...agentEditor, id: 9 },
+        user,
+        { ...agentEditor, scope_mode: "agents" },
+      ]) {
+        expect((await run(network, undefined, who)).memoryNetwork).toEqual([]);
+      }
+      await trx(poolId + "_items")
+        .where({ id: savedMemory.id })
+        .update({ archived: true });
+      await trx(poolId + "_chunks")
+        .where({ source: secondId })
+        .delete();
+      expect((await run(network, undefined, agentEditor)).memoryNetwork).toEqual([
+        { id: secondId, name: "Dimensions", type: "FACT", links: [] },
+      ]);
+
       // Memory tools save through ExuluContext, separately from GraphQL item CRUD.
       const support = worker.contexts.find((context) => context.id === pool2)!;
       const remember = createMemoryTools({

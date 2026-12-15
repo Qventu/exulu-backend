@@ -95,6 +95,7 @@ import { randomUUID } from "node:crypto";
 import { createAgentTool } from "@SRC/exulu/agent-as-tool.ts";
 import { checkMemoryBase } from "@SRC/exulu/memory/memory-base";
 import { agentAccessPreview } from "@SRC/graphql/resolvers/agent-access-preview";
+import { memoryNetwork } from "@SRC/graphql/resolvers/memory-network";
 import { memoryBaseStats } from "@SRC/graphql/resolvers/memory-base-stats";
 import { memoryBaseContributors } from "@SRC/graphql/resolvers/memory-base-contributors";
 import { listMemoryBases, countAgents } from "@SRC/graphql/resolvers/memory-bases";
@@ -447,6 +448,13 @@ type MemoryBaseCheck {
 type MemoryBaseUser {
     id: Int!
     name: String!
+}
+type MemoryNetworkNode {
+    id: ID!
+    name: String
+    type: String
+    createdAt: Date
+    links: [ID!]!
 }
 type MemoryBaseStats {
     total: Int!
@@ -1239,6 +1247,7 @@ type PageInfo {
     `;
 
   typeDefs += `
+    memoryNetwork(contextId: ID!): [MemoryNetworkNode!]!
     memoryBases: [MemoryBase!]!
     `;
 
@@ -3186,6 +3195,9 @@ type EmbeddingModelOption {
     if (!target) return [];
     return memoryBaseContributors({ context: target, db: context.db });
   };
+
+  resolvers.Query["memoryNetwork"] = (_, args, request) =>
+    memoryNetwork(request.db, contexts.find(c => c.id === args.contextId), request.user);
 
   resolvers.Query["memoryBases"] = async (_, _args, context) => {
     if (!hasAgentsReadAccess(context.user)) return [];
