@@ -72,6 +72,7 @@ import { getChunksTableName,
 import type { ExuluEval } from "./evals.ts";
 import type { STATISTICS_LABELS } from "@EXULU_TYPES/statistics.ts";
 import { updateStatistic } from "./statistics.ts";
+import { sessionOptimizationLicensed } from "@EE/session-optimization/licence";
 import { recordLedgerStatistics, snapshotSafely } from "./optimization-ledger.ts";
 import { generateStream,
   generateSync,
@@ -1241,6 +1242,9 @@ export const createExpressRoutes = async (
                 agentId: agent.id,
                 trigger: statistics?.trigger ?? "agent",
                 inputTokens: metadata?.inputTokens,
+                modelId: resolvedModelId,
+                cachedInputTokens: metadata?.cachedInputTokens,
+                energyLicensed: sessionOptimizationLicensed(),
                 user: user?.id,
                 role: user?.role?.id,
                 update: updateStatistic,
