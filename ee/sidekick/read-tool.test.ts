@@ -1,3 +1,4 @@
+import { buildSchema } from "graphql";
 import { assertQueryOnly, createSidekickReadTool, MAX_READ_CHARS, redactSecrets, type SidekickReadOutput } from "./read-tool";
 
 const user = { id: 1, email: "a@example.com" };
@@ -10,7 +11,32 @@ describe("assertQueryOnly", () => {
   it("accepts a shorthand query", () => expect(assertQueryOnly("{ agentsPagination { items { id } } }")).toEqual({ ok: true }));
   it("rejects a non-GraphQL string without throwing", () => expect(assertQueryOnly("not graphql").ok).toBe(false));
   it("rejects an alias that would hide a secret field from redaction", () => {
-    expect(assertQueryOnly("{ users { h: password } }").ok).toBe(false);
+    expect(assertQueryOnly("{ workflow_triggersPagination { items { s: secret } } }").ok).toBe(false);
+  });
+  it.each([
+    ["inline fragment", "{ ... on Query { variablesPagination { items { value } } } }"],
+    ["named fragment and spread", "query { ...F } fragment F on Query { x }"],
+    ["aliased value", "{ variablesPagination { items { v: value encrypted } } }"],
+    ["@skip on encrypted", "{ variablesPagination { items { value encrypted @skip(if: true) } } }"],
+    ["@include on a field", "query($x: Boolean!) { a @include(if: $x) }"],
+    ["singular root field", "{ variableOne { value } }"],
+  ])("rejects %s", (_n, q) => expect(assertQueryOnly(q).ok).toBe(false));
+
+  describe("with a schema", () => {
+    const schema = buildSchema(`
+      type Thing { id: ID value: String encrypted: Boolean }
+      type Other { id: ID value: String }
+      type Query { thingOne: Thing otherOne: Other }
+    `);
+    it("rejects value without encrypted under a non-variables root", () => {
+      expect(assertQueryOnly("{ thingOne { value } }", schema).ok).toBe(false);
+    });
+    it("accepts value with encrypted", () => {
+      expect(assertQueryOnly("{ thingOne { value encrypted } }", schema).ok).toBe(true);
+    });
+    it("accepts value on a type without an encrypted field", () => {
+      expect(assertQueryOnly("{ otherOne { value } }", schema).ok).toBe(true);
+    });
   });
   it("rejects value under variables* without encrypted", () => {
     expect(assertQueryOnly("{ variablesPagination { items { value } } }").ok).toBe(false);
@@ -65,6 +91,12 @@ describe("sidekick_read execute", () => {
   it("rejects value under variables* before running", async () => {
     const run = jest.fn();
     const out = await exec(createSidekickReadTool({ run }), { query: "{ variablesPagination { items { value } } }" });
+    expect(out.type).toBe("sidekick_error");
+    expect(run).not.toHaveBeenCalled();
+  });
+  it("rejects a fragment before running", async () => {
+    const run = jest.fn();
+    const out = await exec(createSidekickReadTool({ run }), { query: "{ ... on Query { x } }" });
     expect(out.type).toBe("sidekick_error");
     expect(run).not.toHaveBeenCalled();
   });

@@ -17,6 +17,8 @@ export const setGraphqlSchema = (schema: GraphQLSchema): void => {
   currentSchema = schema;
 };
 
+export const getGraphqlSchema = (): GraphQLSchema | undefined => currentSchema;
+
 /**
  * Executes a GraphQL operation in-process with the given user as the acting
  * user, so every resolver-level access check applies exactly as for the UI.

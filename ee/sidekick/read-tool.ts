@@ -3,11 +3,23 @@
  * It runs a GraphQL query as the acting user, so every resolver-level access
  * check applies as for the UI, and it never hands secret values to the model.
  */
-import { parse, Kind, type FieldNode, type SelectionSetNode } from "graphql";
+import {
+  isInterfaceType,
+  isObjectType,
+  Kind,
+  parse,
+  TypeInfo,
+  visit,
+  visitWithTypeInfo,
+  type ASTVisitor,
+  type DocumentNode,
+  type FieldNode,
+  type GraphQLSchema,
+} from "graphql";
 import { z } from "zod";
 
 import { ExuluTool } from "@SRC/exulu/tool";
-import { runGraphqlAs } from "@SRC/graphql/in-process";
+import { getGraphqlSchema, runGraphqlAs } from "@SRC/graphql/in-process";
 
 export const MAX_READ_CHARS = 40_000;
 
@@ -34,49 +46,45 @@ export type SidekickReadOutput =
   | { type: "sidekick_read"; data: unknown; truncated: boolean; result: string }
   | { type: "sidekick_error"; result: string };
 
-const fieldsOf = (set: SelectionSetNode): FieldNode[] =>
-  set.selections.filter((s): s is FieldNode => s.kind === Kind.FIELD);
+class Rejected extends Error {}
 
-/** Walks every selection set under `set`; returns an error message or undefined. */
-const checkVariablesSelection = (set: SelectionSetNode): string | undefined => {
-  const fields = fieldsOf(set);
-  if (set.selections.some((s) => s.kind !== Kind.FIELD)) {
-    return "Fragments are not allowed inside a variables selection; select the fields directly.";
-  }
-  const selectsValue = fields.some((f) => f.name.value === "value");
-  const selectsEncrypted = fields.some((f) => f.name.value === "encrypted" && !f.alias);
-  if (selectsValue && !selectsEncrypted) {
-    return "Select `encrypted` beside `value` on variables, so secret values can be withheld.";
-  }
-  for (const f of fields) {
-    if (f.selectionSet) {
-      const nested = checkVariablesSelection(f.selectionSet);
-      if (nested) return nested;
-    }
-  }
-  return undefined;
-};
-
-const checkSelection = (set: SelectionSetNode): string | undefined => {
-  for (const sel of set.selections) {
-    if (sel.kind !== Kind.FIELD) continue;
-    if (SECRET_KEYS.has(sel.name.value) && sel.alias) {
-      return `Field ${sel.name.value} cannot be aliased.`;
-    }
-    if (sel.selectionSet) {
-      if (sel.name.value.startsWith("variables")) {
-        const err = checkVariablesSelection(sel.selectionSet);
-        if (err) return err;
+/**
+ * One walker over the whole document. The accepted language is narrow on
+ * purpose: no fragments, aliases or directives, so output keys equal field
+ * names and key-based redaction is sound, and `@skip` cannot hide the
+ * `encrypted` field that the value rule relies on.
+ */
+const walk = (doc: DocumentNode, schema?: GraphQLSchema): void => {
+  const typeInfo = schema ? new TypeInfo(schema) : undefined;
+  const reject = (message: string): never => {
+    throw new Rejected(message);
+  };
+  const visitor: ASTVisitor = {
+    FragmentDefinition: () => reject("Fragments are not accepted; select the fields directly."),
+    FragmentSpread: () => reject("Fragment spreads are not accepted; select the fields directly."),
+    InlineFragment: () => reject("Inline fragments are not accepted; select the fields directly."),
+    Directive: () => reject("Directives (such as @skip and @include) are not accepted."),
+    Field: (node) => {
+      if (node.alias) reject(`Aliases are not accepted (${node.alias.value}: ${node.name.value}); select the field by its own name.`);
+    },
+    SelectionSet: (node) => {
+      const fields = node.selections.filter((s): s is FieldNode => s.kind === Kind.FIELD);
+      if (!fields.some((f) => f.name.value === "value")) return;
+      const parent = typeInfo?.getParentType();
+      const guarded = !schema || (isObjectType(parent) || isInterfaceType(parent) ? "encrypted" in parent.getFields() : false);
+      if (guarded && !fields.some((f) => f.name.value === "encrypted")) {
+        reject("Select `encrypted` beside `value`, so secret values can be withheld.");
       }
-      const err = checkSelection(sel.selectionSet);
-      if (err) return err;
-    }
-  }
-  return undefined;
+    },
+  };
+  visit(doc, typeInfo ? visitWithTypeInfo(typeInfo, visitor) : visitor);
 };
 
-export const assertQueryOnly = (source: string): { ok: true } | { ok: false; error: string } => {
-  let doc;
+export const assertQueryOnly = (
+  source: string,
+  schema?: GraphQLSchema,
+): { ok: true } | { ok: false; error: string } => {
+  let doc: DocumentNode;
   try {
     doc = parse(source);
   } catch (e) {
@@ -88,8 +96,12 @@ export const assertQueryOnly = (source: string): { ok: true } | { ok: false; err
   if (!op || op.kind !== Kind.OPERATION_DEFINITION || op.operation !== "query") {
     return { ok: false, error: "Only queries are allowed; this tool cannot change anything." };
   }
-  const selectionError = checkSelection(op.selectionSet);
-  if (selectionError) return { ok: false, error: selectionError };
+  try {
+    walk(doc, schema);
+  } catch (e) {
+    if (e instanceof Rejected) return { ok: false, error: e.message };
+    throw e;
+  }
   return { ok: true };
 };
 
@@ -109,8 +121,9 @@ export const redactSecrets = (data: unknown): unknown => {
 
 const fail = (result: string): SidekickReadOutput => ({ type: "sidekick_error", result });
 
-export const createSidekickReadTool = (deps: { run?: typeof runGraphqlAs } = {}): ExuluTool => {
+export const createSidekickReadTool = (deps: { run?: typeof runGraphqlAs; schema?: () => GraphQLSchema | undefined } = {}): ExuluTool => {
   const run = deps.run ?? runGraphqlAs;
+  const getSchema = deps.schema ?? getGraphqlSchema;
   return new ExuluTool({
     id: "sidekick_read",
     name: "sidekick_read",
@@ -119,7 +132,7 @@ export const createSidekickReadTool = (deps: { run?: typeof runGraphqlAs } = {})
     config: [],
     needsApproval: false,
     description:
-      "Read anything the current user may see on this instance by sending a GraphQL query. Queries only, nothing can be changed. Secret values are never returned. Large results may be truncated, so select only the fields you need and page through lists.",
+      "Read anything the current user may see on this instance by sending a GraphQL query. Queries only, nothing can be changed. Secret values are never returned. Fragments, aliases and directives are not accepted. Large results may be truncated, so select only the fields you need and page through lists; `data` is null when the result was truncated, so read `result`.",
     inputSchema: z.object({
       query: z.string().describe("A single GraphQL query document."),
       variables: z.record(z.string(), z.unknown()).optional().describe("Variables for the query."),
@@ -127,7 +140,7 @@ export const createSidekickReadTool = (deps: { run?: typeof runGraphqlAs } = {})
     execute: async (params: any): Promise<SidekickReadOutput> => {
       const { user } = params;
       if (!user?.id) return fail("Reading requires a signed-in user.");
-      const checked = assertQueryOnly(String(params.query ?? ""));
+      const checked = assertQueryOnly(String(params.query ?? ""), getSchema());
       if (!checked.ok) return fail(checked.error);
       const outcome = await run(user, params.query, params.variables);
       if (outcome.errors?.length) return fail(outcome.errors[0]?.message ?? "The query failed.");
