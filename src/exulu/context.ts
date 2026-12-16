@@ -1,3 +1,4 @@
+import type { Knex } from "knex";
 import type { ExuluFieldTypes } from "@EXULU_TYPES/enums/field-types";
 import type { z } from "zod";
 import type { allFileTypes } from "@EXULU_TYPES/file-types";
@@ -1427,8 +1428,8 @@ export class ExuluContext {
     },
   };
 
-  public createItemsTable = async () => {
-    const { db } = await postgresClient();
+  public createItemsTable = async (connection?: Knex) => {
+    const db = connection ?? (await postgresClient()).db;
     const tableName = getTableName(this.id);
     console.log("[EXULU] Creating table: " + tableName);
     await db.schema.createTable(tableName, (table) => {
@@ -1482,8 +1483,8 @@ export class ExuluContext {
     return;
   };
 
-  public createChunksTable = async () => {
-    const { db } = await postgresClient();
+  public createChunksTable = async (connection?: Knex) => {
+    const db = connection ?? (await postgresClient()).db;
     const tableName = getChunksTableName(this.id);
     console.log("[EXULU] Creating table: " + tableName);
 

@@ -1165,10 +1165,14 @@ const contextFoldersSchema: ExuluTableDefinition = {
       required: true,
       default: "[]",
     },
+    { name: "parent_id", type: "uuid" },
   ],
 };
 
 export const addCoreFields = (schema: ExuluTableDefinition): ExuluTableDefinition => {
+  // Schema generation can run repeatedly in one process. Never append
+  // columns or file suffixes to the shared template.
+  schema = { ...schema, fields: schema.fields.map((field) => ({ ...field })) };
   schema.fields.forEach((field) => {
     if (field.type === "file") {
       field.name = field.name + "_s3key";

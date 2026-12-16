@@ -1,3 +1,4 @@
+import type { ContextRegistry } from "./managed-contexts";
 import { companionAllowedOperations, companionOperationGuard } from "./companion/operation-guard";
 import type { User } from "@EXULU_TYPES/models/user";
 import { admitCompanionUser, companionRequestState } from "./companion/request";
@@ -21,7 +22,7 @@ import cors from "cors";
 import "reflect-metadata";
 import { createSDL } from "@SRC/graphql/schemas/index.ts";
 import { applyFilters } from "@SRC/graphql/resolvers/apply-filters.ts";
-import { applyAccessControl } from "@SRC/graphql/utilities/access-control.ts";
+import { applyAccessControl, hasKnowledgeReadAccess } from "@SRC/graphql/utilities/access-control.ts";
 import type { Knex } from "knex";
 import { expressMiddleware } from "@as-integrations/express5";
 import { coreSchemas } from "../postgres/core-schema.ts";
@@ -323,6 +324,100 @@ const {
   sharedArtifactsSchema,
 } = coreSchemas.get();
 
+interface GraphqlContext {
+  db: Knex;
+  req: Request;
+  user: User;
+}
+
+const buildGraphql = async (
+  contexts: ExuluContext[],
+  tools: ExuluTool[],
+  config: ExuluConfig,
+  evals: ExuluEval[],
+  registry?: ContextRegistry,
+) => {
+  const schema = createSDL(
+    [
+      usersSchema(),
+      skillsSchema(),
+      rolesSchema(),
+      agentsSchema(),
+      feedbackSchema(),
+      claimChecksSchema(),
+      projectsSchema(),
+      jobResultsSchema(),
+      promptLibrarySchema(),
+      contextPresetsSchema(),
+      // Knowledge folders (2026-10): UI-only grouping of knowledge contexts
+      // for the IMP's folder view. apiWrites: "super_admin" (core-schema.ts)
+      // reserves the generic CreateOne/UpdateOne*/RemoveOne*/CopyOneById
+      // mutations for super admins; reads stay generic for every
+      // authenticated user, same split as sharedArtifactsSchema below.
+      contextFoldersSchema(),
+      teamsSchema(),
+      entityTypeSettingsSchema(),
+      promptFavoritesSchema(),
+      evalRunsSchema(),
+      platformConfigurationsSchema(),
+      evalSetsSchema(),
+      testCasesSchema(),
+      agentSessionsSchema(),
+      agentMessagesSchema(),
+      modelsSchema(),
+      variablesSchema(),
+      workflowTemplatesSchema(),
+      statisticsSchema(),
+      rbacSchema(),
+      transcriptionJobsSchema(),
+      // Shared artifacts (2026-10): listed and favourited from the IMP's
+      // Artifacts page through the generated operations. The table carries
+      // RBAC, so the generic access control applies (public, own, shared with
+      // me / my role / my team); `password_hash` is hidden and never leaves
+      // the resolvers. The bytes still come from /shared-artifacts/:name/content.
+      sharedArtifactsSchema(),
+    ],
+    contexts ?? [],
+    tools,
+    config,
+    evals,
+    registry,
+  );
+
+  const server = new ApolloServer<GraphqlContext>({
+    cache: new InMemoryLRUCache(),
+    schema,
+    introspection: true,
+    plugins: [
+      companionOperationGuard(
+        companionAllowedOperations((contexts ?? []).map(convertContextToTableDefinition)),
+      ),
+    ],
+  });
+
+  await server.start();
+  const handle = expressMiddleware(server, {
+    context: async ({ req }) => {
+      const authenticationResult = await requestValidators.authenticate(req);
+      if (!authenticationResult.user?.id) {
+        console.error("[EXULU] Authentication failed", authenticationResult);
+        throw new Error(authenticationResult.message);
+      }
+      const { db } = await postgresClient();
+      console.log("[EXULU] Graphql call");
+      return {
+        req,
+        db,
+        user: admitCompanionUser(
+          companionRequestState(req.headers),
+          authenticationResult.user,
+        ),
+      };
+    },
+  });
+  return { server, handle };
+};
+
 // One limiter per process, not per request — it tracks in-flight calls and
 // per-user windows across the whole server, so it must outlive any single
 // request handler closure.
@@ -335,6 +430,7 @@ export const createExpressRoutes = async (
   config: ExuluConfig,
   evals: ExuluEval[],
   tracer?: Tracer,
+  registry?: ContextRegistry,
 ): Promise<Express> => {
   // todo make this more secure / configurable
   let corsOptions = {
@@ -394,97 +490,28 @@ export const createExpressRoutes = async (
 
     `);
 
-  const schema = createSDL(
-    [
-      usersSchema(),
-      skillsSchema(),
-      rolesSchema(),
-      agentsSchema(),
-      feedbackSchema(),
-      claimChecksSchema(),
-      projectsSchema(),
-      jobResultsSchema(),
-      promptLibrarySchema(),
-      contextPresetsSchema(),
-      // Knowledge folders (2026-10): UI-only grouping of knowledge contexts
-      // for the IMP's folder view. apiWrites: "super_admin" (core-schema.ts)
-      // reserves the generic CreateOne/UpdateOne*/RemoveOne*/CopyOneById
-      // mutations for super admins; reads stay generic for every
-      // authenticated user, same split as sharedArtifactsSchema below.
-      contextFoldersSchema(),
-      teamsSchema(),
-      entityTypeSettingsSchema(),
-      promptFavoritesSchema(),
-      evalRunsSchema(),
-      platformConfigurationsSchema(),
-      evalSetsSchema(),
-      testCasesSchema(),
-      agentSessionsSchema(),
-      agentMessagesSchema(),
-      modelsSchema(),
-      variablesSchema(),
-      workflowTemplatesSchema(),
-      statisticsSchema(),
-      rbacSchema(),
-      transcriptionJobsSchema(),
-      // Shared artifacts (2026-10): listed and favourited from the IMP's
-      // Artifacts page through the generated operations. The table carries
-      // RBAC, so the generic access control applies (public, own, shared with
-      // me / my role / my team); `password_hash` is hidden and never leaves
-      // the resolvers. The bytes still come from /shared-artifacts/:name/content.
-      sharedArtifactsSchema(),
-    ],
-    contexts ?? [],
-    tools,
-    config,
-    evals,
-  );
-
-  interface GraphqlContext {
-    db: Knex;
-    req: Request;
-    user: User;
+  // Each schema generation captures its own context snapshot. Build and
+  // start its replacement before routing any requests to it.
+  let graphql = await buildGraphql([...(contexts ?? [])], tools, config, evals, registry);
+  if (registry) {
+    registry.onChange = async (next) => {
+      const replacement = await buildGraphql(next, tools, config, evals, registry);
+      const previous = graphql;
+      graphql = replacement;
+      await previous.server.stop();
+    };
+    // Refresh before Apollo validates the operation, including on replicas
+    // that did not handle the create/update request.
+    app.use(["/graphql", "/agents", "/contexts", "/mcp", "/tools", "/test"], async (_req, _res, next) => {
+      if (registry.enabled) await registry.refresh((await postgresClient()).db);
+      next();
+    });
   }
-
-  const server = new ApolloServer<GraphqlContext>({
-    cache: new InMemoryLRUCache(),
-    schema,
-    introspection: true,
-    plugins: [
-      companionOperationGuard(
-        companionAllowedOperations((contexts ?? []).map(convertContextToTableDefinition)),
-      ),
-    ],
-  });
-
-  // Note you must call `start()` on the `ApolloServer`
-  // instance before passing the instance to `expressMiddleware`
-
-  await server.start();
-
   app.use(
     "/graphql",
     cors(corsOptions),
     express.json({ limit: REQUEST_SIZE_LIMIT }),
-    expressMiddleware(server, {
-      context: async ({ req }) => {
-        const authenticationResult = await requestValidators.authenticate(req);
-        if (!authenticationResult.user?.id) {
-          console.error("[EXULU] Authentication failed", authenticationResult);
-          throw new Error(authenticationResult.message);
-        }
-        const { db } = await postgresClient();
-        console.log("[EXULU] Graphql call");
-        return {
-          req,
-          db,
-          user: admitCompanionUser(
-            companionRequestState(req.headers),
-            authenticationResult.user,
-          ),
-        };
-      },
-    }),
+    (req, res, next) => graphql.handle(req, res, next),
   );
 
   // Completes the OAuth flow for oauth-enabled ExuluTools. Unauthenticated by
@@ -505,6 +532,11 @@ export const createExpressRoutes = async (
   app.delete("/credentials/:provider", handleCredentialDelete);
 
   app.post("/test", async (req: Request, res: Response) => {
+    const { user } = await requestValidators.authenticate(req);
+    if (!user || !hasKnowledgeReadAccess(user)) {
+      res.status(user ? 403 : 401).json({ message: "Knowledge read access required." });
+      return;
+    }
     const { item_name, context_id } = req.body;
     let itemFilters: any = [];
     if (item_name) {
@@ -535,25 +567,7 @@ export const createExpressRoutes = async (
 
     const tableDefinition = convertContextToTableDefinition(ctx);
     itemsQuery = applyFilters(itemsQuery, itemFilters || [], tableDefinition, "items");
-    itemsQuery = applyAccessControl(
-      tableDefinition,
-      itemsQuery,
-      {
-        email: "test@test.com",
-        id: 1,
-        role: {
-          id: "test",
-          name: "test",
-          agents: "read",
-          evals: "read",
-          workflows: "read",
-          variables: "read",
-          users: "read",
-        },
-        super_admin: true,
-      },
-      "items",
-    );
+    itemsQuery = applyAccessControl(tableDefinition, itemsQuery, user, "items");
 
     const items = await itemsQuery;
 
@@ -2914,6 +2928,10 @@ export const createExpressRoutes = async (
     }
     const user = authenticationResult.user;
 
+    if (req.params.contextId !== "transcriptions" && !hasKnowledgeReadAccess(user)) {
+      res.status(403).json({ detail: "Knowledge read access required." });
+      return;
+    }
     const formatParam = req.query.format;
     const format: ExportFormat | null =
       formatParam === "docx" || formatParam === "pdf" ? formatParam : null;

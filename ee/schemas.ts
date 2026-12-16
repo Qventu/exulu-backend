@@ -129,6 +129,10 @@ export const rolesSchema: ExuluTableDefinition = {
             type: "text",
         },
         {
+            name: "knowledge",
+            type: "text", // read | write access to knowledge bases
+        },
+        {
             name: "workflows",
             type: "text", // write | read access to workflows
         },

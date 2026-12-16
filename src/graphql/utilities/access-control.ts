@@ -18,6 +18,16 @@ export const hasAgentsReadAccess = (user?: User): boolean =>
 export const hasAgentsWriteAccess = (user?: User): boolean =>
   user?.super_admin === true || user?.role?.agents === "write";
 
+/** Direct Knowledge access is separate from running an agent that uses a
+ * knowledge base. Item RBAC still applies after this area-level check. */
+export const hasKnowledgeWriteAccess = (user?: User): boolean =>
+  !!user && user.scope_mode !== "agents" && user.role?.name !== "external" &&
+  (user.super_admin === true || user.role?.knowledge === "write");
+
+export const hasKnowledgeReadAccess = (user?: User): boolean =>
+  hasKnowledgeWriteAccess(user) ||
+  (!!user && user.scope_mode !== "agents" && user.role?.name !== "external" && user.role?.knowledge === "read");
+
 export const applyAccessControl = (
   table: ExuluTableDefinition,
   query: any,

@@ -1,3 +1,4 @@
+import type { ExuluContext } from "@SRC/exulu/context";
 import type { ExuluQueueConfig } from "@EXULU_TYPES/queue-config";
 
 /** API shape for a registered queue offered to the routine editor. */
@@ -28,4 +29,27 @@ export function resolveAvailableQueues(
   } catch {
     return [];
   }
+}
+
+/** Queues already associated with Knowledge. Assigning a new queue also
+ * grants the Knowledge role access to its jobs through the queue panel. */
+export async function resolveContextQueues(contexts: ExuluContext[]) {
+  const names = new Set<string>();
+  const embedderQueues = new Map<ExuluContext, string>();
+  for (const context of contexts) {
+    const embedder = await Promise.resolve(context.embedder?.queue).catch(() => undefined);
+    if (embedder?.queue?.name) {
+      names.add(embedder.queue.name);
+      embedderQueues.set(context, embedder.queue.name);
+    }
+    const pending = [
+      context.processor?.config?.queue,
+      ...(context.sources ?? []).map((source) => source.config?.queue),
+    ];
+    for (const queue of pending) {
+      const config = await Promise.resolve(queue).catch(() => undefined);
+      if (config?.queue?.name) names.add(config.queue.name);
+    }
+  }
+  return { names, embedderQueues };
 }

@@ -16,7 +16,7 @@ const has = (granted: unknown, level: Level) => granted === "write" || (level ==
  * operations. The rule mirrors the pages that show a queue panel:
  * - routines (`/workflows`, gated by role.workflows): a routine can be put on
  *   any non-global queue, so routine permission covers all of those;
- * - knowledge (`/data`, gated by role.agents until a knowledge role exists):
+ * - knowledge (`/data`, gated by role.knowledge):
  *   the queues of the contexts' processors, embedders and sources;
  * - evals (role.evals): the global `eval_runs` queue.
  * Other global queues (email intake, import) are super-admin only. API keys get
@@ -36,7 +36,7 @@ export async function assertQueueAccess(
       allowed = queue === "eval_runs" && has(role.evals, level);
     } else {
       allowed =
-        has(role.workflows, level) || (has(role.agents, level) && (await deps.contextQueueNames()).has(queue));
+        has(role.workflows, level) || (has(role.knowledge, level) && (await deps.contextQueueNames()).has(queue));
     }
   }
   if (!allowed) {

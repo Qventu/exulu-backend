@@ -40,6 +40,7 @@ export const generateApiKey = async (
   const roleName = options?.roleName ?? "admin";
   const rolePermissions = options?.rolePermissions ?? {
     agents: "write",
+    knowledge: "write",
     workflows: "write",
     variables: "write",
     users: "write",
