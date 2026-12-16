@@ -58,6 +58,7 @@ import {
   saveInstanceSetting,
 } from "@EE/session-optimization/settings";
 import { sessionOptimizationLicensed } from "@EE/session-optimization/licence";
+import { sidekickSessionWriteRefusal } from "@EE/sidekick/gates";
 import { markSessionSeenForViewer } from "./mark-session-seen";
 import { setChatPinned } from "../chat-pins";
 import { assertSuperAdminKeyGrants, newApiKeyCredentials } from "./create-api-key";
@@ -606,6 +607,9 @@ export function createMutations(
       if (!item) {
         throw new Error("Record not found");
       }
+      // A session naming the Sidekick needs someone who may use it (ee/sidekick/gates.ts).
+      const sidekickRefusal = sidekickSessionWriteRefusal({ table: tableNamePlural, agent: item.agent, user: context.user });
+      if (sidekickRefusal) throw new Error(sidekickRefusal);
 
       // For copied records we set the rights
       // mode to private and the created_by to
@@ -685,6 +689,9 @@ export function createMutations(
       const requestedFields = getRequestedFields(info);
       let { input } = args;
       guardMeetingFields(input, args.upsert);
+      // A session naming the Sidekick needs someone who may use it (ee/sidekick/gates.ts).
+      const sidekickRefusal = sidekickSessionWriteRefusal({ table: tableNamePlural, agent: input?.agent, user: context.user });
+      if (sidekickRefusal) throw new Error(sidekickRefusal);
       if (tableNamePlural === "agents" && input.tools !== undefined) {
         if (!context.user?.super_admin && context.user?.role?.agents !== "write") {
           throw new Error("Agent write access required to configure tools.");
@@ -840,6 +847,9 @@ export function createMutations(
     [`${tableNamePlural}UpdateOne`]: async (_, args, context, info) => {
       const { db, req } = context;
       let { where, input } = args;
+      // A session naming the Sidekick needs someone who may use it (ee/sidekick/gates.ts).
+      const sidekickRefusal = sidekickSessionWriteRefusal({ table: tableNamePlural, agent: input?.agent, user: context.user });
+      if (sidekickRefusal) throw new Error(sidekickRefusal);
       // As sent by the client, before RBAC / created_by are stripped below.
       const inputKeys = Object.keys(input ?? {});
       const inputAsSent = { ...(input ?? {}) };
@@ -1019,6 +1029,9 @@ export function createMutations(
     [`${tableNamePlural}UpdateOneById`]: async (_, args, context, info) => {
       const { db, req } = context;
       let { id, input } = args;
+      // A session naming the Sidekick needs someone who may use it (ee/sidekick/gates.ts).
+      const sidekickRefusal = sidekickSessionWriteRefusal({ table: tableNamePlural, agent: input?.agent, user: context.user });
+      if (sidekickRefusal) throw new Error(sidekickRefusal);
 
       // The companion server may edit content, never who may see or change a
       // row, nor its id. Refused loudly (not stripped) and before anything is

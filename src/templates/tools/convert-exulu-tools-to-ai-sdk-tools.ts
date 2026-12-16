@@ -130,9 +130,15 @@ export const OUTPUT_OFFLOAD_EXEMPT_TOOL_IDS = new Set(["agentic_context_search"]
 
 
 
+/**
+ * Resolves each config row's `value`. Works on copies and returns them: the
+ * entry it is given may be shared (a code agent's tools live for the whole
+ * process), and a decrypted secret written onto it would outlive the call.
+ */
 export const hydrateVariables = async (tool: ExuluAgentToolConfig): Promise<ExuluAgentToolConfig> => {
   const { db } = await postgresClient();
-  const promises = tool.config.map(async (toolConfig) => {
+  const promises = tool.config.map(async (row) => {
+    const toolConfig = { ...row };
     if (!toolConfig.variable) {
       return toolConfig;
     }
@@ -191,8 +197,7 @@ export const hydrateVariables = async (tool: ExuluAgentToolConfig): Promise<Exul
 
     return toolConfig;
   });
-  await Promise.all(promises);
-  return tool;
+  return { ...tool, config: await Promise.all(promises) };
 };
 
 export const convertExuluToolsToAiSdkTools = async (

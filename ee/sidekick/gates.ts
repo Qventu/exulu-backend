@@ -59,3 +59,13 @@ export const sidekickSessionGate = (input: {
   if (runsSidekick !== sessionIsSidekick) return { ok: false, status: 403, detail: SIDEKICK_NO_ACCESS };
   return { ok: true };
 };
+
+/**
+ * Writes to agent_sessions: a session naming the Sidekick may only be created
+ * (or pointed at it, or copied) by someone who may use the Sidekick. The
+ * refusal text, or null when the write may go ahead.
+ */
+export const sidekickSessionWriteRefusal = (input: { table: string; agent?: unknown; user?: User }): string | null =>
+  input.table === "agent_sessions" && input.agent === SIDEKICK_AGENT_ID && !canUseSidekick(input.user)
+    ? SIDEKICK_NO_ACCESS
+    : null;

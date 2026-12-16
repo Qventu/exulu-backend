@@ -1003,3 +1003,51 @@ describe("buildToolModelOutput savings callback", () => {
     expect(buildToolModelOutput(searchTool)(arg("c")).type).toBe("text");
   });
 });
+
+describe("tool config hydration leaves the agent's entries untouched", () => {
+  // The Sidekick is a code agent: its tool entries live for the whole process,
+  // so a hydrated (decrypted) key must never be written back onto them.
+  it("hands the key to the tool but keeps it off the Sidekick's own config rows", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { buildSidekickAgent } = require("@EE/sidekick/agent") as typeof import("@EE/sidekick/agent");
+    const agent = buildSidekickAgent({ sidekick: { internetSearchVariable: "PERPLEXITY_KEY" } } as never);
+    (postgresClient as jest.Mock).mockResolvedValue({
+      db: {
+        from: (table: string) => ({
+          where: (where: { name?: string }) => ({
+            first: async () =>
+              table === "variables" && where.name === "PERPLEXITY_KEY" ? { value: "secret-key", encrypted: false } : undefined,
+          }),
+        }),
+      },
+    });
+    let seen: Record<string, unknown> | undefined;
+    const searchEntry = {
+      id: "internet_search",
+      name: "Internet Search",
+      description: "d",
+      type: "web_search",
+      category: "internet_search",
+      config: [],
+      tool: {
+        execute: jest.fn(async (args: { toolVariablesConfig: Record<string, unknown> }) => {
+          seen = args.toolVariablesConfig;
+          return "ok";
+        }),
+      },
+    };
+    const tools = (await convertExuluToolsToAiSdkTools(
+      [searchEntry] as never, [], [], [], agent.tools as never,
+      [] as never, undefined, undefined, undefined, undefined,
+      undefined, undefined, model, agent as never,
+    )) as Record<string, { execute: (i: unknown, o: unknown) => AsyncGenerator<unknown> }>;
+    const key = Object.keys(tools).find((k) => k.startsWith("Internet"))!;
+    for await (const _chunk of tools[key]!.execute({ query: "q" }, { toolCallId: "c1", messages: [] })) {
+      /* drain */
+    }
+    expect(seen?.perplexity_api_key).toBe("secret-key");
+    for (const entry of agent.tools ?? []) {
+      for (const row of entry.config) expect(row).not.toHaveProperty("value");
+    }
+  });
+});

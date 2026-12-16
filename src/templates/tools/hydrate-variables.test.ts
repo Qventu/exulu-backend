@@ -3,8 +3,11 @@ jest.mock("@EE/agentic-retrieval/pipeline/index", () => ({
   createAgenticRetrievalTool: jest.fn(),
 }));
 
+let mockVariableRow: { value: string; encrypted: boolean } | undefined;
 jest.mock("@SRC/postgres/client", () => ({
-  postgresClient: async () => ({ db: jest.fn() }),
+  postgresClient: async () => ({
+    db: { from: () => ({ where: () => ({ first: async () => mockVariableRow }) }) },
+  }),
 }));
 
 import { hydrateVariables } from "./convert-exulu-tools-to-ai-sdk-tools";
@@ -40,5 +43,29 @@ describe("hydrateVariables json type", () => {
     const tool = toolWith([{ name: "flag", type: "boolean", variable: "true" }]);
     const result = await hydrateVariables(tool);
     expect(result.config[0].value).toBe(true);
+  });
+});
+
+describe("hydrateVariables does not mutate its input", () => {
+  afterEach(() => {
+    mockVariableRow = undefined;
+  });
+
+  it("returns hydrated copies and leaves the given rows without a value", async () => {
+    mockVariableRow = { value: "secret-key", encrypted: false };
+    const tool = toolWith([
+      { name: "perplexity_api_key", type: "variable", variable: "PERPLEXITY_KEY" },
+      { name: "flag", type: "boolean", variable: "true" },
+    ]);
+    const result = await hydrateVariables(tool);
+    expect(result).not.toBe(tool);
+    expect(result.config[0].value).toBe("secret-key");
+    expect(result.config[1].value).toBe(true);
+    for (const row of tool.config) expect(row).not.toHaveProperty("value");
+  });
+
+  it("names a missing variable in its error", async () => {
+    const tool = toolWith([{ name: "perplexity_api_key", type: "variable", variable: "NOPE" }]);
+    await expect(hydrateVariables(tool)).rejects.toThrow("Variable NOPE not found");
   });
 });

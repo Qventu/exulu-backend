@@ -18,6 +18,7 @@ import {
   SIDEKICK_NO_MODEL,
   sidekickRunGate,
   sidekickSessionGate,
+  sidekickSessionWriteRefusal,
   withoutSidekick,
   type SidekickRunGateResult,
 } from "./gates";
@@ -304,5 +305,43 @@ describe("wiring: other entry points", () => {
   it("ExuluApp registers the Sidekick only when licensed", () => {
     const app = read("src/exulu/app/index.ts");
     expect(app).toMatch(/if \(isSidekickLicensed\(\)\) \{\s*this\._agents\.push\(buildSidekickAgent\(config\)\);/);
+  });
+});
+
+describe("sidekickSessionWriteRefusal", () => {
+  it("refuses an ineligible user a session naming the Sidekick", () => {
+    expect(sidekickSessionWriteRefusal({ table: "agent_sessions", agent: SIDEKICK_AGENT_ID, user: makeUser("read") })).toBe(SIDEKICK_NO_ACCESS);
+    expect(sidekickSessionWriteRefusal({ table: "agent_sessions", agent: SIDEKICK_AGENT_ID, user: undefined })).toBe(SIDEKICK_NO_ACCESS);
+  });
+
+  it("lets an eligible user create a Sidekick session", () => {
+    expect(sidekickSessionWriteRefusal({ table: "agent_sessions", agent: SIDEKICK_AGENT_ID, user: makeUser("write") })).toBeNull();
+  });
+
+  it("has no opinion on other agents, on writes without an agent, or on other tables", () => {
+    expect(sidekickSessionWriteRefusal({ table: "agent_sessions", agent: "another", user: makeUser("read") })).toBeNull();
+    expect(sidekickSessionWriteRefusal({ table: "agent_sessions", agent: undefined, user: makeUser("read") })).toBeNull();
+    expect(sidekickSessionWriteRefusal({ table: "agents", agent: SIDEKICK_AGENT_ID, user: makeUser("read") })).toBeNull();
+  });
+});
+
+describe("wiring: agent_sessions writes", () => {
+  const mutations = read("src/graphql/mutations/index.ts");
+  const region = (name: string, next: string): string =>
+    mutations.split("[`${tableNamePlural}" + name + "`]")[1]!.split("[`${tableNamePlural}" + next + "`]")[0]!;
+  const refusal = (agentExpr: string) =>
+    `const sidekickRefusal = sidekickSessionWriteRefusal({ table: tableNamePlural, agent: ${agentExpr}, user: context.user });\n      if (sidekickRefusal) throw new Error(sidekickRefusal);`;
+
+  it.each([
+    ["CreateOne", "UpdateOne", "input?.agent", ".insert("],
+    ["UpdateOne", "UpdateOneById", "input?.agent", ".update("],
+    ["UpdateOneById", "RemoveOneById", "input?.agent", ".update("],
+    ["CopyOneById", "CreateOne", "item.agent", ".insert("],
+  ])("%s refuses before it writes", (name, next, agentExpr, write) => {
+    const source = region(name, next);
+    const check = source.indexOf(refusal(agentExpr));
+    expect(check).toBeGreaterThan(0);
+    expect(check).toBeLessThan(source.indexOf(write));
+    if (name === "CopyOneById") expect(check).toBeGreaterThan(source.indexOf("const item = await db.from(tableNamePlural)"));
   });
 });
