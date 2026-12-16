@@ -303,8 +303,28 @@ const toVariables = (id: string, patch: Record<string, any>): Record<string, unk
   return variables;
 };
 
-const unknownChangeKeys = (raw: unknown): string[] =>
-  raw && typeof raw === "object" ? Object.keys(raw).filter((k) => !(AGENT_CHANGE_KEYS as string[]).includes(k)) : [];
+/**
+ * Paths of keys the schema does not declare, at any depth. zod strips them
+ * silently, so the model would believe a change was made. Records
+ * (knowledge.settings, memory.config) take free keys and are not walked.
+ */
+const unknownChangePaths = (schema: z.ZodType, raw: unknown, path = ""): string[] => {
+  let s: z.ZodType = schema;
+  while (s instanceof z.ZodOptional || s instanceof z.ZodNullable) s = s.unwrap() as z.ZodType;
+  if (s instanceof z.ZodArray && Array.isArray(raw)) {
+    return raw.flatMap((item, i) => unknownChangePaths(s.element as z.ZodType, item, `${path}[${i}]`));
+  }
+  if (!(s instanceof z.ZodObject) || !raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+  const shape = s.shape as Record<string, z.ZodType>;
+  return Object.entries(raw).flatMap(([key, value]) => {
+    const at = path ? `${path}.${key}` : key;
+    const field = shape[key];
+    return field ? unknownChangePaths(field, value, at) : [at];
+  });
+};
+
+const unknownKeysMessage = (paths: string[]): string =>
+  `Unknown change key${paths.length > 1 ? "s" : ""}: ${paths.join(", ")}. Nothing was changed; top-level keys allowed: ${AGENT_CHANGE_KEYS.join(", ")}.`;
 
 const zodMessage = (error: z.ZodError): string =>
   error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ");
@@ -441,8 +461,8 @@ export const createSidekickAgentTools = (
     execute: async (params: any): Promise<SidekickChangeOutput> => {
       const { user } = params;
       if (!user?.id) return fail("Changing an agent requires a signed-in user.");
-      const unknown = unknownChangeKeys(params.changes);
-      if (unknown.length) return fail(`Unknown change keys: ${unknown.join(", ")}. Allowed: ${AGENT_CHANGE_KEYS.join(", ")}.`);
+      const unknown = unknownChangePaths(agentChangesObject, params.changes);
+      if (unknown.length) return fail(unknownKeysMessage(unknown));
       const parsed = updateInput.safeParse({ agentId: params.agentId, changes: params.changes });
       if (!parsed.success) return fail(zodMessage(parsed.error));
       const { agentId, changes } = parsed.data;
@@ -493,8 +513,8 @@ export const createSidekickAgentTools = (
     execute: async (params: any): Promise<SidekickChangeOutput> => {
       const { user } = params;
       if (!user?.id) return fail("Creating an agent requires a signed-in user.");
-      const unknown = unknownChangeKeys(params.changes);
-      if (unknown.length) return fail(`Unknown change keys: ${unknown.join(", ")}. Allowed: ${AGENT_CHANGE_KEYS.join(", ")}.`);
+      const unknown = unknownChangePaths(agentChangesObject, params.changes);
+      if (unknown.length) return fail(unknownKeysMessage(unknown));
       const parsed = createInput.safeParse({ changes: params.changes });
       if (!parsed.success) return fail(zodMessage(parsed.error));
       const { name, description, model, ...rest } = parsed.data.changes;

@@ -63,6 +63,34 @@ describe("applyAgentChanges", () => {
     expect(() => applyAgentChanges({ id: "a1", tools: [] }, { knowledge: { settings: { constructor: "x" } } })).toThrow(/constructor/);
   });
 
+  it("knowledge.contexts leaves knowledge bases the user cannot see untouched", () => {
+    const hidden = { enabled: true, kind: "records", instructions: "keep", overrides: {} };
+    const current = {
+      id: "a1",
+      tools: [searchEntry([{ name: "knowledge_bases", variable: JSON.stringify({ secret: hidden, faq: { enabled: true } }), type: "json" }])],
+    };
+    const out = applyAgentChanges(current, { knowledge: { contexts: ["manuals"] } }, { contextIds: ["manuals", "faq"] });
+    const kbs = JSON.parse(row(findSearch(out.patch.tools), "knowledge_bases").variable);
+    expect(kbs.secret).toEqual(hidden);
+    expect(kbs.faq.enabled).toBe(false);
+    expect(kbs.manuals.enabled).toBe(true);
+  });
+
+  it("knowledge.contexts: [] is refused and points at tools.disable", () => {
+    expect(agentChangesSchema.safeParse({ knowledge: { contexts: [] } }).success).toBe(false);
+    expect(() => applyAgentChanges({ id: "a1", tools: [] }, { knowledge: { contexts: [] } })).toThrow(/agentic_context_search/);
+  });
+
+  it.each([
+    ["tuning", { topK: 9 }],
+    ["knowledge_bases", [{ id: "x" }]],
+    ["vocabulary", { glossary: [] }],
+  ])("a JSON setting row (%s) is refused, naming the key", (key, value) => {
+    expect(() => applyAgentChanges({ id: "a1", tools: [] }, { knowledge: { settings: { [key]: value } } })).toThrow(
+      new RegExp(`${key}.*cannot be changed through the Sidekick`),
+    );
+  });
+
   it("a declared knowledge setting is written to its row", () => {
     const out = applyAgentChanges({ id: "a1", tools: [] }, { knowledge: { settings: { reranker: "cohere", logging: true } } });
     const entry = findSearch(out.patch.tools);
@@ -94,6 +122,15 @@ describe("applyAgentChanges", () => {
     const out = applyAgentChanges({ id: "a1", skills: [] }, { skills: { attach: ["s1"] } }, { skillNames: { s1: "Offers" } });
     expect(out.patch.skills).toEqual([{ id: "s1", name: "Offers" }]);
     expect(out.changed).toEqual(["skills"]);
+  });
+
+  it("refuses to switch on guest access whose stored mode is password", () => {
+    const current = { id: "a1", guest_access: false, guest_auth_mode: "password" };
+    expect(() => applyAgentChanges(current, { guest_access: { enabled: true } })).toThrow(/"public" or "email"/);
+    expect(applyAgentChanges(current, { guest_access: { enabled: true, mode: "public" } }).patch).toEqual({
+      guest_access: true,
+      guest_auth_mode: "public",
+    });
   });
 
   it("guest_access email maps to the sign-in mode", () => {

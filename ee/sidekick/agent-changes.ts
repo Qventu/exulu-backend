@@ -37,14 +37,16 @@ export type AgentChanges = {
   guest_access?: { enabled: boolean; mode?: "public" | "email" };
 };
 
-/**
- * The config rows of the `agentic_context_search` entry that may be written,
- * with the row type each is stored as. Mirrors the frontend
+/*
+ * The config rows of the `agentic_context_search` entry. Together the two
+ * constants mirror the frontend
  * `app/(application)/agents/edit/[id]/components/knowledge-search/config-schema.ts`
  * (`serializeWizardConfig`, 16 entries) and the tool's own declaration in
  * `ee/agentic-retrieval/pipeline/index.ts`. Keep the three in sync.
  */
-export const KNOWLEDGE_SEARCH_CONFIG_KEYS = {
+
+/** Scalar rows `knowledge.settings` may write, with the row type each is stored as. */
+export const KNOWLEDGE_SEARCH_SCALAR_KEYS = {
   instructions: "string",
   reranker: "string",
   utility_model: "string",
@@ -55,13 +57,15 @@ export const KNOWLEDGE_SEARCH_CONFIG_KEYS = {
   project_search: "boolean",
   show_sources_to_external_users: "boolean",
   suppress_duplicate_passages: "boolean",
-  knowledge_bases: "json",
-  routing: "json",
-  vocabulary: "json",
-  memory: "json",
-  tuning: "json",
-  claim_check: "json",
-} as const satisfies Record<string, "string" | "number" | "boolean" | "json">;
+} as const satisfies Record<string, "string" | "number" | "boolean">;
+
+/**
+ * JSON rows: known, but not writable through `knowledge.settings` in this
+ * release (a partial object would wipe sibling keys, and an invalid one is
+ * silently replaced by defaults). `vocabulary` and `knowledge_bases` are
+ * reached only through `knowledge.glossary` and `knowledge.contexts`.
+ */
+export const KNOWLEDGE_SEARCH_JSON_KEYS = ["knowledge_bases", "routing", "vocabulary", "memory", "tuning", "claim_check"] as const;
 
 const idList = z.array(z.string().min(1));
 const grant = z.object({ id: z.string().min(1), rights: z.enum(["read", "write"]) });
@@ -82,12 +86,19 @@ export const agentChangesObject = z.object({
   skills: z.object({ attach: idList.optional(), detach: idList.optional() }).optional().describe("Skill ids."),
   knowledge: z
     .object({
-      contexts: idList.optional().describe("The knowledge base ids to search; every other knowledge base is switched off."),
+      contexts: idList
+        .min(1)
+        .optional()
+        .describe(
+          "The knowledge base ids to search (at least one); every other knowledge base you can see is switched off. To remove knowledge search, use tools.disable: [\"agentic_context_search\"].",
+        ),
       glossary: z.array(z.object({ term: z.string().min(1), meaning: z.string() })).optional().describe("Replaces the glossary."),
       settings: z
         .record(z.string(), z.unknown())
         .optional()
-        .describe(`Knowledge search settings by row name. Allowed keys: ${Object.keys(KNOWLEDGE_SEARCH_CONFIG_KEYS).join(", ")}.`),
+        .describe(
+          `Scalar knowledge search settings by row name. Allowed keys: ${Object.keys(KNOWLEDGE_SEARCH_SCALAR_KEYS).join(", ")}. The JSON settings (${KNOWLEDGE_SEARCH_JSON_KEYS.join(", ")}) cannot be changed here; use glossary and contexts.`,
+        ),
     })
     .optional(),
   memory: z
@@ -116,7 +127,8 @@ export const agentChangesSchema: z.ZodType<AgentChanges> = agentChangesObject;
 /** The top-level keys of AgentChanges, in the order `changed` reports them. */
 export const AGENT_CHANGE_KEYS = Object.keys(agentChangesObject.shape) as Array<keyof AgentChanges>;
 
-type KnowledgeKey = keyof typeof KNOWLEDGE_SEARCH_CONFIG_KEYS;
+type ScalarKey = keyof typeof KNOWLEDGE_SEARCH_SCALAR_KEYS;
+type RowName = ScalarKey | (typeof KNOWLEDGE_SEARCH_JSON_KEYS)[number];
 
 export const SEARCH_TOOL_ID = "agentic_context_search";
 
@@ -184,8 +196,8 @@ const asObject = (value: unknown, what: string): Record<string, any> => {
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
-const serializeSetting = (key: KnowledgeKey, value: unknown): string => {
-  const type = KNOWLEDGE_SEARCH_CONFIG_KEYS[key];
+const serializeSetting = (key: ScalarKey, value: unknown): string => {
+  const type = KNOWLEDGE_SEARCH_SCALAR_KEYS[key];
   const bad = (expected: string) => new AgentChangeError(`Knowledge setting "${key}" must be ${expected}.`);
   switch (type) {
     case "string":
@@ -197,22 +209,17 @@ const serializeSetting = (key: KnowledgeKey, value: unknown): string => {
     case "boolean":
       if (typeof value !== "boolean") throw bad("true or false");
       return value ? "true" : "false";
-    case "json": {
-      if (typeof value === "object" && value !== null) return JSON.stringify(value);
-      if (typeof value === "string" && typeof parseJson(value) === "object") return value;
-      throw bad("a JSON object");
-    }
   }
 };
 
-const upsertRow = (entry: AgentToolEntry, name: KnowledgeKey, variable: string): void => {
-  const type = KNOWLEDGE_SEARCH_CONFIG_KEYS[name];
+const upsertRow = (entry: AgentToolEntry, name: RowName, variable: string): void => {
+  const type = (KNOWLEDGE_SEARCH_SCALAR_KEYS as Record<string, string>)[name] ?? "json";
   const index = entry.config.findIndex((row) => row.name === name);
   if (index >= 0) entry.config[index] = { ...entry.config[index]!, variable, type };
   else entry.config.push({ name, variable, type });
 };
 
-const rowValue = (entry: AgentToolEntry, name: KnowledgeKey): unknown => entry.config.find((row) => row.name === name)?.variable;
+const rowValue = (entry: AgentToolEntry, name: RowName): unknown => entry.config.find((row) => row.name === name)?.variable;
 
 const defaultKbProfile = (enabled: boolean) => ({ enabled, kind: "documents", instructions: "", overrides: {} });
 
@@ -222,10 +229,21 @@ const applyKnowledge = (
   refs: AgentChangeRefs,
 ): AgentToolEntry[] => {
   const settings = knowledge.settings ?? {};
-  const undeclared = Object.keys(settings).filter((key) => !Object.prototype.hasOwnProperty.call(KNOWLEDGE_SEARCH_CONFIG_KEYS, key));
+  const jsonRows = Object.keys(settings).filter((key) => (KNOWLEDGE_SEARCH_JSON_KEYS as readonly string[]).includes(key));
+  if (jsonRows.length) {
+    throw new AgentChangeError(
+      `The knowledge search setting${jsonRows.length > 1 ? "s" : ""} ${jsonRows.join(", ")} cannot be changed through the Sidekick in this release; change ${jsonRows.length > 1 ? "them" : "it"} in the agent editor. The glossary and the knowledge bases have their own keys (knowledge.glossary, knowledge.contexts).`,
+    );
+  }
+  const undeclared = Object.keys(settings).filter((key) => !Object.prototype.hasOwnProperty.call(KNOWLEDGE_SEARCH_SCALAR_KEYS, key));
   if (undeclared.length) {
     throw new AgentChangeError(
-      `Unknown knowledge search setting${undeclared.length > 1 ? "s" : ""}: ${undeclared.join(", ")}. Allowed: ${Object.keys(KNOWLEDGE_SEARCH_CONFIG_KEYS).join(", ")}.`,
+      `Unknown knowledge search setting${undeclared.length > 1 ? "s" : ""}: ${undeclared.join(", ")}. Allowed: ${Object.keys(KNOWLEDGE_SEARCH_SCALAR_KEYS).join(", ")}.`,
+    );
+  }
+  if (knowledge.contexts && knowledge.contexts.length === 0) {
+    throw new AgentChangeError(
+      'knowledge.contexts needs at least one knowledge base. To remove knowledge search, use tools.disable: ["agentic_context_search"].',
     );
   }
   if (knowledge.contexts && refs.contextIds) {
@@ -246,7 +264,7 @@ const applyKnowledge = (
   const entry: AgentToolEntry = { ...current, config: (Array.isArray(current.config) ? current.config : []).map((row) => ({ ...row })) };
 
   for (const [key, value] of Object.entries(settings)) {
-    upsertRow(entry, key as KnowledgeKey, serializeSetting(key as KnowledgeKey, value));
+    upsertRow(entry, key as ScalarKey, serializeSetting(key as ScalarKey, value));
   }
   if (knowledge.glossary) {
     const vocabulary = asObject(rowValue(entry, "vocabulary"), "vocabulary");
@@ -255,9 +273,15 @@ const applyKnowledge = (
   if (knowledge.contexts) {
     const profiles = asObject(rowValue(entry, "knowledge_bases"), "knowledge base selection");
     const chosen = new Set(knowledge.contexts);
+    const visible = refs.contextIds ? new Set(refs.contextIds) : undefined;
     const ids = new Set([...Object.keys(profiles), ...(refs.contextIds ?? []), ...knowledge.contexts]);
     const updated: Record<string, unknown> = {};
     for (const id of ids) {
+      // A knowledge base the acting user cannot see is left exactly as it is.
+      if (visible && !visible.has(id) && !chosen.has(id)) {
+        updated[id] = profiles[id];
+        continue;
+      }
       const enabled = chosen.has(id);
       updated[id] = isRecord(profiles[id]) ? { ...profiles[id], enabled } : defaultKbProfile(enabled);
     }
@@ -357,12 +381,18 @@ export const applyAgentChanges = (
   }
 
   if (c.guest_access) {
-    if (c.guest_access.enabled !== !!current.guest_access) patch.guest_access = c.guest_access.enabled;
-    if (c.guest_access.mode) {
-      // "email" is the backend's sign-in mode, stored as "regular".
-      const mode = c.guest_access.mode === "email" ? "regular" : "public";
-      if (mode !== (current.guest_auth_mode || "regular")) patch.guest_auth_mode = mode;
+    // "email" is the backend's sign-in mode, stored as "regular".
+    const requested = c.guest_access.mode ? (c.guest_access.mode === "email" ? "regular" : "public") : undefined;
+    const storedMode = current.guest_auth_mode || "regular";
+    if (c.guest_access.enabled && (requested ?? storedMode) === "password") {
+      // Password-gated guest access is out of scope: the Sidekick cannot set a
+      // password, and must not switch on the stored password mode either.
+      throw new AgentChangeError(
+        'This agent\'s guest access is password-protected, which the Sidekick cannot turn on. Pass guest_access.mode "public" or "email".',
+      );
     }
+    if (c.guest_access.enabled !== !!current.guest_access) patch.guest_access = c.guest_access.enabled;
+    if (requested && requested !== storedMode) patch.guest_auth_mode = requested;
     if ("guest_access" in patch || "guest_auth_mode" in patch) changed.add("guest_access");
   }
 

@@ -170,13 +170,46 @@ describe("documents and access mapping", () => {
     for (const doc of [GET_AGENT_EDITOR, UPDATE_AGENT_EDITOR, CREATE_AGENT]) expect(() => parse(doc)).not.toThrow();
   });
 
-  it("maps a write-access refusal from the mutation to sidekick_no_access", async () => {
+  // The messages validateWriteAccess throws in src/graphql/mutations/index.ts.
+  it.each([
+    ["Insufficient permissions to edit this record", "sidekick_no_access"],
+    ["Insufficient user permissions to edit this record", "sidekick_no_access"],
+    ["Insufficient role permissions to edit this record", "sidekick_no_access"],
+    ["Insufficient team permissions to edit this record", "sidekick_no_access"],
+    ["Only the owners of a public skill can change it.", "sidekick_no_access"],
+    ["Only the creator can edit this private record", "sidekick_no_access"],
+    ["Access control error: no role found for current user or no access to entity type.", "sidekick_no_access"],
+    ["Record not found", "sidekick_error"],
+  ])("maps the mutation error %j to %s", async (message, type) => {
     const stub = stubRun({
       read: () => ({ data: { agentById: { id: "a1", name: "Helper", instructions: "A" } } }),
-      update: () => ({ data: null, errors: [{ message: "Only the creator can edit this private record" }] }),
+      update: () => ({ data: null, errors: [{ message }] }),
     });
     const { update } = tools({ run: stub.run });
-    expect((await exec(update, { agentId: "a1", changes: { instructions: "x" } })).type).toBe("sidekick_no_access");
+    expect(await exec(update, { agentId: "a1", changes: { instructions: "x" } })).toEqual({ type, result: message });
+  });
+
+  it.each([
+    [{ guest_access: { enabled: true, password: "pw" } }, "guest_access.password"],
+    [{ knowledge: { foo: 1 } }, "knowledge.foo"],
+    [{ access: { rights_mode: "users", teams: [] } }, "access.teams"],
+    [{ knowledge: { glossary: [{ term: "a", meaning: "b", note: "c" }] } }, "knowledge.glossary[0].note"],
+  ])("rejects an unknown nested key %j, naming its path", async (changes, path) => {
+    const stub = stubRun({ read: () => ({ data: { agentById: { id: "a1", name: "Helper" } } }) });
+    const { update, create } = tools({ run: stub.run });
+    const out = await exec(update, { agentId: "a1", changes });
+    expect(out.type).toBe("sidekick_error");
+    expect(out.result).toContain(path);
+    const created = await exec(create, { changes: { name: "N", ...changes } });
+    expect(created.type).toBe("sidekick_error");
+    expect(stub.calls).toHaveLength(0);
+  });
+
+  it("free-key records (knowledge.settings, memory.config) are not reported as unknown keys", async () => {
+    const stub = stubRun({ read: () => ({ data: { agentById: { id: "a1", name: "Helper", memory: "m1", memory_config: {} } } }) });
+    const { update } = tools({ run: stub.run });
+    const out = await exec(update, { agentId: "a1", changes: { memory: { context: "m1", config: { visibility: "ask" } } } });
+    expect(out.type).toBe("sidekick_changed");
   });
 
   it("an unreadable skill gives sidekick_no_access and no mutation", async () => {
