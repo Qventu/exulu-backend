@@ -4,7 +4,7 @@ import { createSDL } from "@SRC/graphql/schemas/index";
 import { rolesSchema } from "@EE/schemas";
 import { addCoreFields, coreSchemas } from "@SRC/postgres/core-schema";
 
-import { findCustomerName } from "./customer-names";
+import { findCustomerName } from "./__tests__/customer-names";
 import { createSidekickPlaybookTool, type SidekickPlaybookOutput } from "./playbook-tool";
 import { PLAYBOOKS } from "./playbooks";
 import { READ_QUERIES } from "./playbooks/reading-the-instance";

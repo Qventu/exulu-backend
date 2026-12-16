@@ -25,6 +25,7 @@ import { checkRecordAccess } from "@SRC/utils/check-record-access";
 import { postgresClient } from "@SRC/postgres/client";
 import { contextEmbedderInfoFor } from "@SRC/exulu/hydrate-embedders";
 import { getEmbeddingModelInfo } from "@SRC/exulu/litellm/parse-embedding-models";
+import { hidesSidekick } from "@EE/sidekick/gates";
 
 export const itemsPaginationRequest = async ({
   db,
@@ -183,6 +184,10 @@ export function createQueries(
         // First check if the agent is defined as code
         // and provided to the ExuluApp constructor.
         result = await exuluApp.get().agent(args.id);
+        // The Sidekick does not exist for users who may not use it.
+        if (result && hidesSidekick(result.id, context.user)) {
+          result = undefined;
+        }
         if (result) {
           const hasAccess = await checkRecordAccess(result, "read", context.user);
           if (!hasAccess) {
@@ -252,7 +257,7 @@ export function createQueries(
             console.warn(`${tableNameSingular}ByIds: ${id} not resolved`, error);
             continue;
           }
-          if (agent) {
+          if (agent && !hidesSidekick(agent.id, context.user)) {
             const hasAccess = await checkRecordAccess(agent, "read", context.user);
             if (hasAccess) {
               // Remove fields that are not requested.

@@ -33,6 +33,9 @@ import type { ExuluAgent } from "@EXULU_TYPES/models/agent";
 import { exuluApp } from "./singleton";
 import { RBACResolver } from "../../../ee/rbac-resolver.ts";
 import { checkLicense } from "@EE/entitlements.ts";
+import { isSidekickLicensed } from "@EE/sidekick/access";
+import { buildSidekickAgent } from "@EE/sidekick/agent";
+import { fileUploadsConfigured } from "@SRC/utils/file-uploads-configured";
 import { createWorkers } from "@EE/workers.ts";
 import { reportSystemDependencies } from "@SRC/exulu/system-dependencies.ts";
 import {
@@ -169,6 +172,11 @@ export type ExuluConfig = {
    * at use time instead. Recommended `true` in production deployments.
    */
   requireSystemDependencies?: boolean;
+  /** The built-in Sidekick (licence key `sidekick`). */
+  sidekick?: {
+    /** Preselected for a new Sidekick session; without it the user must choose a model. */
+    recommendedModel?: string;
+  };
 };
 
 export class ExuluApp {
@@ -221,6 +229,9 @@ export class ExuluApp {
     this.registry = new ContextRegistry(Object.values({ ...contexts, ...builtInContexts }));
 
     this._agents = [...(agents ?? [])];
+    if (isSidekickLicensed()) {
+      this._agents.push(buildSidekickAgent(config));
+    }
 
     this._config = config;
 
@@ -245,12 +256,7 @@ export class ExuluApp {
     // supports_edit, max_n), so misconfiguration fails the boot fast with
     // one actionable error message.
     const imageGenerationTools: ExuluTool[] = [];
-    const s3Configured =
-      !!config?.fileUploads &&
-      !!config.fileUploads.s3region &&
-      !!config.fileUploads.s3key &&
-      !!config.fileUploads.s3secret &&
-      !!config.fileUploads.s3Bucket;
+    const s3Configured = fileUploadsConfigured(config);
     if (isLiteLLMEnabled() && s3Configured) {
       const configPath =
         process.env.LITELLM_CONFIG_PATH ??

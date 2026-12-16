@@ -57,6 +57,7 @@ import { runImport, ImportAbort } from "@SRC/exulu/import/run-import.ts";
 import { buildWorkerDeps, finalizeCancelled, parseMetadata } from "@SRC/exulu/import/worker-deps.ts";
 import { importFieldsFor } from "@SRC/exulu/import/mapping.ts";
 import type { ImportJobData } from "@EXULU_TYPES/queue-config.ts";
+import { refuseSidekickJob } from "@EE/sidekick/gates";
 
 /**
  * Session-backed runs persist messages at each step boundary, so retries must
@@ -1569,6 +1570,8 @@ export const validateWorkflowPayload = async (
     throw new Error(`Workflow ${data.workflow} not found in the database.`);
   }
 
+  refuseSidekickJob(workflow.agent, "a routine");
+
   const agent = await exuluApp.get().agent(workflow.agent);
 
   if (!agent) {
@@ -1630,6 +1633,8 @@ const validateEvalPayload = async (
   if (!evalRun) {
     throw new Error(`Eval run ${data.eval_run_id} not found in the database.`);
   }
+
+  refuseSidekickJob(evalRun.agent_id, "an eval run");
 
   const agent = await exuluApp.get().agent(evalRun.agent_id);
 

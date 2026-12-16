@@ -30,6 +30,8 @@ import { createTurnProject } from "@SRC/exulu/turn-project";
 import { createCreateProjectTool } from "./create-project-tool";
 import { createSaveToProjectTool } from "./save-to-project-tool";
 import { collectSkillAuthorTools } from "./skill-author-tools";
+import { collectSidekickTools } from "@EE/sidekick/agent";
+import type { SidekickContext } from "@EE/sidekick/agent-changes";
 import { parseKbEditorConfig } from "./kb-editor-config";
 import { loadSkillActions } from "@EE/invoke-skills/skill-actions/load";
 import {
@@ -231,6 +233,8 @@ export const convertExuluToolsToAiSdkTools = async (
   inRoutineRun?: boolean,
   /** Chat stream only: lets the turn's savings ledger hear about slimmed search results. */
   hooks?: RetrievalHooks,
+  /** Sidekick turns only: where the user is in the app (ee/sidekick/context.ts). */
+  sidekickContext?: SidekickContext,
 ): Promise<Record<string, Tool>> => {
   if (!currentTools) return {};
 
@@ -359,6 +363,12 @@ export const convertExuluToolsToAiSdkTools = async (
   for (const skillTool of collectSkillAuthorTools(agent)) {
     if (!disabled.has(skillTool.id)) {
       currentTools.push(skillTool);
+    }
+  }
+  // The Sidekick's own tools (read, playbook, agent create/update); none for any other agent.
+  for (const sidekickTool of collectSidekickTools(agent, { approvedTools, context: sidekickContext })) {
+    if (!disabled.has(sidekickTool.id)) {
+      currentTools.push(sidekickTool);
     }
   }
 

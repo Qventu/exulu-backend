@@ -106,6 +106,7 @@ import { EDGE_LIMIT_DEFAULT, POINTS_LIMIT_DEFAULT } from "@SRC/exulu/projection/
 import { resolveConflict, suggestMerge } from "@SRC/exulu/memory/conflicts/resolve";
 import { runScan } from "@SRC/exulu/memory/conflicts/scan";
 import { makeMergeSuggester, makeModelJudge } from "@SRC/exulu/memory/conflicts/judge";
+import { SIDEKICK_AGENT_ID } from "@EE/sidekick/access";
 
 /* 
 Auto generate schemas based on Exulu Table definitions in core-schema.ts
@@ -3334,7 +3335,8 @@ type EmbeddingModelOption {
 
     // Get all active agents and add them as tools
     // so agents can call other agents as tools.
-    const instances = await exuluApp.get().agents();
+    // The Sidekick is never offered as a tool for other agents.
+    const instances = (await exuluApp.get().agents()).filter((agent) => agent.id !== SIDEKICK_AGENT_ID);
     let agentTools = await Promise.all(
       instances.map(async (agent: ExuluAgent) => {
         return await createAgentTool(agent.id, contexts)

@@ -1,4 +1,5 @@
 import type { User } from "@EXULU_TYPES/models/user";
+import type { SidekickContext } from "@EE/sidekick/agent-changes";
 import { OPTIMIZATION_OFF, type ResolvedOptimization } from "@EE/session-optimization/resolve";
 import { classifyFilePart } from "./file-part";
 import { dropEmptyMessages } from "./stored-messages";
@@ -303,6 +304,7 @@ export const generateSync = async ({
     onTokenUsage,
     contextWindow,
     disabledTools,
+    sidekickContext,
 }: {
     prompt?: string;
     user?: User;
@@ -324,6 +326,8 @@ export const generateSync = async ({
     onTokenUsage?: (usage: { inputTokens: number; outputTokens: number }) => Promise<void> | void;
     contextWindow?: number;
     disabledTools?: string[];
+    /** Sidekick turns only: where the user is in the app. */
+    sidekickContext?: SidekickContext;
     // todo get rid of any
 }): Promise<any> => {
 
@@ -484,6 +488,9 @@ export const generateSync = async ({
         undefined,
         undefined, // routineHandleFactory: the sync path is never part of a routine run
         resolvedProject,
+        undefined,
+        undefined,
+        sidekickContext,
     );
 
     // The retrieval budget matches tool calls by their REGISTERED key
@@ -796,6 +803,7 @@ export const generateStream = async ({
     modelProvider,
     modelUpstream,
     optimization = OPTIMIZATION_OFF,
+    sidekickContext,
 }: {
     user?: User;
     session?: string;
@@ -827,6 +835,8 @@ export const generateStream = async ({
     modelUpstream?: string;
     /** The turn's resolved session optimization (chat route only); defaults to off. */
     optimization?: ResolvedOptimization;
+    /** Sidekick turns only: where the user is in the app. */
+    sidekickContext?: SidekickContext;
 }): Promise<{
     stream: ReturnType<typeof streamText>;
     originalMessages: UIMessage[];
@@ -1050,6 +1060,7 @@ export const generateStream = async ({
             onUtilityCalls: (n) => ledger.addCalls(n),
             retrievalCapTokens: optimization.enabled && optimization.measures.search_result_cap_enabled ? optimization.measures.search_result_cap_tokens : undefined,
         },
+        sidekickContext,
     )
     console.log("[EXULU] Converted tools", Object.keys(tools));
 

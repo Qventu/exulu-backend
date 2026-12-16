@@ -1,4 +1,5 @@
 import { checkLicense } from "@EE/entitlements";
+import { SIDEKICK_AGENT_ID } from "@EE/sidekick/access";
 import { exuluApp } from "./app/singleton";
 import { ExuluTool } from "./tool";
 import { z } from "zod";
@@ -18,7 +19,8 @@ export const createAgentTool = async (
 
     const agent = await exuluApp.get().agent(instance);
 
-    if (!agent) {
+    // The Sidekick never runs as another agent's tool.
+    if (!agent || agent.id === SIDEKICK_AGENT_ID) {
       return null;
     }
 

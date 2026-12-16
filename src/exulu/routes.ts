@@ -76,6 +76,9 @@ import type { STATISTICS_LABELS } from "@EXULU_TYPES/statistics.ts";
 import { updateStatistic } from "./statistics.ts";
 import { recordAdoptionDay, type AdoptionSession } from "./adoption";
 import { sessionOptimizationLicensed } from "@EE/session-optimization/licence";
+import { isSidekickLicensed, SIDEKICK_AGENT_ID } from "@EE/sidekick/access";
+import { parseSidekickContext, sidekickContextPrompt } from "@EE/sidekick/context";
+import { sidekickRunGate } from "@EE/sidekick/gates";
 import { recordLedgerStatistics, snapshotSafely } from "./optimization-ledger.ts";
 import { generateStream,
   generateSync,
@@ -788,6 +791,13 @@ export const createExpressRoutes = async (
       whisper: {
         enabled: transcriptionClient.isConfigured(),
       },
+      // The built-in Sidekick: whether the licence includes it, the model a
+      // new Sidekick session preselects, and its agent id.
+      sidekick: {
+        enabled: isSidekickLicensed(),
+        recommendedModel: config?.sidekick?.recommendedModel ?? null,
+        agentId: SIDEKICK_AGENT_ID,
+      },
     });
   });
 
@@ -836,6 +846,21 @@ export const createExpressRoutes = async (
       console.log("[EXULU] agent.rights_mode", agent.rights_mode);
       const authenticationResult = await requestValidators.authenticate(req);
       const user = authenticationResult.user;
+
+      // The Sidekick (ee/sidekick/gates.ts): only for users who may use it,
+      // never on the public surface, and always with a model. Before the
+      // guest gate, because a code agent defaults to public access.
+      const sidekickGate = sidekickRunGate({
+        agentId: agent.id,
+        user,
+        publicSurface: isPublicSurface(req),
+        overrideModelId: req.headers["x-exulu-model-override"] as string | undefined,
+        recommendedModel: config?.sidekick?.recommendedModel,
+      });
+      if (!sidekickGate.ok) {
+        res.status(sidekickGate.status).json({ detail: sidekickGate.detail });
+        return;
+      }
 
       // Anonymous guest traffic: per-IP rate limits + message caps (§3.5).
       // Authenticated external-role users: per-user rate limit instead (no
@@ -934,13 +959,18 @@ export const createExpressRoutes = async (
       );
 
       const overrideModelId = req.headers["x-exulu-model-override"] as string | undefined;
-      const modelId = overrideModelId ?? agent.model;
+      const modelId = sidekickGate.modelId ?? overrideModelId ?? agent.model;
       if (!modelId) {
         res.status(400).json({
           message: `Agent ${agent.name} (${agent.id}) has no model configured.`,
         });
         return;
       }
+      // Where the user is in the app, sent by the Sidekick panel; read for the
+      // Sidekick only and added to this turn's instructions.
+      const sidekickContext =
+        agent.id === SIDEKICK_AGENT_ID ? parseSidekickContext(req.body?.sidekickContext) : undefined;
+      const sidekickPrompt = sidekickContextPrompt(sidekickContext);
 
       let resolved: Awaited<ReturnType<typeof resolveModel>>;
       try {
@@ -1001,10 +1031,11 @@ export const createExpressRoutes = async (
             : JSON.stringify(req.body.customInstructions)
           : "";
 
-        const instructions = withGlossary(
+        const glossaryInstructions = withGlossary(
           customInstructions ? `${agent.instructions}\n\n${customInstructions}` : agent.instructions,
           agent.tools,
         );
+        const instructions = sidekickPrompt ? `${glossaryInstructions}\n\n${sidekickPrompt}` : glossaryInstructions;
 
         if (headers.session) markStreamActive(headers.session as string);
         // The chat list shows this conversation as working from here on.
@@ -1034,6 +1065,7 @@ export const createExpressRoutes = async (
             req: req,
             contextWindow,
             disabledTools,
+            sidekickContext,
             // A Claude model behind a neutral name gets cache markers too (cache-markers.ts).
             modelProvider: catalogEntry?.provider ?? undefined,
             modelUpstream: catalogEntry?.upstream_model ?? undefined,
@@ -1181,7 +1213,8 @@ export const createExpressRoutes = async (
               // shell dropped by saveChat, and must not light up the list.
               if (responseMessage?.parts?.length) {
                 await markSessionAnswered(db, headers.session as string, responseMessage.parts.some(isPendingApprovalToolPart));
-                if (adoptionSession) {
+                // Sidekick sessions are not adoption of the platform's agents.
+                if (adoptionSession && agent.id !== SIDEKICK_AGENT_ID) {
                   void recordAdoptionDay(db, {
                     user, session: adoptionSession, agent: agent.id, guest: isGuestTurn,
                     failed: streamFailed || isAborted, request: message, answer: responseMessage,
@@ -1293,10 +1326,11 @@ export const createExpressRoutes = async (
             : JSON.stringify(req.body.customInstructions)
           : "";
 
-        const baseInstructions = withGlossary(
+        const glossaryInstructions = withGlossary(
           customInstructions ? `${agent.instructions}\n\n${customInstructions}` : agent.instructions,
           agent.tools,
         );
+        const baseInstructions = sidekickPrompt ? `${glossaryInstructions}\n\n${sidekickPrompt}` : glossaryInstructions;
         // The agent is told which structure its answer will be put into, so it
         // gathers and states what every field needs.
         const instructions = outputSchema
@@ -1343,6 +1377,7 @@ export const createExpressRoutes = async (
             toolConfigs: agent.tools,
             contextWindow,
             disabledTools,
+            sidekickContext,
             statistics: {
               label: agent.name,
               trigger: "agent",
@@ -1435,6 +1470,18 @@ export const createExpressRoutes = async (
         return;
       }
       const user = authenticationResult.user;
+      // Same Sidekick rule as the run route (access and model).
+      const sidekickGate = sidekickRunGate({
+        agentId: agent.id,
+        user,
+        publicSurface: isPublicSurface(req),
+        overrideModelId: req.headers["x-exulu-model-override"] as string | undefined,
+        recommendedModel: config?.sidekick?.recommendedModel,
+      });
+      if (!sidekickGate.ok) {
+        res.status(sidekickGate.status).json({ detail: sidekickGate.detail });
+        return;
+      }
       if (isExternalUser(user)) {
         if (externalRateLimitExceeded(String(user.id))) {
           res.status(429).json({ message: "Too many requests. Try again later." });
@@ -1462,7 +1509,7 @@ export const createExpressRoutes = async (
         return;
       }
       const overrideModelId = req.headers["x-exulu-model-override"] as string | undefined;
-      const modelId = overrideModelId ?? agent.model;
+      const modelId = sidekickGate.modelId ?? overrideModelId ?? agent.model;
       if (!modelId) {
         res.status(400).json({ message: `Agent ${agent.name} (${agent.id}) has no model configured.` });
         return;

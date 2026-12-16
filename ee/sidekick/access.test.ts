@@ -22,7 +22,7 @@ describe("canUseSidekick", () => {
   });
 
   it("exposes the agent id", () => {
-    expect(SIDEKICK_AGENT_ID).toBe("exulu_sidekick");
+    expect(SIDEKICK_AGENT_ID).toBe("51dec1c0-0000-4000-8000-000000000001");
   });
 
   it("allows a super admin", () => {
