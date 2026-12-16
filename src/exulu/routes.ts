@@ -21,6 +21,7 @@ import { ApolloServer } from '@apollo/server';
 import cors from "cors";
 import "reflect-metadata";
 import { createSDL } from "@SRC/graphql/schemas/index.ts";
+import { setGraphqlSchema } from "@SRC/graphql/in-process";
 import { applyFilters } from "@SRC/graphql/resolvers/apply-filters.ts";
 import { applyAccessControl, hasKnowledgeReadAccess } from "@SRC/graphql/utilities/access-control.ts";
 import type { Knex } from "knex";
@@ -383,6 +384,7 @@ const buildGraphql = async (
     evals,
     registry,
   );
+  setGraphqlSchema(schema);
 
   const server = new ApolloServer<GraphqlContext>({
     cache: new InMemoryLRUCache(),
