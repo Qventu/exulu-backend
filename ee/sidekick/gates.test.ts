@@ -17,6 +17,7 @@ import {
   SIDEKICK_NO_ACCESS,
   SIDEKICK_NO_MODEL,
   sidekickRunGate,
+  sidekickSessionGate,
   withoutSidekick,
   type SidekickRunGateResult,
 } from "./gates";
@@ -102,10 +103,65 @@ describe("refuseSidekickJob and withoutSidekick", () => {
   });
 });
 
+/**
+ * Index of a refusal block `if (!<name>.ok) { res.status(<name>.status).json({ detail: <name>.detail }); return; }`
+ * in `source`, or -1. Only a complete block counts.
+ */
+const refusalAt = (source: string, name: string): number => {
+  const block = new RegExp(
+    `if \\(!${name}\\.ok\\) \\{\\s*res\\.status\\(${name}\\.status\\)\\.json\\(\\{ detail: ${name}\\.detail \\}\\);\\s*return;\\s*\\}`,
+  );
+  return source.search(block);
+};
+
+describe("sidekickSessionGate", () => {
+  const other = "11111111-1111-4111-8111-111111111111";
+
+  it("has nothing to bind without a session", () => {
+    expect(sidekickSessionGate({ agentId: SIDEKICK_AGENT_ID, hasSession: false })).toEqual({ ok: true });
+  });
+
+  it("lets the Sidekick continue a Sidekick session", () => {
+    expect(sidekickSessionGate({ agentId: SIDEKICK_AGENT_ID, sessionAgentId: SIDEKICK_AGENT_ID, hasSession: true })).toEqual({ ok: true });
+  });
+
+  it("lets another agent continue its own session", () => {
+    expect(sidekickSessionGate({ agentId: other, sessionAgentId: other, hasSession: true })).toEqual({ ok: true });
+  });
+
+  it("refuses the Sidekick on another agent's session, e.g. a routine-run session", () => {
+    expect(sidekickSessionGate({ agentId: SIDEKICK_AGENT_ID, sessionAgentId: other, hasSession: true })).toEqual({
+      ok: false,
+      status: 403,
+      detail: SIDEKICK_NO_ACCESS,
+    });
+  });
+
+  it("refuses the Sidekick on a session with no agent", () => {
+    expect(sidekickSessionGate({ agentId: SIDEKICK_AGENT_ID, sessionAgentId: null, hasSession: true })).toMatchObject({ ok: false, status: 403 });
+  });
+
+  it("refuses another agent on a Sidekick session", () => {
+    expect(sidekickSessionGate({ agentId: other, sessionAgentId: SIDEKICK_AGENT_ID, hasSession: true })).toEqual({
+      ok: false,
+      status: 403,
+      detail: SIDEKICK_NO_ACCESS,
+    });
+  });
+});
+
 describe("wiring: agent run route", () => {
   const routes = read("src/exulu/routes.ts");
+  // Each route's own region, so an index in one can never satisfy the other.
   const runRoute = routes.split("const registerAgentRunRoute = (slug: string) => {")[1]!.split("const registerAgentCompactRoute")[0]!;
   const compactRoute = routes.split("const registerAgentCompactRoute = (slug: string) => {")[1]!.split("registerAgentRunRoute(")[0]!;
+
+  it("has exactly one run gate and one session gate per route", () => {
+    for (const route of [runRoute, compactRoute]) {
+      expect(route.split("sidekickRunGate({").length - 1).toBe(1);
+      expect(route.split("sidekickSessionGate({").length - 1).toBe(1);
+    }
+  });
 
   it("runs the gate right after authentication, before the guest gate and any generation", () => {
     const auth = runRoute.indexOf("const user = authenticationResult.user;");
@@ -117,9 +173,29 @@ describe("wiring: agent run route", () => {
     expect(gate).toBeLessThan(runRoute.indexOf("generateSync({"));
     const call = runRoute.slice(gate).split("});")[0]!;
     expect(call).toContain("agentId: agent.id");
+    expect(call).toMatch(/\buser,/);
     expect(call).toContain("publicSurface: isPublicSurface(req)");
     expect(call).toContain("recommendedModel: config?.sidekick?.recommendedModel");
-    expect(runRoute).toMatch(/if \(!sidekickGate\.ok\) \{\s*res\.status\(sidekickGate\.status\)\.json\(\{ detail: sidekickGate\.detail \}\);\s*return;/);
+  });
+
+  it("returns the gate's refusal right after the gate, before the guest gate and any generation", () => {
+    const gate = runRoute.indexOf("const sidekickGate = sidekickRunGate({");
+    const refusal = refusalAt(runRoute, "sidekickGate");
+    expect(refusal).toBeGreaterThan(gate);
+    expect(refusal).toBeLessThan(runRoute.indexOf("evaluateGuestChatAccess("));
+    expect(refusal).toBeLessThan(runRoute.indexOf("generateStream({"));
+    expect(refusal).toBeLessThan(runRoute.indexOf("generateSync({"));
+  });
+
+  it("binds the session to the agent after the session access check, before any generation", () => {
+    const access = runRoute.indexOf('checkRecordAccess(session, "write", user)');
+    const gate = runRoute.indexOf("const sidekickSession = sidekickSessionGate({ agentId: agent.id, sessionAgentId: session?.agent, hasSession: true });");
+    const refusal = refusalAt(runRoute, "sidekickSession");
+    expect(access).toBeGreaterThan(0);
+    expect(gate).toBeGreaterThan(access);
+    expect(refusal).toBeGreaterThan(gate);
+    expect(refusal).toBeLessThan(runRoute.indexOf("generateStream({"));
+    expect(refusal).toBeLessThan(runRoute.indexOf("generateSync({"));
   });
 
   it("takes the model from the gate when it chose one", () => {
@@ -140,10 +216,25 @@ describe("wiring: agent run route", () => {
   });
 
   it("gates the compaction route before it summarises", () => {
-    const gate = compactRoute.indexOf("sidekickRunGate({");
+    const gate = compactRoute.indexOf("const sidekickGate = sidekickRunGate({");
+    const refusal = refusalAt(compactRoute, "sidekickGate");
+    const summarise = compactRoute.indexOf("compactSession({");
     expect(gate).toBeGreaterThan(compactRoute.indexOf("const user = authenticationResult.user;"));
-    expect(gate).toBeLessThan(compactRoute.indexOf("compactSession({"));
+    expect(refusal).toBeGreaterThan(gate);
+    expect(refusal).toBeLessThan(summarise);
+    const call = compactRoute.slice(gate).split("});")[0]!;
+    expect(call).toContain("agentId: agent.id");
+    expect(call).toMatch(/\buser,/);
     expect(compactRoute).toContain("const modelId = sidekickGate.modelId ?? overrideModelId ?? agent.model;");
+  });
+
+  it("binds the compaction session to the agent before it summarises", () => {
+    const access = compactRoute.indexOf('checkRecordAccess(sessionRow, "write", user)');
+    const gate = compactRoute.indexOf("const sidekickSession = sidekickSessionGate({ agentId: agent.id, sessionAgentId: sessionRow.agent, hasSession: true });");
+    const refusal = refusalAt(compactRoute, "sidekickSession");
+    expect(gate).toBeGreaterThan(access);
+    expect(refusal).toBeGreaterThan(gate);
+    expect(refusal).toBeLessThan(compactRoute.indexOf("compactSession({"));
   });
 
   it("puts the sidekick block in the config payload", () => {
@@ -168,8 +259,16 @@ describe("wiring: other entry points", () => {
     const resolvers = read("src/graphql/resolvers/index.ts");
     const byId = resolvers.split("[`${tableNameSingular}ById`]")[1]!.split("[`${tableNameSingular}ByIds`]")[0]!;
     const byIds = resolvers.split("[`${tableNameSingular}ByIds`]")[1]!.split("[`${tableNameSingular}One`]")[0]!;
-    expect(byId).toContain("hidesSidekick(result.id, context.user)");
-    expect(byIds).toContain("hidesSidekick(agent.id, context.user)");
+    // The hide comes before the access check and the field projection, and passes the user.
+    const byIdHide = byId.indexOf("hidesSidekick(result.id, context.user)");
+    expect(byIdHide).toBeGreaterThan(byId.indexOf("result = await exuluApp.get().agent(args.id);"));
+    expect(byIdHide).toBeLessThan(byId.indexOf('checkRecordAccess(result, "read", context.user)'));
+    expect(byIdHide).toBeLessThan(byId.indexOf("requestedFields.forEach"));
+    expect(byId.slice(byIdHide).split("}")[0]).toContain("result = undefined;");
+    const byIdsHide = byIds.indexOf("if (agent && !hidesSidekick(agent.id, context.user)) {");
+    expect(byIdsHide).toBeGreaterThan(byIds.indexOf("agent = await exuluApp.get().agent(id);"));
+    expect(byIdsHide).toBeLessThan(byIds.indexOf('checkRecordAccess(agent, "read", context.user)'));
+    expect(byIdsHide).toBeLessThan(byIds.indexOf("requestedFields.forEach"));
   });
 
   it("the tools resolver never offers the Sidekick as an agent tool", () => {

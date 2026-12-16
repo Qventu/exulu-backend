@@ -176,6 +176,11 @@ export type ExuluConfig = {
   sidekick?: {
     /** Preselected for a new Sidekick session; without it the user must choose a model. */
     recommendedModel?: string;
+    /**
+     * The NAME of the vault variable holding the Perplexity API key for the
+     * Sidekick's web search. Without it the Sidekick has no web search.
+     */
+    internetSearchVariable?: string;
   };
 };
 

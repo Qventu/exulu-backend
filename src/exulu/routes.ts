@@ -78,7 +78,7 @@ import { recordAdoptionDay, type AdoptionSession } from "./adoption";
 import { sessionOptimizationLicensed } from "@EE/session-optimization/licence";
 import { isSidekickLicensed, SIDEKICK_AGENT_ID } from "@EE/sidekick/access";
 import { parseSidekickContext, sidekickContextPrompt } from "@EE/sidekick/context";
-import { sidekickRunGate } from "@EE/sidekick/gates";
+import { sidekickRunGate, sidekickSessionGate } from "@EE/sidekick/gates";
 import { recordLedgerStatistics, snapshotSafely } from "./optimization-ledger.ts";
 import { generateStream,
   generateSync,
@@ -932,6 +932,13 @@ export const createExpressRoutes = async (
           });
           return;
         }
+        // A Sidekick turn needs a Sidekick session, and a Sidekick session
+        // cannot be continued by another agent (ee/sidekick/gates.ts).
+        const sidekickSession = sidekickSessionGate({ agentId: agent.id, sessionAgentId: session?.agent, hasSession: true });
+        if (!sidekickSession.ok) {
+          res.status(sidekickSession.status).json({ detail: sidekickSession.detail });
+          return;
+        }
         // Tools can attach a project during generation. Attribute only future
         // requests to it, preserving the authorized scope of this request.
         adoptionSession = session;
@@ -1502,6 +1509,11 @@ export const createExpressRoutes = async (
       const hasAccessToSession = await checkRecordAccess(sessionRow, "write", user);
       if (!hasAccessToSession) {
         res.status(401).json({ message: "You don't have access to this session." });
+        return;
+      }
+      const sidekickSession = sidekickSessionGate({ agentId: agent.id, sessionAgentId: sessionRow.agent, hasSession: true });
+      if (!sidekickSession.ok) {
+        res.status(sidekickSession.status).json({ detail: sidekickSession.detail });
         return;
       }
       if (isStreamActive(sessionID)) {

@@ -8,17 +8,19 @@ import { z } from "zod";
 
 import type { SidekickContext } from "./agent-changes";
 
+const entityType = z.enum(["agent", "skill", "context", "routine", "eval_set"]);
+
 export const sidekickContextSchema: z.ZodType<SidekickContext> = z.object({
   route: z.string().min(1).max(500),
   entity: z
     .object({
-      type: z.enum(["agent", "skill", "context", "routine", "eval_set"]),
+      type: entityType,
       id: z.string().min(1).max(200),
       label: z.string().max(200).optional(),
     })
     .optional(),
   dirty: z
-    .array(z.object({ type: z.string().min(1).max(50), id: z.string().min(1).max(200) }))
+    .array(z.object({ type: entityType, id: z.string().min(1).max(200) }))
     .max(50)
     .optional(),
   language: z.string().min(1).max(35).optional(),

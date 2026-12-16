@@ -41,3 +41,21 @@ export const withoutSidekick =
   <T>(load: (id: string) => Promise<T | undefined>) =>
   async (id: string): Promise<T | undefined> =>
     id === SIDEKICK_AGENT_ID ? undefined : load(id);
+
+/**
+ * A session is bound to its agent for the Sidekick in both directions: a
+ * Sidekick turn needs a Sidekick session, and a Sidekick session cannot be
+ * continued by another agent. Without a session there is nothing to bind.
+ */
+export const sidekickSessionGate = (input: {
+  agentId: string;
+  /** The `agent` column of the session in the request; undefined without a session. */
+  sessionAgentId?: string | null;
+  hasSession: boolean;
+}): { ok: true } | { ok: false; status: 403; detail: string } => {
+  if (!input.hasSession) return { ok: true };
+  const runsSidekick = input.agentId === SIDEKICK_AGENT_ID;
+  const sessionIsSidekick = input.sessionAgentId === SIDEKICK_AGENT_ID;
+  if (runsSidekick !== sessionIsSidekick) return { ok: false, status: 403, detail: SIDEKICK_NO_ACCESS };
+  return { ok: true };
+};

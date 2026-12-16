@@ -33,6 +33,10 @@ How you work:
 export const SIDEKICK_NO_SKILLS_SENTENCE =
   "Skills cannot be authored on this instance, so do not offer to create or change skills; suggest an agent setting or a shipped tool instead.";
 
+/** Added when no web search key is configured (config.sidekick.internetSearchVariable). */
+export const SIDEKICK_NO_WEB_SEARCH_SENTENCE =
+  "Web search is not set up on this instance, so do not offer to search the internet.";
+
 type ToolEntry = NonNullable<ExuluAgent["tools"]>[number];
 
 /**
@@ -41,20 +45,35 @@ type ToolEntry = NonNullable<ExuluAgent["tools"]>[number];
  * perplexityTools). Written out rather than imported because those modules
  * load .txt descriptions only the bundler understands; agent.test.ts checks
  * the ids against their source. With no config rows each tool runs on its
- * defaults.
+ * defaults. internet_search is added separately: it needs its API key.
  */
 const SHIPPED_TOOLS: ToolEntry[] = [
   { id: "question_ask", type: "function", config: [], name: "Question Ask", description: "Ask the user a question with multiple choice answers." },
   { id: "question_read", type: "function", config: [], name: "Question Read", description: "Read the questions asked and their answers." },
   { id: "todo_write", type: "function", config: [], name: "Todo Write", description: "Write the todo list of this session." },
   { id: "todo_read", type: "function", config: [], name: "Todo Read", description: "Read the todo list of this session." },
-  { id: "internet_search", type: "web_search", config: [], name: "Internet Search", description: "Search the internet for information." },
 ];
+
+/**
+ * internet_search reads its Perplexity key from the agent's tool entry: a
+ * `variable` row naming a vault variable, hydrated at call time
+ * (hydrateVariables in convert-exulu-tools-to-ai-sdk-tools.ts), the same row
+ * the agent editor stores.
+ */
+const internetSearchEntry = (variableName: string): ToolEntry => ({
+  id: "internet_search",
+  type: "web_search",
+  config: [{ name: "perplexity_api_key", type: "variable", variable: variableName }],
+  name: "Internet Search",
+  description: "Search the internet for information.",
+});
 
 /** The Sidekick agent as registered on ExuluApp when the licence includes it. */
 export const buildSidekickAgent = (config: ExuluConfig): ExuluAgent => {
   const canAuthorSkills = fileUploadsConfigured(config);
+  const webSearchVariable = config.sidekick?.internetSearchVariable;
   const tools: ToolEntry[] = SHIPPED_TOOLS.map((entry) => ({ ...entry, config: [] }));
+  if (webSearchVariable) tools.push(internetSearchEntry(webSearchVariable));
   if (canAuthorSkills) {
     // An entry with no config rows means "enabled, create and update on" (parseSkillAuthorConfig).
     tools.push({
@@ -73,7 +92,11 @@ export const buildSidekickAgent = (config: ExuluConfig): ExuluAgent => {
     description: "Helps you plan and build agents on this platform.",
     sandbox_enabled: true,
     max_tool_steps: 50,
-    instructions: canAuthorSkills ? SIDEKICK_PROMPT : `${SIDEKICK_PROMPT}\n\n${SIDEKICK_NO_SKILLS_SENTENCE}`,
+    instructions: [
+      SIDEKICK_PROMPT,
+      ...(canAuthorSkills ? [] : [SIDEKICK_NO_SKILLS_SENTENCE]),
+      ...(webSearchVariable ? [] : [SIDEKICK_NO_WEB_SEARCH_SENTENCE]),
+    ].join("\n\n"),
     tools,
     skills: [],
     active: true,
