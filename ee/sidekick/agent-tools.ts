@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { ExuluTool } from "@SRC/exulu/tool";
 import { runGraphqlAs } from "@SRC/graphql/in-process";
+import { postgresClient } from "@SRC/postgres/client";
 
 import {
   AGENT_CHANGE_KEYS,
@@ -40,7 +41,10 @@ type ActingUser = Parameters<Run>[0];
 /* ---------------------------------------------------------------------------
  * GraphQL documents. Copied from the frontend agent editor with its feature
  * flags evaluated as they ship today (AGENT_FIREWALL_SUPPORTED = false,
- * AGENT_RBAC_TEAMS_SUPPORTED = false, AGENT_IMAGE_UPDATE_SUPPORTED = true):
+ * AGENT_RBAC_TEAMS_SUPPORTED = false, AGENT_IMAGE_UPDATE_SUPPORTED = true),
+ * with one deliberate difference: the agent read also selects RBAC.teams, so
+ * an access change can send the existing team grants back unchanged (the
+ * RBAC update deletes every grant kind the input leaves out).
  * - AGENT_EDITOR_FIELDS, GET_AGENT_EDITOR, UPDATE_AGENT_EDITOR and
  *   GET_TOOLS_EDITOR from app/(application)/agents/edit/[id]/queries.ts
  * - CREATE_AGENT from app/(application)/agents/queries.ts (used by
@@ -92,6 +96,10 @@ const AGENT_EDITOR_FIELDS = `
       rights
     }
     roles {
+      id
+      rights
+    }
+    teams {
       id
       rights
     }
@@ -425,13 +433,41 @@ const readAgent = async (
   return { agent };
 };
 
+/**
+ * The tool ids stored on one agent, read straight from `agents.tools`.
+ *
+ * A deliberate, narrow exception to "the Sidekick reads only through GraphQL":
+ * the agent read the tools use hydrates `tools` for the acting user and
+ * leaves out entries they cannot see (sub-agents not shared with them, see
+ * src/graphql/utilities/sanitize-and-hydrate-fields.ts). Writing that list
+ * back would silently drop those entries, and GraphQL offers no way to see
+ * that anything is missing. So this reads exactly one column of one row, for
+ * an agent the user has just read through the access-checked GraphQL path,
+ * only to compare ids; nothing from it reaches the model or the write.
+ */
+export const readStoredToolIds = async (agentId: string): Promise<string[]> => {
+  const { db } = await postgresClient();
+  const row = await db("agents").where({ id: agentId }).first("tools");
+  return [...idsOf(row?.tools)];
+};
+
+export const HIDDEN_PARTS_MESSAGE =
+  "This agent uses parts you cannot see, so its tools and knowledge cannot be changed here; nothing was changed. Ask an owner of the agent to make this change.";
+
 const CHANGES_DESCRIPTION =
   "Only the fields to change. tools.enable/disable take shipped tool ids and agent ids (sub-agents). skills.attach/detach take skill ids. knowledge writes the agent's knowledge search: contexts (the knowledge bases to search), glossary (replaces it), settings (by row name).";
 
 export const createSidekickAgentTools = (
-  deps: { approvedTools?: string[]; context?: SidekickContext; run?: Run } = {},
+  deps: {
+    approvedTools?: string[];
+    context?: SidekickContext;
+    run?: Run;
+    /** Stored tool ids of an agent; see readStoredToolIds. Update only. */
+    readStoredToolIds?: (agentId: string) => Promise<string[]>;
+  } = {},
 ): ExuluTool[] => {
   const run = deps.run ?? runGraphqlAs;
+  const storedToolIds = deps.readStoredToolIds ?? readStoredToolIds;
   const approvedTools = deps.approvedTools ?? [];
 
   const updateInput = z.object({
@@ -486,6 +522,13 @@ export const createSidekickAgentTools = (
       const resource = { type: "agent" as const, id: agentId, label };
       if (!applied.changed.length) {
         return { type: "sidekick_changed", action: "updated", resource, changed: [], result: `Agent "${label}" already has these values; nothing was changed.` };
+      }
+      if ("tools" in applied.patch) {
+        // The patch carries the whole tool list as this user sees it; refuse
+        // rather than drop stored entries the read left out.
+        const visible = idsOf(read.agent.tools);
+        const stored = await storedToolIds(agentId);
+        if (stored.some((id) => !visible.has(id))) return fail(HIDDEN_PARTS_MESSAGE);
       }
       const outcome = await run(user, UPDATE_AGENT_EDITOR, toVariables(agentId, applied.patch));
       if (outcome.errors?.length) return fromErrors(outcome.errors, "The update failed.");

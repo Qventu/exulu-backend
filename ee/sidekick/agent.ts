@@ -10,7 +10,7 @@ import type { ExuluTool } from "@SRC/exulu/tool";
 import { SKILL_AUTHOR_TOOL_ID } from "@SRC/templates/tools/skill-author-config";
 import { fileUploadsConfigured } from "@SRC/utils/file-uploads-configured";
 
-import { SIDEKICK_AGENT_ID } from "./access";
+import { isSidekickAgentId, SIDEKICK_AGENT_ID } from "./access";
 import type { SidekickContext } from "./agent-changes";
 import { createSidekickAgentTools } from "./agent-tools";
 import { createSidekickPlaybookTool } from "./playbook-tool";
@@ -108,7 +108,7 @@ export const collectSidekickTools = (
   agent: ExuluAgent | undefined,
   deps: { approvedTools?: string[]; context?: SidekickContext },
 ): ExuluTool[] => {
-  if (agent?.id !== SIDEKICK_AGENT_ID) return [];
+  if (!isSidekickAgentId(agent?.id)) return [];
   return [
     createSidekickReadTool(),
     createSidekickPlaybookTool(),

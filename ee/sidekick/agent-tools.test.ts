@@ -1,5 +1,12 @@
 import { parse } from "graphql";
-import { CREATE_AGENT, createSidekickAgentTools, GET_AGENT_EDITOR, UPDATE_AGENT_EDITOR, type SidekickChangeOutput } from "./agent-tools";
+import {
+  CREATE_AGENT,
+  createSidekickAgentTools,
+  GET_AGENT_EDITOR,
+  HIDDEN_PARTS_MESSAGE,
+  UPDATE_AGENT_EDITOR,
+  type SidekickChangeOutput,
+} from "./agent-tools";
 
 const user = { id: 7, email: "a@example.com" };
 
@@ -23,8 +30,13 @@ const stubRun = (handlers: {
   return { run, calls, mutations };
 };
 
+/** Fails the test if a tool reaches the stored-tools lookup it was not given. */
+const noLookup = async (): Promise<string[]> => {
+  throw new Error("unexpected stored-tools lookup");
+};
+
 const tools = (deps: Parameters<typeof createSidekickAgentTools>[0]) => {
-  const list = createSidekickAgentTools(deps);
+  const list = createSidekickAgentTools({ readStoredToolIds: noLookup, ...deps });
   const byId = (id: string) => list.find((t) => t.id === id)!;
   return { create: byId("sidekick_agent_create"), update: byId("sidekick_agent_update") };
 };
@@ -91,6 +103,71 @@ describe("sidekick_agent_update", () => {
     expect(stub.mutations()).toHaveLength(0);
   });
 
+  describe("parts the user cannot see", () => {
+    const perplexity = { id: "perplexity", type: "function", name: "Perplexity", config: [] };
+    // The hydrated read: the sub-agent "hidden-agent" is left out for this user.
+    const readAgent = () => ({ data: { agentById: { id: "a1", name: "Helper", tools: [perplexity] } } });
+
+    it("a stored tool id missing from the read gives sidekick_error and sends no mutation", async () => {
+      const stub = stubRun({ read: readAgent });
+      const readStoredToolIds = jest.fn(async () => ["perplexity", "hidden-agent"]);
+      const { update } = tools({ run: stub.run, readStoredToolIds });
+      const out = await exec(update, { agentId: "a1", changes: { tools: { disable: ["perplexity"] } } });
+      expect(out).toEqual({ type: "sidekick_error", result: HIDDEN_PARTS_MESSAGE });
+      expect(readStoredToolIds).toHaveBeenCalledWith("a1");
+      expect(stub.mutations()).toHaveLength(0);
+    });
+
+    it("a knowledge change on such an agent is refused the same way", async () => {
+      const stub = stubRun({ read: readAgent });
+      const { update } = tools({ run: stub.run, readStoredToolIds: async () => ["perplexity", "hidden-agent"] });
+      const out = await exec(update, { agentId: "a1", changes: { knowledge: { settings: { logging: true } } } });
+      expect(out).toEqual({ type: "sidekick_error", result: HIDDEN_PARTS_MESSAGE });
+      expect(stub.mutations()).toHaveLength(0);
+    });
+
+    it("when every stored id is in the read, the change goes through", async () => {
+      const stub = stubRun({ read: readAgent });
+      const { update } = tools({ run: stub.run, readStoredToolIds: async () => ["perplexity"] });
+      const out = await exec(update, { agentId: "a1", changes: { tools: { disable: ["perplexity"] } } });
+      expect(out).toMatchObject({ type: "sidekick_changed", changed: ["tools"] });
+      const [mutation] = stub.mutations();
+      expect(mutation?.variables).toEqual({ id: "a1", tools: "[]" });
+    });
+
+    it("a patch without tools does not run the lookup", async () => {
+      const stub = stubRun({ read: readAgent });
+      const readStoredToolIds = jest.fn(async () => ["perplexity", "hidden-agent"]);
+      const { update } = tools({ run: stub.run, readStoredToolIds });
+      const out = await exec(update, { agentId: "a1", changes: { instructions: "Be brief." } });
+      expect(out.type).toBe("sidekick_changed");
+      expect(readStoredToolIds).not.toHaveBeenCalled();
+    });
+  });
+
+  it("an access change sends the existing team grants back unchanged", async () => {
+    const stub = stubRun({
+      read: () => ({
+        data: {
+          agentById: {
+            id: "a1",
+            name: "Helper",
+            rights_mode: "users",
+            RBAC: { type: "users", users: [{ id: "7", rights: "write" }], roles: [], teams: [{ id: "t1", rights: "read" }] },
+          },
+        },
+      }),
+    });
+    const { update } = tools({ run: stub.run });
+    await exec(update, { agentId: "a1", changes: { access: { rights_mode: "users", users: [{ id: "7", rights: "write" }, { id: "9", rights: "read" }] } } });
+    const [mutation] = stub.mutations();
+    expect(mutation?.variables?.RBAC).toEqual({
+      users: [{ id: "7", rights: "write" }, { id: "9", rights: "read" }],
+      roles: [],
+      teams: [{ id: "t1", rights: "read" }],
+    });
+  });
+
   describe("alwaysAskWhen", () => {
     const both = ["tool-sidekick_agent_update", "tool-sidekick_agent_update:a1"];
     it("is true for an access change even when both allow keys are present", () => {
@@ -150,6 +227,52 @@ describe("sidekick_agent_create", () => {
     expect(out.type === "sidekick_changed" && out.changed).toEqual(["name", "instructions"]);
   });
 
+  it("has no teams to carry: the create sends none, and a follow-up access change sends an empty team list", async () => {
+    const stub = stubRun({
+      create: () => ({ data: { agentsCreateOne: { item: { id: "new-1", name: "Helper" } } } }),
+      read: () => ({
+        data: {
+          agentById: {
+            id: "new-1",
+            name: "Helper",
+            rights_mode: "private",
+            RBAC: { type: "private", users: [{ id: String(user.id), rights: "write" }], roles: [], teams: [] },
+          },
+        },
+      }),
+    });
+    const { create } = tools({ run: stub.run });
+    const out = await exec(create, { changes: { name: "Helper", access: { rights_mode: "users", users: [{ id: "9", rights: "read" }] } } });
+    expect(out.type).toBe("sidekick_changed");
+    const [created, updated] = stub.mutations();
+    expect(created?.variables?.RBAC).toEqual({ users: [{ id: String(user.id), rights: "write" }], roles: [] });
+    expect(updated?.variables?.RBAC).toEqual({
+      users: [{ id: "9", rights: "read" }, { id: String(user.id), rights: "write" }],
+      roles: [],
+      teams: [],
+    });
+  });
+
+  it("does not run the stored-tools lookup when the new agent gets tools", async () => {
+    const readStoredToolIds = jest.fn(async () => ["hidden-agent"]);
+    const calls: Call[] = [];
+    const run = jest.fn(async (_user: unknown, source: string, variables?: Record<string, unknown>) => {
+      calls.push({ source, variables });
+      if (source.includes("agentsCreateOne")) return { data: { agentsCreateOne: { item: { id: "new-1", name: "Helper" } } } } as any;
+      if (source.includes("agentsUpdateOneById")) return { data: { agentsUpdateOneById: { item: { id: "new-1" } } } } as any;
+      if (source.includes("agentById")) return { data: { agentById: { id: "new-1", name: "Helper", tools: [] } } } as any;
+      if (source.includes("tools(")) {
+        return { data: { tools: { items: [{ id: "perplexity", name: "Perplexity", category: "web", type: "function", config: [] }] } } } as any;
+      }
+      return { data: null } as any;
+    });
+    const { create } = tools({ run, readStoredToolIds });
+    const out = await exec(create, { changes: { name: "Helper", tools: { enable: ["perplexity"] } } });
+    expect(out).toMatchObject({ type: "sidekick_changed", action: "created", changed: ["name", "tools"] });
+    expect(readStoredToolIds).not.toHaveBeenCalled();
+    expect(calls.filter((c) => c.source.includes("agentsUpdateOneById"))).toHaveLength(1);
+  });
+
   it("returns sidekick_error with the first message when the create fails", async () => {
     const stub = stubRun({ create: () => ({ data: null, errors: [{ message: "Name taken" }] }) });
     const { create } = tools({ run: stub.run });
@@ -168,6 +291,10 @@ describe("sidekick_agent_create", () => {
 describe("documents and access mapping", () => {
   it("the copied editor documents are valid GraphQL", () => {
     for (const doc of [GET_AGENT_EDITOR, UPDATE_AGENT_EDITOR, CREATE_AGENT]) expect(() => parse(doc)).not.toThrow();
+  });
+
+  it("the agent read selects the team grants", () => {
+    expect(GET_AGENT_EDITOR.replace(/\s+/g, " ")).toContain("teams { id rights }");
   });
 
   // The messages validateWriteAccess throws in src/graphql/mutations/index.ts.

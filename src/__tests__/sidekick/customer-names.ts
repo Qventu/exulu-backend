@@ -1,5 +1,6 @@
 /**
- * Guards text shipped under ee/sidekick/ against customer names. The company
+ * Guards text shipped under ee/sidekick/ against customer names. Kept under
+ * src/__tests__ so the list itself never ships in the npm package. The company
  * name OPEN is matched case-sensitively, so the ordinary word "open" passes;
  * the other names are matched case-insensitively.
  */

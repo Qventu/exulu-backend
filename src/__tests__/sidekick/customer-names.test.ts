@@ -12,12 +12,13 @@ describe("findCustomerName", () => {
 });
 
 describe("ee/sidekick source", () => {
-  // The name list lives in this test-only directory so it is never bundled.
-  const root = join(__dirname, "..");
+  // The name list lives under src/__tests__, which the npm package does not
+  // ship (package.json "files" publishes ee/ but not src/).
+  const root = join(__dirname, "..", "..", "..", "ee", "sidekick");
   const sourceFiles = (dir: string): string[] =>
     readdirSync(dir).flatMap((name) => {
       const path = join(dir, name);
-      if (statSync(path).isDirectory()) return path === __dirname ? [] : sourceFiles(path);
+      if (statSync(path).isDirectory()) return sourceFiles(path);
       return name.endsWith(".ts") && !name.endsWith(".test.ts") ? [path] : [];
     });
 

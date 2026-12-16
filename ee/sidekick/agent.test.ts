@@ -13,7 +13,7 @@ import {
   SIDEKICK_PROMPT,
 } from "./agent";
 import { parseSidekickContext, sidekickContextPrompt } from "./context";
-import { findCustomerName } from "./__tests__/customer-names";
+import { findCustomerName } from "@SRC/__tests__/sidekick/customer-names";
 
 const withUploads = {
   workers: { enabled: false },
@@ -132,6 +132,10 @@ describe("collectSidekickTools", () => {
     expect(collectSidekickTools(undefined, {})).toEqual([]);
   });
 
+  it("returns the four Sidekick tools when the id comes in upper case", () => {
+    expect(collectSidekickTools({ id: SIDEKICK_AGENT_ID.toUpperCase() } as any, {})).toHaveLength(4);
+  });
+
   it("returns the four Sidekick tools for the Sidekick", () => {
     const tools = collectSidekickTools(buildSidekickAgent(withoutUploads), { approvedTools: [], context: { route: "/agents" } });
     expect(tools.map((t) => t.id).sort()).toEqual(
@@ -170,6 +174,50 @@ describe("parseSidekickContext", () => {
 
   it("rejects an unknown entity type", () => {
     expect(parseSidekickContext({ route: "/agents", entity: { type: "user", id: "1" } })).toBeUndefined();
+  });
+
+  it("cuts an over-long label to 200 characters and keeps the rest of the context", () => {
+    const out = parseSidekickContext({
+      route: "/agents/edit/a1",
+      entity: { type: "agent", id: "a1", label: "L".repeat(500) },
+      dirty: [{ type: "agent", id: "a1" }],
+      language: "de",
+    });
+    expect(out).toEqual({
+      route: "/agents/edit/a1",
+      entity: { type: "agent", id: "a1", label: "L".repeat(200) },
+      dirty: [{ type: "agent", id: "a1" }],
+      language: "de",
+    });
+  });
+
+  it("cuts an over-long route, id, language and dirty list to their limits", () => {
+    const out = parseSidekickContext({
+      route: "/" + "r".repeat(800),
+      entity: { type: "skill", id: "i".repeat(300) },
+      dirty: Array.from({ length: 60 }, (_, i) => ({ type: "agent", id: `a${i}` })),
+      language: "x".repeat(50),
+    });
+    expect(out?.route).toHaveLength(500);
+    expect(out?.entity?.id).toHaveLength(200);
+    expect(out?.dirty).toHaveLength(50);
+    expect(out?.dirty?.[0]).toEqual({ type: "agent", id: "a0" });
+    expect(out?.language).toHaveLength(35);
+  });
+
+  it("still rejects structurally invalid input without throwing", () => {
+    for (const raw of [
+      { route: "" },
+      { route: 5 },
+      { route: "/a", entity: { type: "agent" } },
+      { route: "/a", entity: { type: "agent", id: "a1", label: 3 } },
+      { route: "/a", dirty: "a1" },
+      { route: "/a", language: "" },
+      null,
+    ]) {
+      expect(() => parseSidekickContext(raw)).not.toThrow();
+      expect(parseSidekickContext(raw)).toBeUndefined();
+    }
   });
 });
 

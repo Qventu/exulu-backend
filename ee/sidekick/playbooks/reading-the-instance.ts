@@ -60,7 +60,7 @@ export const READ_QUERIES: ReadQuery[] = [
   }
   toolCategories
 }`,
-    variables: { search: "email", limit: 50, page: 1 },
+    variables: { search: "email", limit: 50, page: 0 },
   },
   {
     title: "Skills",
@@ -190,7 +190,7 @@ Before you propose a new agent, skill, knowledge base or memory base, look for o
 - Secret fields are never returned. Do not select \`value\` on variables; if you ever select \`value\` anywhere, select \`encrypted\` beside it or the query is refused.
 - Results are cut at 40,000 characters. When that happens \`data\` is null and \`truncated\` is true, but \`result\` still holds the first 40,000 characters: check whether what you need is already there before you ask again. Otherwise ask again for fewer fields or a smaller page (\`limit\`), and page with \`page\`.
 - An access error means the user may not see that thing. Do not try to get around it; tell the user what you could not read and who could help (an administrator).
-- Lists come in pages. Start with a page of 20 and read further pages only when you need them.
+- Lists come in pages. Start with a page of 20 and read further pages only when you need them. The \`tools\` list counts pages from 0 (its first page is \`page: 0\`), while every other list counts from 1.
 - Filters on lists are an array of conditions that all must hold, for example \`[{ "name": { "contains": "offer" } }]\`. Searching by name is the reliable filter.
 
 ## Talking about what you found

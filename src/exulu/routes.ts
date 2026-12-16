@@ -76,7 +76,7 @@ import type { STATISTICS_LABELS } from "@EXULU_TYPES/statistics.ts";
 import { updateStatistic } from "./statistics.ts";
 import { recordAdoptionDay, type AdoptionSession } from "./adoption";
 import { sessionOptimizationLicensed } from "@EE/session-optimization/licence";
-import { isSidekickLicensed, SIDEKICK_AGENT_ID } from "@EE/sidekick/access";
+import { isSidekickAgentId, isSidekickLicensed, SIDEKICK_AGENT_ID } from "@EE/sidekick/access";
 import { parseSidekickContext, sidekickContextPrompt } from "@EE/sidekick/context";
 import { sidekickRunGate, sidekickSessionGate } from "@EE/sidekick/gates";
 import { recordLedgerStatistics, snapshotSafely } from "./optimization-ledger.ts";
@@ -976,7 +976,7 @@ export const createExpressRoutes = async (
       // Where the user is in the app, sent by the Sidekick panel; read for the
       // Sidekick only and added to this turn's instructions.
       const sidekickContext =
-        agent.id === SIDEKICK_AGENT_ID ? parseSidekickContext(req.body?.sidekickContext) : undefined;
+        isSidekickAgentId(agent.id) ? parseSidekickContext(req.body?.sidekickContext) : undefined;
       const sidekickPrompt = sidekickContextPrompt(sidekickContext);
 
       let resolved: Awaited<ReturnType<typeof resolveModel>>;
@@ -1221,7 +1221,7 @@ export const createExpressRoutes = async (
               if (responseMessage?.parts?.length) {
                 await markSessionAnswered(db, headers.session as string, responseMessage.parts.some(isPendingApprovalToolPart));
                 // Sidekick sessions are not adoption of the platform's agents.
-                if (adoptionSession && agent.id !== SIDEKICK_AGENT_ID) {
+                if (adoptionSession && !isSidekickAgentId(agent.id)) {
                   void recordAdoptionDay(db, {
                     user, session: adoptionSession, agent: agent.id, guest: isGuestTurn,
                     failed: streamFailed || isAborted, request: message, answer: responseMessage,

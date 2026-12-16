@@ -4,7 +4,7 @@ import { createSDL } from "@SRC/graphql/schemas/index";
 import { rolesSchema } from "@EE/schemas";
 import { addCoreFields, coreSchemas } from "@SRC/postgres/core-schema";
 
-import { findCustomerName } from "./__tests__/customer-names";
+import { findCustomerName } from "@SRC/__tests__/sidekick/customer-names";
 import { createSidekickPlaybookTool, type SidekickPlaybookOutput } from "./playbook-tool";
 import { PLAYBOOKS } from "./playbooks";
 import { READ_QUERIES } from "./playbooks/reading-the-instance";
@@ -96,6 +96,24 @@ describe("playbook content", () => {
 });
 
 describe("reading-the-instance queries", () => {
+  // The tools resolver pages from 0 (start = page * limit in
+  // src/graphql/schemas/index.ts); the generated *Pagination resolvers page
+  // from 1 (offset (page - 1) * limit in src/graphql/resolvers/index.ts).
+  it("the tools example asks for the first page, page 0", () => {
+    const tools = READ_QUERIES.find((q) => q.query.includes("tools("));
+    expect(tools?.variables?.page).toBe(0);
+    expect(PLAYBOOKS["reading-the-instance"].body).toMatch(/`tools` list counts pages from 0/);
+  });
+
+  it("every *Pagination example starts at page 1", () => {
+    const paginated = READ_QUERIES.filter((q) => /Pagination\(/.test(q.query));
+    expect(paginated.length).toBeGreaterThan(4);
+    for (const q of paginated) {
+      const page = q.variables?.page ?? Number(q.query.match(/Pagination\(page: (\d+)/)?.[1]);
+      expect([q.title, page]).toEqual([q.title, 1]);
+    }
+  });
+
   it.each(READ_QUERIES.map((q) => [q.title, q.query]))("%s passes the read tool's query check", (_title, query) => {
     expect(assertQueryOnly(query)).toEqual({ ok: true });
   });

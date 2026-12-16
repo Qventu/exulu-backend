@@ -80,6 +80,50 @@ describe("sidekickRunGate", () => {
   });
 });
 
+/** The Sidekick id as a caller might send it: Postgres treats all three as the same uuid. */
+const UPPER = SIDEKICK_AGENT_ID.toUpperCase();
+const MIXED = "51DEC1c0-0000-4000-8000-000000000001";
+
+describe("Sidekick id in upper or mixed case", () => {
+  it.each([UPPER, MIXED])("the run gate applies to %s", (id) => {
+    expect(sidekickRunGate({ agentId: id, user: makeUser("read"), publicSurface: false, overrideModelId: "m" })).toEqual({
+      ok: false,
+      status: 403,
+      detail: SIDEKICK_NO_ACCESS,
+    });
+  });
+
+  it.each([UPPER, MIXED])("hidesSidekick, refuseSidekickJob and withoutSidekick treat %s as the Sidekick", async (id) => {
+    expect(hidesSidekick(id, makeUser("read"))).toBe(true);
+    expect(() => refuseSidekickJob(id, "a routine")).toThrow(/Sidekick/);
+    const load = jest.fn(async (x: string) => ({ id: x }));
+    await expect(withoutSidekick(load)(id)).resolves.toBeUndefined();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it.each([UPPER, MIXED])("the session gate binds %s both ways", (id) => {
+    expect(sidekickSessionGate({ agentId: id, sessionAgentId: SIDEKICK_AGENT_ID, hasSession: true })).toEqual({ ok: true });
+    expect(sidekickSessionGate({ agentId: "another", sessionAgentId: id, hasSession: true })).toMatchObject({ ok: false, status: 403 });
+  });
+
+  it.each([UPPER, MIXED])("the session write refusal applies to %s", (id) => {
+    expect(sidekickSessionWriteRefusal({ table: "agent_sessions", agent: id, user: makeUser("read") })).toBe(SIDEKICK_NO_ACCESS);
+  });
+
+  it("no Sidekick id comparison in the wired files uses === or !==", () => {
+    for (const path of [
+      "ee/sidekick/gates.ts",
+      "ee/sidekick/agent.ts",
+      "src/mcp/index.ts",
+      "src/exulu/agent-as-tool.ts",
+      "src/exulu/routes.ts",
+      "src/graphql/schemas/index.ts",
+    ]) {
+      expect([path, /[!=]==\s*SIDEKICK_AGENT_ID|SIDEKICK_AGENT_ID\s*[!=]==/.test(read(path))]).toEqual([path, false]);
+    }
+  });
+});
+
 describe("hidesSidekick", () => {
   it("hides the Sidekick from an ineligible user only", () => {
     expect(hidesSidekick(SIDEKICK_AGENT_ID, makeUser("read"))).toBe(true);
@@ -205,7 +249,7 @@ describe("wiring: agent run route", () => {
 
   it("reads sidekickContext only for the Sidekick and hands it to generation", () => {
     expect(runRoute).toContain(
-      "agent.id === SIDEKICK_AGENT_ID ? parseSidekickContext(req.body?.sidekickContext) : undefined",
+      "isSidekickAgentId(agent.id) ? parseSidekickContext(req.body?.sidekickContext) : undefined",
     );
     expect(runRoute).toContain("sidekickContextPrompt(sidekickContext)");
     expect(runRoute.split("generateStream({")[1]!.split("});")[0]).toContain("sidekickContext,");
@@ -213,7 +257,7 @@ describe("wiring: agent run route", () => {
   });
 
   it("records no adoption for the Sidekick", () => {
-    expect(runRoute).toContain("if (adoptionSession && agent.id !== SIDEKICK_AGENT_ID) {");
+    expect(runRoute).toContain("if (adoptionSession && !isSidekickAgentId(agent.id)) {");
   });
 
   it("gates the compaction route before it summarises", () => {
@@ -250,7 +294,7 @@ describe("wiring: other entry points", () => {
   it("MCP answers 404 for the Sidekick before loading or configuring it", () => {
     const mcp = read("src/mcp/index.ts");
     const route = mcp.split('express.post("/mcp/:agent"')[1]!;
-    const refusal = route.indexOf("req.params.agent === SIDEKICK_AGENT_ID");
+    const refusal = route.indexOf("isSidekickAgentId(req.params.agent)");
     expect(refusal).toBeGreaterThan(0);
     expect(refusal).toBeLessThan(route.indexOf("exuluApp.get().agent(req.params.agent)"));
     expect(route.slice(refusal, refusal + 200)).toContain("res.status(404)");
@@ -275,11 +319,11 @@ describe("wiring: other entry points", () => {
   it("the tools resolver never offers the Sidekick as an agent tool", () => {
     const schemas = read("src/graphql/schemas/index.ts");
     const resolver = schemas.split('resolvers.Query["tools"]')[1]!.split("createAgentTool(")[0]!;
-    expect(resolver).toContain("agent.id !== SIDEKICK_AGENT_ID");
+    expect(resolver).toContain("!isSidekickAgentId(agent.id)");
   });
 
   it("createAgentTool returns nothing for the Sidekick", () => {
-    expect(read("src/exulu/agent-as-tool.ts")).toContain("if (!agent || agent.id === SIDEKICK_AGENT_ID) {");
+    expect(read("src/exulu/agent-as-tool.ts")).toContain("if (!agent || isSidekickAgentId(agent.id)) {");
   });
 
   it("routine and eval jobs refuse the Sidekick", () => {

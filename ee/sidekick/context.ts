@@ -10,20 +10,27 @@ import type { SidekickContext } from "./agent-changes";
 
 const entityType = z.enum(["agent", "skill", "context", "routine", "eval_set"]);
 
-export const sidekickContextSchema: z.ZodType<SidekickContext> = z.object({
-  route: z.string().min(1).max(500),
+/**
+ * A string cut to `max` characters. Too long is not broken: one over-long
+ * field (a long agent name as the label, say) must not cost the turn its
+ * route, language and unsaved-edit list.
+ */
+const capped = (max: number, min = 0) => z.string().min(min).transform((value) => value.slice(0, max));
+
+export const sidekickContextSchema: z.ZodType<SidekickContext, unknown> = z.object({
+  route: capped(500, 1),
   entity: z
     .object({
       type: entityType,
-      id: z.string().min(1).max(200),
-      label: z.string().max(200).optional(),
+      id: capped(200, 1),
+      label: capped(200).optional(),
     })
     .optional(),
   dirty: z
-    .array(z.object({ type: entityType, id: z.string().min(1).max(200) }))
-    .max(50)
+    .array(z.object({ type: entityType, id: capped(200, 1) }))
+    .transform((list) => list.slice(0, 50))
     .optional(),
-  language: z.string().min(1).max(35).optional(),
+  language: capped(35, 1).optional(),
 });
 
 /** The parsed context, or undefined when it is missing or invalid. Never throws. */

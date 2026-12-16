@@ -143,6 +143,54 @@ describe("applyAgentChanges", () => {
   });
 });
 
+describe("applyAgentChanges access", () => {
+  const current = {
+    id: "a1",
+    rights_mode: "users",
+    RBAC: {
+      type: "users",
+      users: [{ id: "7", rights: "write" }],
+      roles: [{ id: "r1", rights: "read" }],
+      teams: [{ id: "t1", rights: "write" }],
+    },
+  };
+
+  it("a users-only change keeps the roles and the teams", () => {
+    const out = applyAgentChanges(current, {
+      access: { rights_mode: "users", users: [{ id: "7", rights: "write" }, { id: "8", rights: "read" }] },
+    });
+    expect(out.patch.RBAC.users).toEqual([{ id: "7", rights: "write" }, { id: "8", rights: "read" }]);
+    expect(out.patch.RBAC.roles).toEqual([{ id: "r1", rights: "read" }]);
+    expect(out.patch.RBAC.teams).toEqual([{ id: "t1", rights: "write" }]);
+    expect(out.changed).toEqual(["access"]);
+  });
+
+  it("a roles-only change keeps the users and the teams", () => {
+    const out = applyAgentChanges(current, { access: { rights_mode: "roles", roles: [{ id: "r2", rights: "write" }] } });
+    expect(out.patch.rights_mode).toBe("roles");
+    expect(out.patch.RBAC.users).toEqual([{ id: "7", rights: "write" }]);
+    expect(out.patch.RBAC.roles).toEqual([{ id: "r2", rights: "write" }]);
+    expect(out.patch.RBAC.teams).toEqual([{ id: "t1", rights: "write" }]);
+  });
+
+  it("the RBAC patch has exactly users, roles and teams", () => {
+    const out = applyAgentChanges(current, { access: { rights_mode: "users", users: [] } });
+    expect(Object.keys(out.patch.RBAC).sort()).toEqual(["roles", "teams", "users"]);
+  });
+
+  it("an agent read without teams sends an empty team list", () => {
+    const out = applyAgentChanges({ id: "a1", rights_mode: "private", RBAC: { users: [] } }, {
+      access: { rights_mode: "users", users: [{ id: "7", rights: "write" }] },
+    });
+    expect(out.patch.RBAC).toEqual({ users: [{ id: "7", rights: "write" }], roles: [], teams: [] });
+  });
+
+  it("a rights_mode-only change sends no RBAC", () => {
+    const out = applyAgentChanges(current, { access: { rights_mode: "public" } });
+    expect(out.patch).toEqual({ rights_mode: "public" });
+  });
+});
+
 describe("touchesAccess", () => {
   it("is false for an instructions change", () => expect(touchesAccess({ instructions: "x" })).toBe(false));
   it("is true for a guest access change", () => expect(touchesAccess({ guest_access: { enabled: true } })).toBe(true));

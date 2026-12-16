@@ -4,7 +4,7 @@
  */
 import type { User } from "@EXULU_TYPES/models/user";
 
-import { canUseSidekick, SIDEKICK_AGENT_ID } from "./access";
+import { canUseSidekick, isSidekickAgentId } from "./access";
 
 export type SidekickRunGateResult = { ok: true; modelId?: string } | { ok: false; status: 403 | 400; detail: string };
 
@@ -18,7 +18,7 @@ export const sidekickRunGate = (input: {
   overrideModelId?: string;
   recommendedModel?: string;
 }): SidekickRunGateResult => {
-  if (input.agentId !== SIDEKICK_AGENT_ID) return { ok: true };
+  if (!isSidekickAgentId(input.agentId)) return { ok: true };
   if (input.publicSurface || !canUseSidekick(input.user)) {
     return { ok: false, status: 403, detail: SIDEKICK_NO_ACCESS };
   }
@@ -29,18 +29,18 @@ export const sidekickRunGate = (input: {
 
 /** agentById / agentByIds: the Sidekick is invisible to anyone who may not use it. */
 export const hidesSidekick = (agentId: string | undefined, user?: User): boolean =>
-  agentId === SIDEKICK_AGENT_ID && !canUseSidekick(user);
+  isSidekickAgentId(agentId) && !canUseSidekick(user);
 
 /** Background runs (routines, evals): the Sidekick only ever answers a person in the app. */
 export const refuseSidekickJob = (agentId: string | undefined, job: string): void => {
-  if (agentId === SIDEKICK_AGENT_ID) throw new Error(`The Sidekick cannot run as part of ${job}.`);
+  if (isSidekickAgentId(agentId)) throw new Error(`The Sidekick cannot run as part of ${job}.`);
 };
 
 /** Wraps an agent loader so the Sidekick is never found (channels). */
 export const withoutSidekick =
   <T>(load: (id: string) => Promise<T | undefined>) =>
   async (id: string): Promise<T | undefined> =>
-    id === SIDEKICK_AGENT_ID ? undefined : load(id);
+    isSidekickAgentId(id) ? undefined : load(id);
 
 /**
  * A session is bound to its agent for the Sidekick in both directions: a
@@ -54,8 +54,8 @@ export const sidekickSessionGate = (input: {
   hasSession: boolean;
 }): { ok: true } | { ok: false; status: 403; detail: string } => {
   if (!input.hasSession) return { ok: true };
-  const runsSidekick = input.agentId === SIDEKICK_AGENT_ID;
-  const sessionIsSidekick = input.sessionAgentId === SIDEKICK_AGENT_ID;
+  const runsSidekick = isSidekickAgentId(input.agentId);
+  const sessionIsSidekick = isSidekickAgentId(input.sessionAgentId);
   if (runsSidekick !== sessionIsSidekick) return { ok: false, status: 403, detail: SIDEKICK_NO_ACCESS };
   return { ok: true };
 };
@@ -66,6 +66,6 @@ export const sidekickSessionGate = (input: {
  * refusal text, or null when the write may go ahead.
  */
 export const sidekickSessionWriteRefusal = (input: { table: string; agent?: unknown; user?: User }): string | null =>
-  input.table === "agent_sessions" && input.agent === SIDEKICK_AGENT_ID && !canUseSidekick(input.user)
+  input.table === "agent_sessions" && isSidekickAgentId(input.agent) && !canUseSidekick(input.user)
     ? SIDEKICK_NO_ACCESS
     : null;

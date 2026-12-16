@@ -375,7 +375,10 @@ export const applyAgentChanges = (
     const nextUsers = c.access.users ? normalizeGrants(c.access.users) : users;
     const nextRoles = c.access.roles ? normalizeGrants(c.access.roles) : roles;
     if (!same(sortedGrants(nextUsers), sortedGrants(users)) || !same(sortedGrants(nextRoles), sortedGrants(roles))) {
-      patch.RBAC = { users: nextUsers, roles: nextRoles };
+      // The RBAC update replaces every grant kind it is given and deletes the
+      // ones left out, so the team grants (which the Sidekick does not
+      // change) go back exactly as they are.
+      patch.RBAC = { users: nextUsers, roles: nextRoles, teams: normalizeGrants(current.RBAC?.teams) };
     }
     if ("rights_mode" in patch || "RBAC" in patch) changed.add("access");
   }

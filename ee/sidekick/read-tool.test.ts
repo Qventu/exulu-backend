@@ -57,7 +57,7 @@ describe("redactSecrets", () => {
     expect(redactSecrets({ v: { value: "s", encrypted: false } })).toEqual({ v: { value: "s", encrypted: false } });
   });
   it("removes every listed secret key", () => {
-    const keys = ["guest_password_hash", "password_hash", "password", "anthropic_token", "secret", "signing_secret", "apikey", "temporary_token", "verify_token", "secrets"];
+    const keys = ["guest_password_hash", "password_hash", "password", "anthropic_token", "secret", "signing_secret", "apikey", "temporary_token", "verify_token", "secrets", "webhook_url", "signing_secret_once"];
     expect(redactSecrets(Object.fromEntries(keys.map((k) => [k, "x"]).concat([["keep", "y"]])))).toEqual({ keep: "y" });
   });
 });
@@ -75,6 +75,28 @@ describe("sidekick_read execute", () => {
     const run = jest.fn().mockResolvedValue({ data: { a: { password: "p", n: 1 } } });
     const out = await exec(createSidekickReadTool({ run }), { query: "{ a { n } }" });
     expect(out).toEqual({ type: "sidekick_read", data: { a: { n: 1 } }, truncated: false, result: '{"a":{"n":1}}' });
+  });
+  it("withholds a routine trigger's webhook URL and one-time signing secret", async () => {
+    // WorkflowTrigger.webhook_url is `${BACKEND}/webhooks/routine/${secret}`.
+    const trigger = {
+      id: "t1",
+      type: "webhook",
+      webhook_url: "https://imp.example.com/webhooks/routine/abc123secret",
+      has_webhook: true,
+      has_signing_secret: true,
+      signing_secret_once: "whsec_fresh",
+    };
+    const run = jest.fn().mockResolvedValue({ data: { workflowTriggers: [trigger] } });
+    const out = await exec(createSidekickReadTool({ run }), {
+      query: "{ workflowTriggers(workflow: \"w1\") { id type webhook_url has_webhook has_signing_secret signing_secret_once } }",
+    });
+    expect(out).toMatchObject({
+      type: "sidekick_read",
+      data: { workflowTriggers: [{ id: "t1", type: "webhook", has_webhook: true, has_signing_secret: true }] },
+    });
+    if (out.type !== "sidekick_read") return;
+    expect(out.result).not.toContain("abc123secret");
+    expect(out.result).not.toContain("whsec_fresh");
   });
   it("turns GraphQL errors into sidekick_error with the first message", async () => {
     const run = jest.fn().mockResolvedValue({ errors: [{ message: "boom" }, { message: "two" }] });

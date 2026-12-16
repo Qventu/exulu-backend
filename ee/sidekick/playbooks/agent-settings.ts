@@ -71,14 +71,14 @@ ${knowledgeSettingLines}
 ## Access
 - \`access.rights_mode\` ("Access"): \`"private"\` (only the owner), \`"users"\` (shared with named users), \`"roles"\` (shared with roles) or \`"public"\` (everyone in the workspace).
 - \`access.users\` / \`access.roles\`: lists of \`{ id, rights }\` with rights \`"read"\` (may use the agent) or \`"write"\` (may also change it). A list you send replaces that list; one you leave out is kept. When you change the user list, keep the current user's own write grant, or they lose the right to change the agent.
-- Sharing with a team is not available for agents in this release.
+- Sharing with a team is not available for agents in this release. Team grants the agent already has are kept when you change users or roles.
 
 ## Guest access
 - \`guest_access: { enabled, mode }\` ("Guest access", "Access mode"): makes the agent usable by people without an account. \`mode: "public"\` is "Public" (anyone with the link, no sign-in); \`mode: "email"\` is "Login" (guests sign in with their email; new guests register with a code sent by email, so email sending must be set up on the instance, while people who already have an account can sign in without it). Password mode is not available through you; if the agent is set to password mode, pass a mode when you switch guest access on.
 - Before switching it on, tell the user that the agent's name, description and avatar become publicly listed, that guests can read whatever the agent's knowledge contains, and that a budget is strongly recommended (set on the Guest access section by someone with budget rights).
 
-## Known limitation: sub-agents the user cannot see
-Changing \`tools\` or \`knowledge\` rewrites the agent's whole tool list from what the current user can read. A sub-agent the user cannot see is dropped from the agent. The agent editor's Save behaves the same way. Before such a change on an agent that has sub-agents, mention this, and suggest that someone who can see all of them makes the change if that matters.
+## Known limitation: parts the user cannot see
+Changing \`tools\` or \`knowledge\` rewrites the agent's whole tool list from what the current user can read. When the agent uses a part the user cannot see (for example a sub-agent that is not shared with them), the update is refused and nothing is changed, so nothing is dropped. Tell the user that this agent uses parts they cannot see, so its tools and knowledge cannot be changed here, and that an owner of the agent can make the change. Other changes (instructions, access, memory and so on) still work.
 
 ## Out of reach in this release
 Say so plainly and name the place where it is done by hand:

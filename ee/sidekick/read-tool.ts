@@ -27,7 +27,9 @@ export const MAX_READ_CHARS = 40_000;
  * Keys deleted from every result, at any depth. The first six are the brief's
  * list; apikey, temporary_token (users), verify_token and secrets
  * (agent_channels) are the other hidden or secret-holding fields in
- * core-schema.ts and schemas.ts.
+ * core-schema.ts and schemas.ts. WorkflowTrigger.webhook_url embeds the
+ * routine's webhook secret in its path, and signing_secret_once is the
+ * freshly generated signing key.
  */
 const SECRET_KEYS = new Set([
   "guest_password_hash",
@@ -40,6 +42,8 @@ const SECRET_KEYS = new Set([
   "temporary_token",
   "verify_token",
   "secrets",
+  "webhook_url",
+  "signing_secret_once",
 ]);
 
 export type SidekickReadOutput =
