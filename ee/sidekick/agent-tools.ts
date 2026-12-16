@@ -1,0 +1,562 @@
+/**
+ * sidekick_agent_create and sidekick_agent_update: the Sidekick's agent write
+ * tools. Both always ask for approval, and both read and write only as the
+ * acting user through the GraphQL documents the agent editor itself sends, so
+ * the editor's access checks and validation apply unchanged.
+ */
+import { z } from "zod";
+
+import { ExuluTool } from "@SRC/exulu/tool";
+import { runGraphqlAs } from "@SRC/graphql/in-process";
+
+import {
+  AGENT_CHANGE_KEYS,
+  AgentChangeError,
+  agentChangesObject,
+  applyAgentChanges,
+  SEARCH_TOOL_ID,
+  touchesAccess,
+  type AgentChangeRefs,
+  type AgentChanges,
+  type AgentToolEntry,
+  type SidekickContext,
+} from "./agent-changes";
+
+export type SidekickChangeOutput =
+  | {
+      type: "sidekick_changed";
+      action: "created" | "updated";
+      resource: { type: "agent"; id: string; label: string };
+      changed: string[];
+      result: string;
+    }
+  | { type: "sidekick_no_access"; result: string }
+  | { type: "sidekick_blocked_unsaved"; resource: { type: string; id: string }; result: string }
+  | { type: "sidekick_error"; result: string };
+
+type Run = typeof runGraphqlAs;
+type ActingUser = Parameters<Run>[0];
+
+/* ---------------------------------------------------------------------------
+ * GraphQL documents. Copied from the frontend agent editor with its feature
+ * flags evaluated as they ship today (AGENT_FIREWALL_SUPPORTED = false,
+ * AGENT_RBAC_TEAMS_SUPPORTED = false, AGENT_IMAGE_UPDATE_SUPPORTED = true):
+ * - AGENT_EDITOR_FIELDS, GET_AGENT_EDITOR, UPDATE_AGENT_EDITOR and
+ *   GET_TOOLS_EDITOR from app/(application)/agents/edit/[id]/queries.ts
+ * - CREATE_AGENT from app/(application)/agents/queries.ts (used by
+ *   agents/components/create-agent-dialog.tsx through useCreateAgent)
+ * ------------------------------------------------------------------------- */
+
+const AGENT_EDITOR_FIELDS = `
+  id
+  name
+  model
+  feedback
+  suggestions_enabled
+  sandbox_enabled
+  max_tool_steps
+  memory
+  memory_config
+  session_optimization
+  instructions
+  welcomemessage
+  welcomemessage_translations
+  defaultagent
+  description
+  active
+  image
+  animation_idle
+  animation_responding
+  tools
+  skills
+  providerName
+  modelName
+  maxContextLength
+  authenticationInformation
+  systemInstructions
+  slug
+  category
+  streaming
+  capabilities {
+    text
+    images
+    files
+    audio
+    video
+  }
+  rights_mode
+  RBAC {
+    type
+    users {
+      id
+      rights
+    }
+    roles {
+      id
+      rights
+    }
+  }
+  createdAt
+  updatedAt
+  guest_access
+  guest_auth_mode
+  guest_has_password
+  guest_cover_image
+  budget
+`;
+
+export const GET_AGENT_EDITOR = `
+  query AgentEditorById($id: ID!) {
+    agentById(id: $id) {
+      ${AGENT_EDITOR_FIELDS}
+    }
+  }
+`;
+
+export const UPDATE_AGENT_EDITOR = `
+  mutation UpdateAgentEditor(
+    $id: ID!
+    $name: String
+    $feedback: Boolean
+    $suggestions_enabled: Boolean
+    $sandbox_enabled: Boolean
+    $max_tool_steps: Float
+    $model: String
+    $description: String
+    $welcomemessage: String
+    $welcomemessage_translations: JSON
+    $defaultagent: Boolean
+    $memory: String
+    $memory_config: JSON
+    $session_optimization: JSON
+    $instructions: String
+    $rights_mode: String
+    $animation_idle: String
+    $animation_responding: String
+    $category: String
+    $tools: JSON
+    $skills: JSON
+    $active: Boolean
+    $RBAC: RBACInput
+    $image: String
+    $guest_access: Boolean
+    $guest_auth_mode: String
+    $guest_password: String
+    $guest_cover_image: String
+  ) {
+    agentsUpdateOneById(
+      input: {
+        name: $name
+        feedback: $feedback
+        suggestions_enabled: $suggestions_enabled
+        sandbox_enabled: $sandbox_enabled
+        max_tool_steps: $max_tool_steps
+        model: $model
+        description: $description
+        welcomemessage: $welcomemessage
+        welcomemessage_translations: $welcomemessage_translations
+        defaultagent: $defaultagent
+        memory: $memory
+        memory_config: $memory_config
+        session_optimization: $session_optimization
+        category: $category
+        instructions: $instructions
+        animation_idle: $animation_idle
+        animation_responding: $animation_responding
+        rights_mode: $rights_mode
+        active: $active
+        tools: $tools
+        skills: $skills
+        RBAC: $RBAC
+        image: $image
+        guest_access: $guest_access
+        guest_auth_mode: $guest_auth_mode
+        guest_password: $guest_password
+        guest_cover_image: $guest_cover_image
+      }
+      id: $id
+    ) {
+      item {
+        id
+        name
+        description
+        feedback
+        suggestions_enabled
+        sandbox_enabled
+        max_tool_steps
+        welcomemessage
+        defaultagent
+        instructions
+        memory
+        memory_config
+        session_optimization
+        category
+        animation_idle
+        animation_responding
+        rights_mode
+        active
+        model
+        image
+        guest_access
+        guest_auth_mode
+        guest_has_password
+        guest_cover_image
+        RBAC {
+          type
+          users {
+            id
+            rights
+          }
+          roles {
+            id
+            rights
+          }
+        }
+      }
+    }
+  }
+`;
+
+export const CREATE_AGENT = `
+  mutation CreateAgentIndex(
+    $name: String!
+    $description: String!
+    $rights_mode: String!
+    $model: String
+    $image: String
+    $RBAC: RBACInput
+  ) {
+    agentsCreateOne(
+      input: {
+        name: $name
+        description: $description
+        rights_mode: $rights_mode
+        model: $model
+        image: $image
+        RBAC: $RBAC
+      }
+    ) {
+      item {
+        id
+        name
+        description
+        rights_mode
+        RBAC {
+          type
+          users {
+            id
+            rights
+          }
+          roles {
+            id
+            rights
+          }
+        }
+        createdAt
+      }
+    }
+  }
+`;
+
+const GET_TOOLS_EDITOR = `
+  query EditorTools($search: String, $category: String, $limit: Int, $page: Int) {
+    tools(search: $search, category: $category, limit: $limit, page: $page) {
+      items {
+        id
+        name
+        category
+        description
+        config
+        type
+      }
+      total
+      page
+      limit
+    }
+  }
+`;
+
+/** Reads used to resolve references as the acting user (not editor documents). */
+const GET_SKILL_NAME = `query SidekickSkillName($id: ID!) { skillById(id: $id) { id name } }`;
+const GET_AGENT_READABLE = `query SidekickAgentReadable($id: ID!) { agentById(id: $id) { id } }`;
+const GET_CONTEXT_IDS = `query SidekickContextIds { contexts { items { id } } }`;
+
+/** Messages the write-access checks in src/graphql/mutations/index.ts throw. */
+const ACCESS_DENIED = /Insufficient (user |role |team )?permissions|Only the creator|Access control error|Only the owners/i;
+
+/** JSON columns the editor sends pre-stringified. */
+const JSON_COLUMNS = new Set(["tools", "skills", "memory_config"]);
+
+const fail = (result: string): SidekickChangeOutput => ({ type: "sidekick_error", result });
+const noAccess = (result: string): SidekickChangeOutput => ({ type: "sidekick_no_access", result });
+
+const fromErrors = (errors: Array<{ message: string }>, fallback: string): SidekickChangeOutput => {
+  const message = errors[0]?.message ?? fallback;
+  return ACCESS_DENIED.test(message) ? noAccess(message) : fail(message);
+};
+
+const toVariables = (id: string, patch: Record<string, any>): Record<string, unknown> => {
+  const variables: Record<string, unknown> = { id };
+  for (const [key, value] of Object.entries(patch)) {
+    variables[key] = JSON_COLUMNS.has(key) && value !== null ? JSON.stringify(value) : value;
+  }
+  return variables;
+};
+
+const unknownChangeKeys = (raw: unknown): string[] =>
+  raw && typeof raw === "object" ? Object.keys(raw).filter((k) => !(AGENT_CHANGE_KEYS as string[]).includes(k)) : [];
+
+const zodMessage = (error: z.ZodError): string =>
+  error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ");
+
+const idsOf = (value: unknown): Set<string> => {
+  let list = value;
+  if (typeof list === "string") {
+    try {
+      list = JSON.parse(list);
+    } catch {
+      list = [];
+    }
+  }
+  return new Set((Array.isArray(list) ? list : []).map((e: any) => String(e?.id)));
+};
+
+/**
+ * Resolves, as the acting user, what the pure step needs: catalog entries for
+ * tools to add, names of skills to attach, the knowledge base ids. Returns an
+ * output instead when a reference is not readable.
+ */
+const resolveRefs = async (
+  run: Run,
+  user: ActingUser,
+  current: Record<string, any>,
+  c: AgentChanges,
+): Promise<{ refs: AgentChangeRefs } | { output: SidekickChangeOutput }> => {
+  const refs: AgentChangeRefs = {};
+  const presentTools = idsOf(current.tools);
+
+  const toAdd = (c.tools?.enable ?? []).filter((id) => !presentTools.has(id));
+  const needsSearchEntry = !!c.knowledge && !presentTools.has(SEARCH_TOOL_ID);
+  if (toAdd.length || needsSearchEntry) {
+    const catalog = await run(user, GET_TOOLS_EDITOR, { limit: 1000 });
+    if (catalog.errors?.length) return { output: fromErrors(catalog.errors, "Could not read the tool list.") };
+    const items = ((catalog.data?.tools as any)?.items ?? []) as any[];
+    refs.tools = {};
+    for (const id of needsSearchEntry ? [...toAdd, SEARCH_TOOL_ID] : toAdd) {
+      const item = items.find((t) => t?.id === id);
+      if (!item) continue; // applyAgentChanges reports it as unknown
+      if (item.category === "sidekick") return { output: fail(`${id} belongs to the Sidekick and cannot be added to an agent.`) };
+      if (item.type === "agent") {
+        const readable = await run(user, GET_AGENT_READABLE, { id });
+        if (readable.errors?.length || !readable.data?.agentById) return { output: noAccess(`You have no access to the agent ${id}.`) };
+      }
+      const entry: AgentToolEntry = {
+        id: item.id,
+        type: item.type,
+        name: item.name,
+        config: (Array.isArray(item.config) ? item.config : []).map((row: any) => ({ name: row.name, variable: "", type: row.type })),
+      };
+      refs.tools[id] = entry;
+    }
+  }
+
+  const presentSkills = idsOf(current.skills);
+  const toAttach = (c.skills?.attach ?? []).filter((id) => !presentSkills.has(id));
+  if (toAttach.length) {
+    refs.skillNames = {};
+    for (const id of toAttach) {
+      const skill = await run(user, GET_SKILL_NAME, { id });
+      const found = skill.data?.skillById as { name?: string } | null | undefined;
+      if (skill.errors?.length || !found) return { output: noAccess(`You have no access to the skill ${id}, or it does not exist.`) };
+      refs.skillNames[id] = String(found.name ?? id);
+    }
+  }
+
+  if (c.knowledge?.contexts) {
+    const contexts = await run(user, GET_CONTEXT_IDS);
+    if (contexts.errors?.length) return { output: fromErrors(contexts.errors, "Could not read the knowledge bases.") };
+    refs.contextIds = (((contexts.data?.contexts as any)?.items ?? []) as any[]).map((ctx) => String(ctx.id));
+  }
+  return { refs };
+};
+
+const applyOrFail = (
+  current: Record<string, any>,
+  c: AgentChanges,
+  refs: AgentChangeRefs,
+): { patch: Record<string, any>; changed: string[] } | { output: SidekickChangeOutput } => {
+  try {
+    return applyAgentChanges(current, c, refs);
+  } catch (e) {
+    if (e instanceof AgentChangeError) return { output: fail(e.message) };
+    throw e;
+  }
+};
+
+const readAgent = async (
+  run: Run,
+  user: ActingUser,
+  id: string,
+): Promise<{ agent: Record<string, any> } | { output: SidekickChangeOutput }> => {
+  const read = await run(user, GET_AGENT_EDITOR, { id });
+  if (read.errors?.length) return { output: fromErrors(read.errors, "Could not read the agent.") };
+  const agent = read.data?.agentById as Record<string, any> | null | undefined;
+  if (!agent) return { output: noAccess(`You have no access to the agent ${id}, or it does not exist.`) };
+  return { agent };
+};
+
+const CHANGES_DESCRIPTION =
+  "Only the fields to change. tools.enable/disable take shipped tool ids and agent ids (sub-agents). skills.attach/detach take skill ids. knowledge writes the agent's knowledge search: contexts (the knowledge bases to search), glossary (replaces it), settings (by row name).";
+
+export const createSidekickAgentTools = (
+  deps: { approvedTools?: string[]; context?: SidekickContext; run?: Run } = {},
+): ExuluTool[] => {
+  const run = deps.run ?? runGraphqlAs;
+  const approvedTools = deps.approvedTools ?? [];
+
+  const updateInput = z.object({
+    agentId: z.string().min(1).describe("The id of the agent to change."),
+    changes: agentChangesObject.describe(CHANGES_DESCRIPTION),
+  });
+  const createInput = z.object({
+    changes: agentChangesObject
+      .extend({ name: z.string().min(1).describe("The new agent's name.") })
+      .describe(CHANGES_DESCRIPTION + " name is required."),
+  });
+
+  const update = new ExuluTool({
+    id: "sidekick_agent_update",
+    name: "sidekick_agent_update",
+    category: "sidekick",
+    type: "function",
+    config: [],
+    needsApproval: true,
+    alwaysAskWhen: (input) => {
+      const { agentId, changes } = (input ?? {}) as { agentId?: string; changes?: AgentChanges };
+      return touchesAccess(changes ?? {}) || !approvedTools.includes(`tool-sidekick_agent_update:${agentId}`);
+    },
+    description:
+      "Change an existing agent as the current user, after their approval. Send only the fields to change; the change is applied to the agent as it is when approved. Refused when the agent has unsaved edits on screen.",
+    inputSchema: updateInput,
+    execute: async (params: any): Promise<SidekickChangeOutput> => {
+      const { user } = params;
+      if (!user?.id) return fail("Changing an agent requires a signed-in user.");
+      const unknown = unknownChangeKeys(params.changes);
+      if (unknown.length) return fail(`Unknown change keys: ${unknown.join(", ")}. Allowed: ${AGENT_CHANGE_KEYS.join(", ")}.`);
+      const parsed = updateInput.safeParse({ agentId: params.agentId, changes: params.changes });
+      if (!parsed.success) return fail(zodMessage(parsed.error));
+      const { agentId, changes } = parsed.data;
+
+      if (deps.context?.dirty?.some((d) => d.type === "agent" && d.id === agentId)) {
+        return {
+          type: "sidekick_blocked_unsaved",
+          resource: { type: "agent", id: agentId },
+          result: "This agent has unsaved edits on screen. Ask the user to save or discard them first; nothing was changed.",
+        };
+      }
+
+      const read = await readAgent(run, user, agentId);
+      if ("output" in read) return read.output;
+      const resolved = await resolveRefs(run, user, read.agent, changes);
+      if ("output" in resolved) return resolved.output;
+      const applied = applyOrFail(read.agent, changes, resolved.refs);
+      if ("output" in applied) return applied.output;
+
+      const label = String(applied.patch.name ?? read.agent.name ?? agentId);
+      const resource = { type: "agent" as const, id: agentId, label };
+      if (!applied.changed.length) {
+        return { type: "sidekick_changed", action: "updated", resource, changed: [], result: `Agent "${label}" already has these values; nothing was changed.` };
+      }
+      const outcome = await run(user, UPDATE_AGENT_EDITOR, toVariables(agentId, applied.patch));
+      if (outcome.errors?.length) return fromErrors(outcome.errors, "The update failed.");
+      return {
+        type: "sidekick_changed",
+        action: "updated",
+        resource,
+        changed: applied.changed,
+        result: `Updated agent "${label}": ${applied.changed.join(", ")}.`,
+      };
+    },
+  });
+
+  const create = new ExuluTool({
+    id: "sidekick_agent_create",
+    name: "sidekick_agent_create",
+    category: "sidekick",
+    type: "function",
+    config: [],
+    needsApproval: true,
+    alwaysAskWhen: () => true,
+    description:
+      "Create a new agent as the current user, after their approval. It is private to the user, who gets write access. Any further fields in `changes` are applied to the new agent right after.",
+    inputSchema: createInput,
+    execute: async (params: any): Promise<SidekickChangeOutput> => {
+      const { user } = params;
+      if (!user?.id) return fail("Creating an agent requires a signed-in user.");
+      const unknown = unknownChangeKeys(params.changes);
+      if (unknown.length) return fail(`Unknown change keys: ${unknown.join(", ")}. Allowed: ${AGENT_CHANGE_KEYS.join(", ")}.`);
+      const parsed = createInput.safeParse({ changes: params.changes });
+      if (!parsed.success) return fail(zodMessage(parsed.error));
+      const { name, description, model, ...rest } = parsed.data.changes;
+      const creator = { id: String(user.id), rights: "write" as const };
+      const follow: AgentChanges = { ...rest };
+      if (follow.access?.users) {
+        // The creator keeps write access whatever else the change shares.
+        follow.access = { ...follow.access, users: [...follow.access.users.filter((u) => u.id !== creator.id), creator] };
+      }
+      const hasFollow = Object.keys(follow).length > 0;
+
+      // Resolve and validate everything before creating, so a bad change
+      // creates nothing.
+      let refs: AgentChangeRefs = {};
+      if (hasFollow) {
+        const resolved = await resolveRefs(run, user, {}, follow);
+        if ("output" in resolved) return resolved.output;
+        refs = resolved.refs;
+        const dryRun = applyOrFail({}, follow, refs);
+        if ("output" in dryRun) return dryRun.output;
+      }
+
+      const created = await run(user, CREATE_AGENT, {
+        name,
+        description: description ?? "",
+        rights_mode: "private",
+        model,
+        RBAC: { users: [creator], roles: [] },
+      });
+      if (created.errors?.length) return fromErrors(created.errors, "Creating the agent failed.");
+      const item = (created.data?.agentsCreateOne as any)?.item;
+      const id = item?.id != null ? String(item.id) : "";
+      if (!id) return fail("Creating the agent failed: no id was returned.");
+      const resource = { type: "agent" as const, id, label: name };
+
+      const changed = new Set<string>(["name"]);
+      if (description !== undefined) changed.add("description");
+      if (model !== undefined) changed.add("model");
+
+      if (hasFollow) {
+        const partial = (why: string) => fail(`Agent "${name}" was created (id ${id}), but the remaining changes were not applied: ${why}`);
+        const read = await readAgent(run, user, id);
+        if ("output" in read) return partial(read.output.result);
+        const applied = applyOrFail(read.agent, follow, refs);
+        if ("output" in applied) return partial(applied.output.result);
+        if (applied.changed.length) {
+          const outcome = await run(user, UPDATE_AGENT_EDITOR, toVariables(id, applied.patch));
+          if (outcome.errors?.length) return partial(outcome.errors[0]?.message ?? "the update failed.");
+          applied.changed.forEach((key) => changed.add(key));
+        }
+      }
+
+      const list = AGENT_CHANGE_KEYS.filter((key) => changed.has(key));
+      return {
+        type: "sidekick_changed",
+        action: "created",
+        resource,
+        changed: list,
+        result: `Created agent "${name}" (id ${id}): ${list.join(", ")}.`,
+      };
+    },
+  });
+
+  return [create, update];
+};

@@ -1,0 +1,370 @@
+/**
+ * Pure: turn a Sidekick change request plus the agent as it is now into the
+ * variables of the editor's update mutation. No I/O here; the tools in
+ * agent-tools.ts read the agent and the references as the acting user and send
+ * the result through the same GraphQL mutation the editor uses.
+ */
+import { z } from "zod";
+
+/** Request body field sent with every Sidekick message (contract between the repos). */
+export type SidekickContext = {
+  route: string;
+  entity?: { type: "agent" | "skill" | "context" | "routine" | "eval_set"; id: string; label?: string };
+  dirty?: Array<{ type: string; id: string }>;
+  language?: string;
+};
+
+type Rights = "read" | "write";
+
+export type AgentChanges = {
+  name?: string;
+  description?: string;
+  category?: string;
+  instructions?: string;
+  welcomemessage?: string;
+  model?: string;
+  sandbox_enabled?: boolean;
+  max_tool_steps?: number;
+  tools?: { enable?: string[]; disable?: string[] };
+  skills?: { attach?: string[]; detach?: string[] };
+  knowledge?: { contexts?: string[]; glossary?: Array<{ term: string; meaning: string }>; settings?: Record<string, unknown> };
+  memory?: { context: string | null; config?: Record<string, unknown> };
+  access?: {
+    rights_mode: "private" | "users" | "roles" | "public";
+    users?: Array<{ id: string; rights: Rights }>;
+    roles?: Array<{ id: string; rights: Rights }>;
+  };
+  guest_access?: { enabled: boolean; mode?: "public" | "email" };
+};
+
+/**
+ * The config rows of the `agentic_context_search` entry that may be written,
+ * with the row type each is stored as. Mirrors the frontend
+ * `app/(application)/agents/edit/[id]/components/knowledge-search/config-schema.ts`
+ * (`serializeWizardConfig`, 16 entries) and the tool's own declaration in
+ * `ee/agentic-retrieval/pipeline/index.ts`. Keep the three in sync.
+ */
+export const KNOWLEDGE_SEARCH_CONFIG_KEYS = {
+  instructions: "string",
+  reranker: "string",
+  utility_model: "string",
+  max_steps: "number",
+  managed_context: "boolean",
+  require_preselected_contexts: "boolean",
+  logging: "boolean",
+  project_search: "boolean",
+  show_sources_to_external_users: "boolean",
+  suppress_duplicate_passages: "boolean",
+  knowledge_bases: "json",
+  routing: "json",
+  vocabulary: "json",
+  memory: "json",
+  tuning: "json",
+  claim_check: "json",
+} as const satisfies Record<string, "string" | "number" | "boolean" | "json">;
+
+const idList = z.array(z.string().min(1));
+const grant = z.object({ id: z.string().min(1), rights: z.enum(["read", "write"]) });
+
+export const agentChangesObject = z.object({
+  name: z.string().min(1).optional(),
+  description: z.string().optional(),
+  category: z.string().optional(),
+  instructions: z.string().optional(),
+  welcomemessage: z.string().optional(),
+  model: z.string().min(1).optional(),
+  sandbox_enabled: z.boolean().optional(),
+  max_tool_steps: z.number().int().min(0).max(50).optional(),
+  tools: z
+    .object({ enable: idList.optional(), disable: idList.optional() })
+    .optional()
+    .describe("Shipped tool ids and agent ids (sub-agents) to switch on or off."),
+  skills: z.object({ attach: idList.optional(), detach: idList.optional() }).optional().describe("Skill ids."),
+  knowledge: z
+    .object({
+      contexts: idList.optional().describe("The knowledge base ids to search; every other knowledge base is switched off."),
+      glossary: z.array(z.object({ term: z.string().min(1), meaning: z.string() })).optional().describe("Replaces the glossary."),
+      settings: z
+        .record(z.string(), z.unknown())
+        .optional()
+        .describe(`Knowledge search settings by row name. Allowed keys: ${Object.keys(KNOWLEDGE_SEARCH_CONFIG_KEYS).join(", ")}.`),
+    })
+    .optional(),
+  memory: z
+    .object({
+      context: z.string().min(1).nullable().describe("The memory base (context id) to attach, or null to detach."),
+      config: z.record(z.string(), z.unknown()).optional().describe("Memory settings, merged over the current ones."),
+    })
+    .optional(),
+  access: z
+    .object({
+      rights_mode: z.enum(["private", "users", "roles", "public"]),
+      users: z.array(grant).optional().describe("Replaces the user grants; omitted keeps them."),
+      roles: z.array(grant).optional().describe("Replaces the role grants; omitted keeps them."),
+    })
+    .optional(),
+  guest_access: z
+    .object({
+      enabled: z.boolean(),
+      mode: z.enum(["public", "email"]).optional().describe("public: anyone with the link; email: guests sign in with their email."),
+    })
+    .optional(),
+});
+
+export const agentChangesSchema: z.ZodType<AgentChanges> = agentChangesObject;
+
+/** The top-level keys of AgentChanges, in the order `changed` reports them. */
+export const AGENT_CHANGE_KEYS = Object.keys(agentChangesObject.shape) as Array<keyof AgentChanges>;
+
+type KnowledgeKey = keyof typeof KNOWLEDGE_SEARCH_CONFIG_KEYS;
+
+export const SEARCH_TOOL_ID = "agentic_context_search";
+
+/** A change the agent cannot take; the message is meant for the model. */
+export class AgentChangeError extends Error {}
+
+export type AgentToolEntry = {
+  id: string;
+  type: string;
+  name?: string;
+  config: Array<{ name: string; variable: unknown; type: string; [k: string]: unknown }>;
+  [k: string]: unknown;
+};
+
+/** What the tools resolved as the acting user before the pure step. */
+export type AgentChangeRefs = {
+  /** Tool entries to add, by id, in the shape the editor stores. */
+  tools?: Record<string, AgentToolEntry>;
+  /** Skill names by id, for skills the user can read. */
+  skillNames?: Record<string, string>;
+  /** Every knowledge base id the user can see; the ones not chosen are switched off. */
+  contextIds?: string[];
+};
+
+export const touchesAccess = (c: AgentChanges): boolean => c?.access !== undefined || c?.guest_access !== undefined;
+
+const SCALAR_KEYS = [
+  "name",
+  "description",
+  "category",
+  "instructions",
+  "welcomemessage",
+  "model",
+  "sandbox_enabled",
+  "max_tool_steps",
+] as const;
+
+const parseJson = (value: unknown): unknown => {
+  if (typeof value !== "string") return value;
+  if (value === "") return undefined;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return Symbol.for("unparseable");
+  }
+};
+
+const isRecord = (v: unknown): v is Record<string, any> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Reads a json list column; absent → [], anything else unreadable → throws. */
+const asList = <T>(value: unknown, what: string): T[] => {
+  const parsed = parseJson(value);
+  if (parsed === undefined || parsed === null) return [];
+  if (Array.isArray(parsed)) return parsed as T[];
+  throw new AgentChangeError(`The stored ${what} are not readable JSON; change them in the editor.`);
+};
+
+/** Reads a json row or column as an object; absent → {}, unreadable → throws. */
+const asObject = (value: unknown, what: string): Record<string, any> => {
+  const parsed = parseJson(value);
+  if (parsed === undefined || parsed === null) return {};
+  if (isRecord(parsed)) return parsed;
+  throw new AgentChangeError(`The stored ${what} is not readable JSON; change it in the editor.`);
+};
+
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+const serializeSetting = (key: KnowledgeKey, value: unknown): string => {
+  const type = KNOWLEDGE_SEARCH_CONFIG_KEYS[key];
+  const bad = (expected: string) => new AgentChangeError(`Knowledge setting "${key}" must be ${expected}.`);
+  switch (type) {
+    case "string":
+      if (typeof value !== "string") throw bad("a string");
+      return value;
+    case "number":
+      if (typeof value !== "number" || !Number.isFinite(value)) throw bad("a number");
+      return String(value);
+    case "boolean":
+      if (typeof value !== "boolean") throw bad("true or false");
+      return value ? "true" : "false";
+    case "json": {
+      if (typeof value === "object" && value !== null) return JSON.stringify(value);
+      if (typeof value === "string" && typeof parseJson(value) === "object") return value;
+      throw bad("a JSON object");
+    }
+  }
+};
+
+const upsertRow = (entry: AgentToolEntry, name: KnowledgeKey, variable: string): void => {
+  const type = KNOWLEDGE_SEARCH_CONFIG_KEYS[name];
+  const index = entry.config.findIndex((row) => row.name === name);
+  if (index >= 0) entry.config[index] = { ...entry.config[index]!, variable, type };
+  else entry.config.push({ name, variable, type });
+};
+
+const rowValue = (entry: AgentToolEntry, name: KnowledgeKey): unknown => entry.config.find((row) => row.name === name)?.variable;
+
+const defaultKbProfile = (enabled: boolean) => ({ enabled, kind: "documents", instructions: "", overrides: {} });
+
+const applyKnowledge = (
+  tools: AgentToolEntry[],
+  knowledge: NonNullable<AgentChanges["knowledge"]>,
+  refs: AgentChangeRefs,
+): AgentToolEntry[] => {
+  const settings = knowledge.settings ?? {};
+  const undeclared = Object.keys(settings).filter((key) => !Object.prototype.hasOwnProperty.call(KNOWLEDGE_SEARCH_CONFIG_KEYS, key));
+  if (undeclared.length) {
+    throw new AgentChangeError(
+      `Unknown knowledge search setting${undeclared.length > 1 ? "s" : ""}: ${undeclared.join(", ")}. Allowed: ${Object.keys(KNOWLEDGE_SEARCH_CONFIG_KEYS).join(", ")}.`,
+    );
+  }
+  if (knowledge.contexts && refs.contextIds) {
+    const known = new Set(refs.contextIds);
+    const unknown = knowledge.contexts.filter((id) => !known.has(id));
+    if (unknown.length) throw new AgentChangeError(`Unknown knowledge base id: ${unknown.join(", ")}.`);
+  }
+  if (!knowledge.contexts && !knowledge.glossary && !Object.keys(settings).length) return tools;
+
+  const next = [...tools];
+  let index = next.findIndex((t) => t.id === SEARCH_TOOL_ID);
+  if (index < 0) {
+    const base = refs.tools?.[SEARCH_TOOL_ID];
+    next.push(base ? structuredClone(base) : { id: SEARCH_TOOL_ID, type: "context", name: "Context Search", config: [] });
+    index = next.length - 1;
+  }
+  const current = next[index]!;
+  const entry: AgentToolEntry = { ...current, config: (Array.isArray(current.config) ? current.config : []).map((row) => ({ ...row })) };
+
+  for (const [key, value] of Object.entries(settings)) {
+    upsertRow(entry, key as KnowledgeKey, serializeSetting(key as KnowledgeKey, value));
+  }
+  if (knowledge.glossary) {
+    const vocabulary = asObject(rowValue(entry, "vocabulary"), "vocabulary");
+    upsertRow(entry, "vocabulary", JSON.stringify({ ...vocabulary, glossary: knowledge.glossary }));
+  }
+  if (knowledge.contexts) {
+    const profiles = asObject(rowValue(entry, "knowledge_bases"), "knowledge base selection");
+    const chosen = new Set(knowledge.contexts);
+    const ids = new Set([...Object.keys(profiles), ...(refs.contextIds ?? []), ...knowledge.contexts]);
+    const updated: Record<string, unknown> = {};
+    for (const id of ids) {
+      const enabled = chosen.has(id);
+      updated[id] = isRecord(profiles[id]) ? { ...profiles[id], enabled } : defaultKbProfile(enabled);
+    }
+    upsertRow(entry, "knowledge_bases", JSON.stringify(updated));
+  }
+  next[index] = entry;
+  return next;
+};
+
+const normalizeGrants = (list: unknown): Array<{ id: string; rights: string }> =>
+  (Array.isArray(list) ? list : []).map((g: any) => ({ id: String(g?.id), rights: String(g?.rights) }));
+
+const sortedGrants = (list: Array<{ id: string; rights: string }>) =>
+  [...list].sort((a, b) => `${a.id}:${a.rights}`.localeCompare(`${b.id}:${b.rights}`));
+
+/**
+ * Applies `c` to `current` (the agent as read with the editor's fields query).
+ * `patch` holds only the mutation variables whose value differs from now; json
+ * columns (tools, skills, memory_config) are plain values here and serialized
+ * by the caller. Throws AgentChangeError for a change that cannot be applied.
+ */
+export const applyAgentChanges = (
+  current: Record<string, any>,
+  c: AgentChanges,
+  refs: AgentChangeRefs = {},
+): { patch: Record<string, any>; changed: string[] } => {
+  const patch: Record<string, any> = {};
+  const changed = new Set<string>();
+
+  for (const key of SCALAR_KEYS) {
+    const value = c[key];
+    if (value !== undefined && value !== current[key]) {
+      patch[key] = value;
+      changed.add(key);
+    }
+  }
+
+  const originalTools = asList<AgentToolEntry>(current.tools, "tools");
+  let tools = originalTools;
+  if (c.tools) {
+    const disable = new Set(c.tools.disable ?? []);
+    tools = tools.filter((t) => !disable.has(t.id));
+    for (const id of c.tools.enable ?? []) {
+      if (disable.has(id) || tools.some((t) => t.id === id)) continue;
+      const entry = refs.tools?.[id];
+      if (!entry) throw new AgentChangeError(`Unknown tool id: ${id}.`);
+      tools = [...tools, structuredClone(entry)];
+    }
+    if (!same(tools, originalTools)) changed.add("tools");
+  }
+  if (c.knowledge) {
+    const before = tools;
+    tools = applyKnowledge(tools, c.knowledge, refs);
+    if (!same(tools, before)) changed.add("knowledge");
+  }
+  if (!same(tools, originalTools)) patch.tools = tools;
+
+  if (c.skills) {
+    const original = asList<{ id: string; name: string }>(current.skills, "skills");
+    const detach = new Set(c.skills.detach ?? []);
+    let skills = original.filter((s) => !detach.has(s.id));
+    for (const id of c.skills.attach ?? []) {
+      if (detach.has(id) || skills.some((s) => s.id === id)) continue;
+      const name = refs.skillNames?.[id];
+      if (name === undefined) throw new AgentChangeError(`Unknown skill id: ${id}.`);
+      skills = [...skills, { id, name }];
+    }
+    if (!same(skills, original)) {
+      patch.skills = skills;
+      changed.add("skills");
+    }
+  }
+
+  if (c.memory) {
+    const memory = c.memory.context;
+    if (memory !== (current.memory || null)) patch.memory = memory;
+    if (memory === null) {
+      if (current.memory_config != null) patch.memory_config = null;
+    } else if (c.memory.config) {
+      const existing = asObject(current.memory_config, "memory settings");
+      const merged = { ...existing, ...c.memory.config };
+      if (!same(merged, existing)) patch.memory_config = merged;
+    }
+    if ("memory" in patch || "memory_config" in patch) changed.add("memory");
+  }
+
+  if (c.access) {
+    if (c.access.rights_mode !== current.rights_mode) patch.rights_mode = c.access.rights_mode;
+    const users = normalizeGrants(current.RBAC?.users);
+    const roles = normalizeGrants(current.RBAC?.roles);
+    const nextUsers = c.access.users ? normalizeGrants(c.access.users) : users;
+    const nextRoles = c.access.roles ? normalizeGrants(c.access.roles) : roles;
+    if (!same(sortedGrants(nextUsers), sortedGrants(users)) || !same(sortedGrants(nextRoles), sortedGrants(roles))) {
+      patch.RBAC = { users: nextUsers, roles: nextRoles };
+    }
+    if ("rights_mode" in patch || "RBAC" in patch) changed.add("access");
+  }
+
+  if (c.guest_access) {
+    if (c.guest_access.enabled !== !!current.guest_access) patch.guest_access = c.guest_access.enabled;
+    if (c.guest_access.mode) {
+      // "email" is the backend's sign-in mode, stored as "regular".
+      const mode = c.guest_access.mode === "email" ? "regular" : "public";
+      if (mode !== (current.guest_auth_mode || "regular")) patch.guest_auth_mode = mode;
+    }
+    if ("guest_access" in patch || "guest_auth_mode" in patch) changed.add("guest_access");
+  }
+
+  return { patch, changed: AGENT_CHANGE_KEYS.filter((key) => changed.has(key)) };
+};
