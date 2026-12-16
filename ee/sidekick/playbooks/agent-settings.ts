@@ -1,0 +1,95 @@
+/**
+ * Playbook "agent-settings": what each AgentChanges key does, in the agent
+ * editor's vocabulary (frontend messages/en.json, agents.editor), and what is
+ * out of reach in this release. Every statement follows agent-changes.ts and
+ * agent-tools.ts; the knowledge settings list is interpolated from
+ * KNOWLEDGE_SEARCH_SCALAR_KEYS so it cannot drift.
+ */
+import { KNOWLEDGE_SEARCH_SCALAR_KEYS, SEARCH_TOOL_ID } from "../agent-changes";
+
+/** Editor label and meaning of each scalar knowledge search setting. */
+const KNOWLEDGE_SETTING_NOTES: Record<keyof typeof KNOWLEDGE_SEARCH_SCALAR_KEYS, string> = {
+  instructions: '"Extra instructions": when and how the search should look, in plain words.',
+  reranker: '"Reranker": a reranker id from the rerankers list, or "none". Reranking sorts results by relevance before the agent sees them.',
+  utility_model: '"Utility model": a model name for the search\'s small internal steps; empty means the agent\'s own model.',
+  max_steps: '"Max knowledge searches per message": 0 means no separate limit (the agent\'s max tool steps still apply).',
+  managed_context: '"Managed context": the user decides which items from which knowledge bases are searched.',
+  require_preselected_contexts: '"Require chosen knowledge bases": the user is asked to pick knowledge bases before a search runs.',
+  logging: '"Debug logging": detailed search logs on the server, for troubleshooting only.',
+  project_search: '"Search attached project items": in a project chat, also search the project\'s items. On by default.',
+  show_sources_to_external_users: '"Show sources to external users": guests see which documents an answer came from.',
+  suppress_duplicate_passages: "Keeps only the best copy when several results have near-identical text (the same page uploaded twice). On by default.",
+};
+
+const knowledgeSettingLines = (Object.keys(KNOWLEDGE_SEARCH_SCALAR_KEYS) as Array<keyof typeof KNOWLEDGE_SEARCH_SCALAR_KEYS>)
+  .map((key) => `  - \`${key}\` (${KNOWLEDGE_SEARCH_SCALAR_KEYS[key]}): ${KNOWLEDGE_SETTING_NOTES[key]}`)
+  .join("\n");
+
+export const AGENT_SETTINGS = `# Agent settings: what you can change, and what you cannot
+
+You change agents with two tools. Both ask the user for approval, both act with the rights of the person who approves, and both go through the same checks as the agent editor's Save.
+
+- \`sidekick_agent_create\` takes \`{ changes }\`; \`changes.name\` is required. The new agent is private to its creator, who gets write access. Everything else in \`changes\` is checked first and applied right after the agent is created. If that second step fails, the agent exists and the result says so with its id: finish with \`sidekick_agent_update\`, do not create it again.
+- \`sidekick_agent_update\` takes \`{ agentId, changes }\`. Send only what should change; the change is applied to the agent as it is at the moment of approval. Read the agent first (playbook \`reading-the-instance\`), so you describe the change against what is really there.
+- Unknown keys are refused and nothing is changed. When nothing differs from the current values, the result says so and nothing is saved.
+- If the agent has unsaved edits on screen, the update is refused. Ask the user to save or discard their edits, then try again.
+- The user can allow further changes to the same agent for this chat. Changes to access or guest access, a different agent, and every new agent always ask again.
+
+When you talk to the user, use the section and field names below (the ones on the agent editor), not the key names.
+
+## Basics
+- \`name\` ("Name"), \`description\` ("Description"), \`category\` ("Category").
+- \`model\` ("Model"): a \`model_name\` from the model list. See the Model point of the method for how to choose.
+
+## Instructions
+- \`instructions\` ("Custom instructions"): the agent's system prompt, up to 40,000 characters. You send the whole text, which replaces the old one; to change one paragraph, read the current text and send it back with only that paragraph changed. Prompt templates attached to the agent are managed in the editor.
+
+## Chat experience
+- \`welcomemessage\` ("Welcome message"): shown when the agent is first opened in chat. It is the default for every language that has no version of its own (the editor asks for English here); versions in other languages are added in the editor.
+- \`sandbox_enabled\` ("File sandbox"): gives the agent a file workspace. Skills and file generation need it.
+- \`max_tool_steps\` ("Max tool steps per message"): how many tool or reasoning steps the agent may take on one message, 0 to 50. 0 means the platform default (10).
+
+## Tools & skills
+- \`tools.enable\` / \`tools.disable\` ("Tools" and "Sub-agents"): tool ids from the tool list, and agent ids for sub-agents (entries of type "agent"). A sub-agent must be an agent the user can see. A tool that has its own settings is added with empty settings; tell the user to fill them in on the agent's Tools & skills section. The Sidekick's own tools cannot be added to an agent.
+- \`skills.attach\` / \`skills.detach\` ("Skills"): skill ids. Skills run in the file sandbox, so switch \`sandbox_enabled\` on with them.
+
+## Knowledge & memory: knowledge search
+Knowledge search is the agent's search over knowledge bases (the "Configure knowledge search" steps in the editor). Setting any of these keys switches it on for an agent that does not have it.
+- \`knowledge.contexts\` ("Sources"): the ids of the knowledge bases to search, at least one. Every other knowledge base the user can see is switched off for this agent; ones the user cannot see are left as they are. To remove knowledge search entirely, use \`tools.disable: ["${SEARCH_TOOL_ID}"]\` instead.
+- \`knowledge.glossary\` ("Vocabulary", "Glossary"): a list of \`{ term, meaning }\`. It replaces the whole glossary, so to add a term, read the current one first and send the full list. The current glossary is in the agent's \`tools\`: the \`${SEARCH_TOOL_ID}\` entry, config row \`vocabulary\`, field \`glossary\`. "Names & codes", query rewrites and the document description in the same step stay as they are.
+- \`knowledge.settings\`: only these simple settings, by key:
+${knowledgeSettingLines}
+  Routing rules, the Memory step of the search, Advanced tuning and Verification (claim checks) are set in the editor only in this release.
+
+## Knowledge & memory: memory
+- \`memory.context\` ("Long-term memory", "Stored in"): the id of a memory base from the memory base list; pick one marked valid. \`null\` turns memory off and clears its settings; memories already saved stay in the memory base.
+- \`memory.config\`: the memory settings. It is merged one level deep over the current settings, so always send a whole group:
+  - \`retrieval: { enabled, limit }\`: "Look up memories before every answer" (true or false) and "Memories per answer" (1 to 50, default 10).
+  - \`visibility\`: "Visibility question"; \`"ask"\` (ask every time, the default) or \`"preselect_private"\`.
+  - \`guests: { showRecalled }\`: "Show recalled memories to guests".
+
+## Access
+- \`access.rights_mode\` ("Access"): \`"private"\` (only the owner), \`"users"\` (shared with named users), \`"roles"\` (shared with roles) or \`"public"\` (everyone in the workspace).
+- \`access.users\` / \`access.roles\`: lists of \`{ id, rights }\` with rights \`"read"\` (may use the agent) or \`"write"\` (may also change it). A list you send replaces that list; one you leave out is kept. When you change the user list, keep the current user's own write grant, or they lose the right to change the agent.
+- Sharing with a team is not available for agents in this release.
+
+## Guest access
+- \`guest_access: { enabled, mode }\` ("Guest access", "Access mode"): makes the agent usable by people without an account. \`mode: "public"\` is "Public" (anyone with the link, no sign-in); \`mode: "email"\` is "Login" (guests sign in or register with their email, which needs email sending set up on the instance). Password mode is not available through you; if the agent is set to password mode, pass a mode when you switch guest access on.
+- Before switching it on, tell the user that the agent's name, description and avatar become publicly listed, that guests can read whatever the agent's knowledge contains, and that a budget is strongly recommended (set on the Guest access section by someone with budget rights).
+
+## Known limitation: sub-agents the user cannot see
+Changing \`tools\` or \`knowledge\` rewrites the agent's whole tool list from what the current user can read. A sub-agent the user cannot see is dropped from the agent. The agent editor's Save behaves the same way. Before such a change on an agent that has sub-agents, mention this, and suggest that someone who can see all of them makes the change if that matters.
+
+## Out of reach in this release
+Say so plainly and name the place where it is done by hand:
+- New knowledge bases and uploading documents: **Knowledge** screen (/data). New memory bases: **Memory** screen (/memory).
+- Secrets and variables: **Variables** screen (/variables). Never ask for a key in the chat.
+- Routines (schedules, webhooks, inbound email): **Routines** screen (/workflows).
+- Evals: **Evals** screen (/evals).
+- Artifacts: **Artifacts** screen (/artifacts).
+- The avatar and its animations: the agent's Appearance section.
+- A guest password: the agent's Guest access section.
+- Settings of a tool, welcome message language versions, prompt templates, routing, advanced tuning and claim checks of knowledge search, budgets: the agent editor.
+- Deleting or duplicating an agent: the Agents screen (/agents).
+- Users and roles, including super-admin status: never changed through you; that is for an administrator on the **Users** screen (/users).
+`;
