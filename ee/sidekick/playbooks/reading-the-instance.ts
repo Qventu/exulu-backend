@@ -2,7 +2,7 @@
  * Playbook "reading-the-instance": the sidekick_read queries worth knowing.
  * Each query was taken from a working frontend document (the file is named in
  * `source`) and rewritten into the language sidekick_read accepts: one query
- * operation, no fragments, no aliases, no directives. reading-the-instance.test
+ * operation, no fragments, no aliases, no directives. playbook-tool.test.ts
  * checks every query with assertQueryOnly and against the generated schema.
  */
 
@@ -188,7 +188,7 @@ Before you propose a new agent, skill, knowledge base or memory base, look for o
 - Send one query per call. One query may ask for several things at once (several top-level fields), which saves calls.
 - Fragments, aliases and directives (\`@skip\`, \`@include\`) are refused. Select fields directly by their own names.
 - Secret fields are never returned. Do not select \`value\` on variables; if you ever select \`value\` anywhere, select \`encrypted\` beside it or the query is refused.
-- Results are cut at 40,000 characters. When that happens \`data\` is null and \`truncated\` is true: ask again for fewer fields or a smaller page (\`limit\`), and page with \`page\`.
+- Results are cut at 40,000 characters. When that happens \`data\` is null and \`truncated\` is true, but \`result\` still holds the first 40,000 characters: check whether what you need is already there before you ask again. Otherwise ask again for fewer fields or a smaller page (\`limit\`), and page with \`page\`.
 - An access error means the user may not see that thing. Do not try to get around it; tell the user what you could not read and who could help (an administrator).
 - Lists come in pages. Start with a page of 20 and read further pages only when you need them.
 - Filters on lists are an array of conditions that all must hold, for example \`[{ "name": { "contains": "offer" } }]\`. Searching by name is the reliable filter.

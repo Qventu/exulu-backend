@@ -74,7 +74,7 @@ export const agentChangesObject = z.object({
   name: z.string().min(1).optional(),
   description: z.string().optional(),
   category: z.string().optional(),
-  instructions: z.string().optional(),
+  instructions: z.string().max(40000).optional(),
   welcomemessage: z.string().optional(),
   model: z.string().min(1).optional(),
   sandbox_enabled: z.boolean().optional(),

@@ -4,6 +4,7 @@ import { createSDL } from "@SRC/graphql/schemas/index";
 import { rolesSchema } from "@EE/schemas";
 import { addCoreFields, coreSchemas } from "@SRC/postgres/core-schema";
 
+import { findCustomerName } from "./customer-names";
 import { createSidekickPlaybookTool, type SidekickPlaybookOutput } from "./playbook-tool";
 import { PLAYBOOKS } from "./playbooks";
 import { READ_QUERIES } from "./playbooks/reading-the-instance";
@@ -43,13 +44,11 @@ describe("sidekick_playbook", () => {
 });
 
 describe("playbook content", () => {
-  const customers = /algi|newlift|new lift|metzler|mevakipi|ai\.open|sabrina|\bOPEN\b/i;
-
   it.each(NAMES)("%s names no customer", (name) => {
     const p = PLAYBOOKS[name as keyof typeof PLAYBOOKS];
-    expect(p.title).not.toMatch(customers);
-    expect(p.summary).not.toMatch(customers);
-    expect(p.body).not.toMatch(customers);
+    expect(findCustomerName(p.title)).toBeNull();
+    expect(findCustomerName(p.summary)).toBeNull();
+    expect(findCustomerName(p.body)).toBeNull();
   });
 
   it("method carries the thirteen points as headings, in order", () => {

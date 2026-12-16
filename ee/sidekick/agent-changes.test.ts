@@ -156,6 +156,10 @@ describe("agentChangesSchema", () => {
   it("rejects max_tool_steps 51", () => {
     expect(agentChangesSchema.safeParse({ max_tool_steps: 51 }).success).toBe(false);
   });
+  it("rejects instructions over 40,000 characters and accepts exactly 40,000", () => {
+    expect(agentChangesSchema.safeParse({ instructions: "x".repeat(40001) }).success).toBe(false);
+    expect(agentChangesSchema.safeParse({ instructions: "x".repeat(40000) }).success).toBe(true);
+  });
   it("accepts a full change", () => {
     const c: AgentChanges = { max_tool_steps: 50, guest_access: { enabled: true, mode: "public" }, access: { rights_mode: "users", users: [{ id: "1", rights: "write" }] } };
     expect(agentChangesSchema.safeParse(c).success).toBe(true);

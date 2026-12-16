@@ -32,7 +32,7 @@ You change agents with two tools. Both ask the user for approval, both act with 
 - \`sidekick_agent_create\` takes \`{ changes }\`; \`changes.name\` is required. The new agent is private to its creator, who gets write access. Everything else in \`changes\` is checked first and applied right after the agent is created. If that second step fails, the agent exists and the result says so with its id: finish with \`sidekick_agent_update\`, do not create it again.
 - \`sidekick_agent_update\` takes \`{ agentId, changes }\`. Send only what should change; the change is applied to the agent as it is at the moment of approval. Read the agent first (playbook \`reading-the-instance\`), so you describe the change against what is really there.
 - Unknown keys are refused and nothing is changed. When nothing differs from the current values, the result says so and nothing is saved.
-- If the agent has unsaved edits on screen, the update is refused. Ask the user to save or discard their edits, then try again.
+- If the agent has unsaved edits open on screen, the update is refused. Ask the user to save or discard their edits, then try again.
 - The user can allow further changes to the same agent for this chat. Changes to access or guest access, a different agent, and every new agent always ask again.
 
 When you talk to the user, use the section and field names below (the ones on the agent editor), not the key names.
@@ -74,7 +74,7 @@ ${knowledgeSettingLines}
 - Sharing with a team is not available for agents in this release.
 
 ## Guest access
-- \`guest_access: { enabled, mode }\` ("Guest access", "Access mode"): makes the agent usable by people without an account. \`mode: "public"\` is "Public" (anyone with the link, no sign-in); \`mode: "email"\` is "Login" (guests sign in or register with their email, which needs email sending set up on the instance). Password mode is not available through you; if the agent is set to password mode, pass a mode when you switch guest access on.
+- \`guest_access: { enabled, mode }\` ("Guest access", "Access mode"): makes the agent usable by people without an account. \`mode: "public"\` is "Public" (anyone with the link, no sign-in); \`mode: "email"\` is "Login" (guests sign in with their email; new guests register with a code sent by email, so email sending must be set up on the instance, while people who already have an account can sign in without it). Password mode is not available through you; if the agent is set to password mode, pass a mode when you switch guest access on.
 - Before switching it on, tell the user that the agent's name, description and avatar become publicly listed, that guests can read whatever the agent's knowledge contains, and that a budget is strongly recommended (set on the Guest access section by someone with budget rights).
 
 ## Known limitation: sub-agents the user cannot see
