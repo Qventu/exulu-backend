@@ -341,6 +341,9 @@ export const transcriptionService = {
     if (!dbRow) throw new Error(`transcription_job ${id} not found`);
     const row = this._rowFromDb(dbRow);
 
+    if (row.source === "recall" && row.status !== "failed") {
+      throw new Error("Use meeting bot controls to cancel attendance or leave a meeting.");
+    }
     if (row.whisper_job_id && transcriptionClient.isConfigured()) {
       try {
         await transcriptionClient.cancelJob(row.whisper_job_id);
@@ -577,7 +580,8 @@ export const transcriptionService = {
   },
 
   /**
-   * Export-route lookup for a job that has been reviewed but not published.
+   * Export-route lookup for a job that has not been published (reviewed or
+   * not — the route only requires that a transcript exists).
    *
    * The item export route (export-route.ts) reads through the
    * transcriptions context's own getItems({ user }), which is where RBAC

@@ -118,14 +118,30 @@ describe("GET /transcription-jobs/:jobId/export", () => {
     expect(res.text).toContain("Lena Brandt");
   });
 
-  it("refuses a job that has not been reviewed", async () => {
-    // Exporting here would hand someone an uncorrected transcript that looks
-    // signed off.
+  it("exports a job that has not been reviewed yet", async () => {
+    // Downloading is always possible: review is a sign-off, not a
+    // precondition for getting your own transcript out.
     const res = await request(
-      app({ getJob: async () => ({ name: "x", reviewed_at: null, raw_segments: [] }) }),
+      app({
+        getJob: async () => ({
+          name: "Entwurf",
+          reviewed_at: null,
+          raw_segments: [{ start: 0, end: 2, speaker: "SPEAKER_00", text: "Hallo." }],
+          speakers: {},
+        }),
+      }),
+    ).get("/transcription-jobs/job-1/export?format=md");
+    expect(res.status).toBe(200);
+    expect(res.text).toContain("Hallo.");
+  });
+
+  it("refuses a job that has no transcript yet", async () => {
+    // Still queued or transcribing — there is nothing to put in a document.
+    const res = await request(
+      app({ getJob: async () => ({ name: "x", reviewed_at: null, raw_segments: null }) }),
     ).get("/transcription-jobs/job-1/export?format=md");
     expect(res.status).toBe(409);
-    expect(res.body.detail).toMatch(/review/i);
+    expect(res.body.detail).toMatch(/not ready/i);
   });
 
   it("404s a job the caller does not own", async () => {

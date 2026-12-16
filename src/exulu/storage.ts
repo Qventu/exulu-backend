@@ -1,3 +1,4 @@
+import { readKnowledgeFile, type FileKind } from "./knowledge-files";
 import { getPresignedUrl as getPresignedUrlUppy, uploadFile as uploadFileUppy } from "../uppy";
 import type { ExuluConfig } from "./app";
 
@@ -6,6 +7,9 @@ export class ExuluStorage {
   constructor({ config }: { config: ExuluConfig }) {
     this.config = config;
   }
+
+  public readKnowledgeFile = (key: string, kind: FileKind) =>
+    readKnowledgeFile(key, kind, this.config);
 
   public getPresignedUrl = async (key: string) => {
     // original key

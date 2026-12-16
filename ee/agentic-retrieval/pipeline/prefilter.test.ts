@@ -315,6 +315,40 @@ describe("identifiersInQuestion", () => {
 describe("resolveIdentifierPins grounding", () => {
   const set = { name: "Product names", description: "", examples: ["FST"], strategy: "fuzzy" as const, contexts: ["docs"] };
 
+  it.each(["LD 302", "LD302"])("keeps the manual searchable when memory adds LSU to a %s query", async (model) => {
+    const originalQuestion = `VLT Lift Drive ${model} Fehlercode 247 Alarm 247`;
+    const c = ctx("docs");
+    (generateText as jest.Mock).mockResolvedValue({
+      output: { hasMatches: true, matches: ["LSU", "LSU-Antriebsfehler"] },
+    });
+    const result = await resolveIdentifierPins({
+      originalQuestion,
+      question: originalQuestion + " LSU-Antriebsfehler",
+      identifierSets: [set],
+      contextsById: new Map([["docs", c]]),
+      kbKindById: new Map([["docs", "documents"]]),
+      model: {},
+    });
+    expect(c.getItems).not.toHaveBeenCalled();
+    expect(result.pinsByContext.size).toBe(0);
+    expect(result.steps[0]?.text).toMatch(/Ignored.*LSU/);
+  });
+
+  it("keeps a product from the request while discarding a second product from memory", async () => {
+    (generateText as jest.Mock).mockResolvedValue({
+      output: { hasMatches: true, matches: ["FST-2XT", "ECO"] },
+    });
+    const result = await resolveIdentifierPins({
+      originalQuestion: "Alarm FST-2XT",
+      question: "Alarm FST-2XT (ECO)",
+      identifierSets: [set],
+      contextsById: new Map([["docs", ctx("docs")]]),
+      kbKindById: new Map([["docs", "documents"]]),
+      model: {},
+    });
+    expect(result.pinsByContext.get("docs")).toEqual(new Set(["1"]));
+  });
+
   it("pins nothing, and says so, when the extraction names a product the question lacks", async () => {
     (generateText as jest.Mock).mockResolvedValue({ output: { hasMatches: true, matches: ["FST", "FST-2XT"] } });
     const c = ctx("docs");

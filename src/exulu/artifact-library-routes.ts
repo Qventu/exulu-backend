@@ -3,6 +3,7 @@
  * for the rules, and the PATCH/settings/content handlers in routes.ts for the
  * parts that grew onto existing routes):
  *
+ *   GET  /shared-artifacts/linked?agentId=…       apps for this chat and viewer
  *   GET  /shared-artifacts/overview                  the list for the Artifacts screen
  *   POST /shared-artifacts/:name/versions/restore    make an older file current again
  *   GET  /shared-artifacts/:name/versions/content    download an older file
@@ -19,6 +20,7 @@ import type { Express, Request, Response } from "express";
 import type { Knex } from "knex";
 
 import type { User } from "@EXULU_TYPES/models/user";
+import { hasAgentsReadAccess } from "../graphql/utilities/access-control";
 
 import {
   detailsOf,
@@ -35,6 +37,9 @@ import {
   canManageShare,
   contentHeadersFor,
   getSharedArtifactByName,
+  isExpired,
+  isHtmlKey,
+  isAgentId,
   readAgentSlots,
 } from "./shared-artifacts";
 
@@ -50,6 +55,7 @@ export type ArtifactLibraryRouteDeps = {
    * rule the generated GraphQL list applies (applyAccessControl).
    */
   visibleTo: (query: Knex.QueryBuilder, user: User) => Knex.QueryBuilder;
+  agentsVisibleTo: (query: Knex.QueryBuilder, user: User) => Knex.QueryBuilder;
   getBytes: (s3key: string) => Promise<Buffer>;
   now?: () => Date;
 };
@@ -75,6 +81,51 @@ const isNotFound = (e: any): boolean =>
 
 export function registerArtifactLibraryRoutes(app: Express, deps: ArtifactLibraryRouteDeps): void {
   const now = () => deps.now?.() ?? new Date();
+
+  // The chat header should not need the whole library (including usage, file
+  // keys and unrelated agents), or miss links beyond the overview's row cap.
+  app.get("/shared-artifacts/linked", async (req: Request, res: Response) => {
+    const { user } = await deps.authenticate(req);
+    if (!user?.id) {
+      res.status(401).json({ detail: "Authentication required." });
+      return;
+    }
+    const id = req.query.agentId;
+    if (!isAgentId(id)) {
+      res.status(400).json({ detail: "A valid agentId is required." });
+      return;
+    }
+    res.setHeader("Cache-Control", "private, no-store");
+    if (!hasAgentsReadAccess(user)) {
+      res.json({ items: [] });
+      return;
+    }
+    const db = await deps.getDb();
+    const agentId = id.toLowerCase();
+    const agent = await deps.agentsVisibleTo(db("agents"), user).where({ id: agentId, active: true }).first("id");
+    if (!agent) {
+      res.json({ items: [] });
+      return;
+    }
+
+    const rows = await deps.visibleTo(db("shared_artifacts"), user)
+      .where({ auth_mode: "regular", archived_at: null })
+      .whereRaw("agent_slots @> ?::jsonb", [JSON.stringify([{ agentId }])])
+      .orderBy("updatedAt", "desc")
+      .select("id", "name", "title", "description", "agent_slots", "s3key", "expires_at");
+    const at = now();
+    const items: { id: string; name: string; title: string | null; description: string | null; keys: string[] }[] = [];
+    for (const row of rows) {
+      if (!isHtmlKey(row.s3key) || isExpired(row.expires_at, at)) continue;
+      const keys = readAgentSlots(row.agent_slots)
+        .filter((slot) => slot?.agentId === agentId && typeof slot.key === "string" && slot.key.trim())
+        .map((slot) => slot.key);
+      if (keys.length) {
+        items.push({ id: row.id, name: row.name, title: row.title ?? null, description: row.description ?? null, keys });
+      }
+    }
+    res.json({ items });
+  });
 
   app.get("/shared-artifacts/overview", async (req: Request, res: Response) => {
     const auth = await deps.authenticate(req);

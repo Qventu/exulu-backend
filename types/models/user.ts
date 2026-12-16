@@ -51,6 +51,7 @@ export type UserRole = {
   name: string;
   agents: "read" | "write";
   evals: "read" | "write";
+  knowledge?: "read" | "write" | null;
   workflows: "read" | "write";
   variables: "read" | "write";
   users: "read" | "write";

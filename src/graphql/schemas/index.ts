@@ -1,3 +1,11 @@
+import { managedContextId } from "@SRC/exulu/managed-contexts";
+import { knowledgeAgentsResolver, knowledgeAgentType } from "../resolvers/knowledge-search";
+import { knowledgeHealth } from "../resolvers/knowledge-health";
+import { fileKnowledgeBase } from "@SRC/postgres/knowledge-folders";
+import type { User } from "@EXULU_TYPES/models/user";
+import { canReadContext, guardKnowledgeOperations, isMemoryWorkspace } from "../knowledge-access";
+import type { ContextRegistry } from "@SRC/exulu/managed-contexts";
+import { knowledgeBaseTypes, knowledgeBaseResolvers, managementFor } from "../managed-contexts";
 import type { ExuluTableDefinition } from "@EXULU_TYPES/exulu-table-definition";
 import { mapExuluFieldTypesToGraphqlTypes } from "@SRC/graphql/utilities/map-types";
 import { makeExecutableSchema } from "@graphql-tools/schema";
@@ -31,9 +39,9 @@ import { createKbEditorPickerTool } from "@SRC/templates/tools/context-write-too
 import { createCreateProjectPickerTool } from "@SRC/templates/tools/create-project-tool";
 import { createSkillAuthorPickerTool } from "@SRC/templates/tools/skill-author-tools";
 import { GraphQLDate, GraphQLDecimal } from "@SRC/graphql/types";
-import { resolveAvailableQueues } from "@SRC/graphql/available-queues";
+import { resolveAvailableQueues, resolveContextQueues } from "@SRC/graphql/available-queues";
 import { getRequestedFields } from "@SRC/graphql/resolvers/utils";
-import { applyAccessControl, hasAgentsReadAccess, hasAgentsWriteAccess } from "@SRC/graphql/utilities/access-control";
+import { applyAccessControl, hasAgentsReadAccess, hasAgentsWriteAccess, hasKnowledgeReadAccess } from "@SRC/graphql/utilities/access-control";
 import { RBACResolver } from "../../../ee/rbac-resolver.ts";
 import { resolveRbacField } from "./rbac-field";
 import { createQueries } from "@SRC/graphql/resolvers";
@@ -51,6 +59,8 @@ import { applyRoutineRunFilters, mapRoutineRunRow } from "@SRC/exulu/routines/ru
 import { routineRunForSession } from "@SRC/exulu/routines/run-for-session.ts";
 import { workflowTemplatesSchema } from "@EE/schemas";
 import { checkLicense } from "@EE/entitlements.ts";
+import { buildSessionOptimizationInfo } from "@EE/session-optimization/settings";
+import { readSavings } from "@EE/session-optimization/savings";
 import fs from "fs";
 import { transcriptionService } from "@SRC/exulu/transcription/service";
 import { transcriptionClient } from "@SRC/exulu/transcription/client";
@@ -60,6 +70,7 @@ import {
   liveRecordingEnabled,
   LIVE_RECORDING_DISABLED_MESSAGE,
 } from "@SRC/exulu/transcription/live-recording";
+import { controlMeeting } from "@SRC/exulu/recall/controls";
 import { recallService } from "@SRC/exulu/recall/service";
 import { recallEnabled, RECALL_NOT_CONFIGURED_MESSAGE } from "@SRC/exulu/recall/env";
 import {
@@ -83,6 +94,8 @@ import { uploadFile } from "@SRC/uppy";
 import { randomUUID } from "node:crypto";
 import { createAgentTool } from "@SRC/exulu/agent-as-tool.ts";
 import { checkMemoryBase } from "@SRC/exulu/memory/memory-base";
+import { agentAccessPreview } from "@SRC/graphql/resolvers/agent-access-preview";
+import { memoryNetwork } from "@SRC/graphql/resolvers/memory-network";
 import { memoryBaseStats } from "@SRC/graphql/resolvers/memory-base-stats";
 import { memoryBaseContributors } from "@SRC/graphql/resolvers/memory-base-contributors";
 import { listMemoryBases, countAgents } from "@SRC/graphql/resolvers/memory-bases";
@@ -99,6 +112,20 @@ Auto generate schemas based on Exulu Table definitions in core-schema.ts
 and the fields provided by the implementation at the customer through 
 ExuluContext.
 */
+// Managed bases may have different choices for the same field name. Keep
+// their GraphQL enum and filter types local to the base, preserving existing
+// code-defined enum names for clients that refer to them directly.
+function enumTypeName(table: ExuluTableDefinition, field: { name: string }) {
+  const prefix = table.type === "items" && managedContextId.test(table.id ?? "") ? table.id + "_" : "";
+  return prefix + field.name + "Enum";
+}
+
+function fieldType(table: ExuluTableDefinition, field: ExuluTableDefinition["fields"][number]) {
+  return field.type === "enum" && field.enumValues
+    ? enumTypeName(table, field)
+    : mapExuluFieldTypesToGraphqlTypes(field);
+}
+
 export function createExuluContextsTypeDefs(table: ExuluTableDefinition): string {
   // Generate enum definitions for enum fields
   const enumDefs: string = table.fields
@@ -118,7 +145,7 @@ export function createExuluContextsTypeDefs(table: ExuluTableDefinition): string
         })
         .join("\n");
       return `
-  enum ${field.name}Enum {
+  enum ${enumTypeName(table, field)} {
   ${enumValues}
   }`;
     })
@@ -130,8 +157,7 @@ export function createExuluContextsTypeDefs(table: ExuluTableDefinition): string
   // return payload.
   const graphqlFields = table.fields.filter((field) => field.hidden !== true);
   let fields = graphqlFields.map((field) => {
-    let type: string;
-    type = mapExuluFieldTypesToGraphqlTypes(field);
+    const type = fieldType(table, field);
     const required = field.required ? "!" : "";
     return `  ${field.name}: ${type}${required}`;
   });
@@ -192,7 +218,7 @@ export function createExuluContextsTypeDefs(table: ExuluTableDefinition): string
     table.name.singular === "agent" ? "  guest_password: String" : "";
   const inputDef = `
   input ${table.name.singular}Input {
-  ${inputFields.map((f) => `  ${f.name}: ${mapExuluFieldTypesToGraphqlTypes(f)}`).join("\n")}
+  ${inputFields.map((f) => `  ${f.name}: ${fieldType(table, f)}`).join("\n")}
   ${inputExtra}
   ${rbacInputField}
   }
@@ -207,12 +233,7 @@ export function createExuluContextsFilterTypeDefs(table: ExuluTableDefinition): 
   // enumerate or probe secret values (bcrypt hashes, tokens, API keys, etc.).
   const filterFields = table.fields.filter((field) => field.hidden !== true);
   const fieldFilters = filterFields.map((field) => {
-    let type: string;
-    if (field.type === "enum" && field.enumValues) {
-      type = `${field.name}Enum`;
-    } else {
-      type = mapExuluFieldTypesToGraphqlTypes(field);
-    }
+    const type = fieldType(table, field);
     return `
     ${field.name}: FilterOperator${type}`;
   });
@@ -226,14 +247,14 @@ export function createExuluContextsFilterTypeDefs(table: ExuluTableDefinition): 
   enumFilterOperators = filterFields
     .filter((field) => field.type === "enum" && field.enumValues)
     .map((field) => {
-      const enumTypeName = `${field.name}Enum`;
+      const enumName = enumTypeName(table, field);
       return `
-  input FilterOperator${enumTypeName} {
-    eq: ${enumTypeName}
-    ne: ${enumTypeName}
-    in: [${enumTypeName}]
-    and: [FilterOperator${enumTypeName}]
-    or: [FilterOperator${enumTypeName}]
+  input FilterOperator${enumName} {
+    eq: ${enumName}
+    ne: ${enumName}
+    in: [${enumName}]
+    and: [FilterOperator${enumName}]
+    or: [FilterOperator${enumName}]
   }`;
     });
 
@@ -391,6 +412,7 @@ type EvalConfig {
 }
 
 type Context {
+    management: KnowledgeBaseManagement
     id: ID!
     name: String!
     description: String
@@ -412,8 +434,13 @@ type Context {
     chunk_total: Int
     stuck_count: Int
     stale_count: Int
+    indexing_count: Int
+    indexing_ids: [ID!]
+    review_items: [KnowledgeReviewItem!]
+    last_updated_at: String
     memoryBase: MemoryBaseCheck!
 }
+type KnowledgeReviewItem { id: ID!, name: String }
 type MemoryBaseCheck {
     ok: Boolean!
     missing: [String!]!
@@ -421,6 +448,16 @@ type MemoryBaseCheck {
 type MemoryBaseUser {
     id: Int!
     name: String!
+}
+type MemoryNetworkNode {
+    id: ID!
+    name: String
+    type: String
+    createdAt: Date
+    links: [ID!]!
+    x: Float
+    y: Float
+    z: Float
 }
 type MemoryBaseStats {
     total: Int!
@@ -674,6 +711,16 @@ type ChunkSourceDocument {
 `;
 }
 
+// Contexts can outlive a schema generation. Return the file column name
+// without writing it back into the definition used on the next rebuild.
+function contextFieldViews(context: ExuluContext) {
+  return context.fields.map((field) => {
+    const column = field.type === "file" && !field.name.endsWith("_s3key")
+      ? field.name + "_s3key"
+      : field.name;
+    return { ...field, name: sanitizeName(column), label: field.name.replace("_s3key", "") };
+  });
+}
 
 export function createSDL(
   tables: ExuluTableDefinition[],
@@ -681,6 +728,7 @@ export function createSDL(
   tools: ExuluTool[],
   config: ExuluConfig,
   evals: ExuluEval[],
+  registry?: ContextRegistry,
 ) {
   const contextSchemas: ExuluTableDefinition[] = contexts.map((context) =>
     convertContextToTableDefinition(context),
@@ -710,7 +758,10 @@ export function createSDL(
   let typeDefs = `
     scalar JSON
     scalar Date
+    type AgentAccessPreview { id: ID!, name: String, active: Boolean!, canConfigure: Boolean! }
     scalar Decimal
+    ${knowledgeBaseTypes}
+    ${knowledgeAgentType}
 
     type RBACData {
       type: String!
@@ -756,10 +807,17 @@ export function createSDL(
     }
 
     type Query {
+    memoryPoolOptions: MemoryPoolOptions
+    knowledgeBaseOptions: KnowledgeBaseOptions
+    knowledgeAgents: [KnowledgeAgent!]!
     `;
 
   let mutationDefs = `
     type Mutation {
+    moveKnowledgeBase(contextId: ID!, folderId: ID): Boolean!
+    createMemoryPool(input: CreateMemoryPoolInput!): ID!
+    createKnowledgeBase(input: CreateKnowledgeBaseInput!): ID!
+    updateKnowledgeBase(input: UpdateKnowledgeBaseInput!): ID!
     `;
 
   let modelDefs = "";
@@ -771,8 +829,19 @@ export function createSDL(
     Mutation: {},
   };
 
-  // todo add the contexts from Exulu to the schema and then remove from the REST API make sure to also check if user has
-  //   read / write access to the contexts table
+  resolvers.Query["knowledgeAgents"] = knowledgeAgentsResolver(contexts, tables);
+  resolvers.Mutation["moveKnowledgeBase"] = async (_, { contextId, folderId }, { db, user }) => {
+    if (!user?.super_admin || !contexts.some((base) => base.id === contextId))
+      throw new Error("Cannot move this knowledge base.");
+    return db.transaction((trx) => fileKnowledgeBase(trx, user, contextId, folderId ?? null));
+  };
+  const knowledgeBases = knowledgeBaseResolvers(registry, !!config?.fileUploads?.s3Bucket);
+  resolvers.Query["knowledgeBaseOptions"] = knowledgeBases.options;
+  resolvers.Query["memoryPoolOptions"] = knowledgeBases.memoryOptions;
+  resolvers.Mutation["createMemoryPool"] = knowledgeBases.createMemory;
+  resolvers.Mutation["createKnowledgeBase"] = knowledgeBases.create;
+  resolvers.Mutation["updateKnowledgeBase"] = knowledgeBases.update;
+
   for (const table of tables) {
     // Skip tables with graphql: false
     if (table.graphql === false) {
@@ -790,6 +859,7 @@ export function createSDL(
       }
 
       ${tableNameSingular}ByIds(ids: [ID!]!): [${tableNameSingular}]!
+      ${tableNamePlural === "agent_sessions" ? "myPinnedChats(agentId: ID!): [agent_session!]!" : ""}
       ${tableNamePlural}Pagination(limit: Int, page: Int, filters: [Filter${tableNameSingularUpperCaseFirst}], sort: SortBy): ${tableNameSingularUpperCaseFirst}PaginationResult
       ${tableNameSingular}One(filters: [Filter${tableNameSingularUpperCaseFirst}], sort: SortBy): ${tableNameSingular}
       ${tableNamePlural}Statistics(filters: [Filter${tableNameSingularUpperCaseFirst}], groupBy: String, limit: Int, mode: StatisticsMode = count, field: String): [StatisticsResult]!
@@ -1103,11 +1173,13 @@ type PageInfo {
   hasNextPage: Boolean!
 }
 `;
-    Object.assign(resolvers.Query, createQueries(table, tools, contexts, config));
-    Object.assign(
-      resolvers.Mutation,
-      createMutations(table, contexts, tools, config),
-    );
+    const queries = createQueries(table, tools, contexts, config);
+    const mutations = createMutations(table, contexts, tools, config);
+    const base = table.type === "items" ? contexts.find((ctx) => ctx.id === table.id) : undefined;
+    guardKnowledgeOperations(table, base, queries, "read");
+    guardKnowledgeOperations(table, base, mutations, "write", config);
+    Object.assign(resolvers.Query, queries);
+    Object.assign(resolvers.Mutation, mutations);
 
     // Add RBAC resolver if enabled
     if (table.RBAC) {
@@ -1168,6 +1240,8 @@ type PageInfo {
     `;
 
   typeDefs += `
+    agentAccessPreview(userId: ID, search: String): [AgentAccessPreview!]!
+    myWorkspaceFavourites: JSON!
     memoryBaseStats(contextId: ID!): MemoryBaseStats
     `;
 
@@ -1176,6 +1250,7 @@ type PageInfo {
     `;
 
   typeDefs += `
+    memoryNetwork(contextId: ID!): [MemoryNetworkNode!]!
     memoryBases: [MemoryBase!]!
     `;
 
@@ -1225,12 +1300,23 @@ type PageInfo {
     setTranscriptsSettings(input: TranscriptsSettingsInput!): TranscriptsSettingsInfo!
     `;
 
+  // Session optimization: the instance-wide switch and measure values (EE).
+  typeDefs += `
+    sessionOptimizationSettings: SessionOptimizationSettings!
+    sessionOptimizationSavings(days: Int = 30, agentId: ID): SessionOptimizationSavings!
+    `;
+
+  mutationDefs += `
+    setSessionOptimizationSettings(input: SessionOptimizationSettingsInput!): SessionOptimizationSettings!
+    `;
+
   // Chat-list activity: the viewer telling the server "I have this
   // conversation open", which clears the answer-waiting badge. A mutation
   // rather than a generic agent_sessionsUpdateOneById because the timestamp
   // must come from the server clock (see mutations/mark-session-seen.ts).
   mutationDefs += `
     agentSessionMarkSeen(id: ID!): Boolean!
+    setChatPinned(id: ID!, pinned: Boolean!): Boolean!
     `;
 
   // An API key generated and hashed by the backend; `key` is the plaintext,
@@ -1285,6 +1371,13 @@ type PageInfo {
       videoStorageCostPerHour: ResolvedFloatSetting!
       stalePresets: [SummaryPreset!]!
     }
+
+    type SessionOptimizationMeasures { dedupe_search_hits: Boolean!, search_result_cap_enabled: Boolean!, search_result_cap_tokens: Int!, old_tool_outputs_enabled: Boolean!, old_tool_outputs_turns: Int!, utility_model: String! }
+    type SessionOptimizationSettings { licensed: Boolean!, enabled: Boolean!, measures: SessionOptimizationMeasures!, capRange: JSON!, turnsRange: JSON! }
+    type SessionOptimizationSaving { measure: String!, tokens: Float!, alwaysOn: Boolean! }
+    type SessionOptimizationSavings { days: Int!, inputTokens: Float!, savedTokens: Float!, savedShare: Float!, utilityCalls: Int!, energyLowWh: Float!, energyHighWh: Float!, energyTableVersion: Int!, measures: [SessionOptimizationSaving!]! }
+    input SessionOptimizationMeasuresInput { dedupe_search_hits: Boolean, search_result_cap_enabled: Boolean, search_result_cap_tokens: Int, old_tool_outputs_enabled: Boolean, old_tool_outputs_turns: Int, utility_model: String }
+    input SessionOptimizationSettingsInput { enabled: Boolean, measures: SessionOptimizationMeasuresInput }
 
     input SummaryPresetInput { prompt_id: ID!, agent_id: ID! }
     input TranscriptsSettingsInput {
@@ -1345,6 +1438,7 @@ type PageInfo {
     transcriptionJobMarkReviewed(id: ID!, input: TranscriptionJobFinalizeInput!): transcription_job
     transcriptionJobCancel(id: ID!): transcription_job
     meetingBotStart(input: MeetingBotStartInput!): transcription_job
+    meetingBotControl(id: ID!, action: MeetingBotAction!, input: MeetingEditInput): transcription_job!
     runTranscriptPostProcessing(id: ID!, prompt_id: ID!, agent_id: ID!): transcription_job
     liveRecordingStart(input: LiveRecordingStartInput!): transcription_job
     liveRecordingStop(id: ID!, input: LiveRecordingStopInput): transcription_job
@@ -1386,6 +1480,20 @@ type PageInfo {
     type TranscriptionJobFinalizeResult {
       job: transcription_job!
       item_id: ID!
+    }
+
+    enum MeetingBotAction { EDIT CANCEL LEAVE CHECK }
+    input MeetingEditInput {
+      expectedUpdatedAt: String!
+      meeting_url: String!
+      join_at: String!
+      title: String
+      language: String
+      project_id: ID
+      target_rights_mode: String!
+      target_rbac_users: [RBACUserInput!]!
+      target_rbac_roles: [RBACRoleInput!]!
+      post_processing_prompts: [PostProcessingPromptInput!]!
     }
 
     input MeetingBotStartInput {
@@ -1584,6 +1692,26 @@ type EmbeddingModelOption {
   // value are built the exact same way.
   resolvers.Query["transcriptsSettings"] = async () => buildTranscriptsSettingsInfo();
 
+  // Readable by any signed-in user: the agent editor prefills its controls from
+  // these values and they are not secret. Writing is super_admin + licence.
+  resolvers.Query["sessionOptimizationSettings"] = async (_, __, context) => {
+    if (!context.user) {
+      throw new Error("Authentication required to read the session optimization settings.");
+    }
+    return buildSessionOptimizationInfo();
+  };
+
+  // Super admin only; works unlicensed (the always-on figures are core).
+  resolvers.Query["sessionOptimizationSavings"] = async (_, args, context) => {
+    if (!context.user) {
+      throw new Error("Authentication required to read the session optimization savings.");
+    }
+    if (!context.user.super_admin) {
+      throw new Error("Only a super admin can read the session optimization savings.");
+    }
+    return readSavings({ days: args.days, agentId: args.agentId ?? undefined });
+  };
+
   resolvers.Query["workflowSchedule"] = async (_, args, context, info) => {
     // Creates a scheduled workflow execution, takes args.workflow (id) args.queue and args.schedule and args.variables
 
@@ -1636,21 +1764,7 @@ type EmbeddingModelOption {
   // embedders (hydrated from settings, so read per call) and sources.
   const queueAccessDeps: QueueAccessDeps = {
     globalQueueNames: Object.values(global_queues),
-    contextQueueNames: async () => {
-      const names = new Set<string>();
-      for (const ctx of contexts ?? []) {
-        const pending = [
-          ctx.processor?.config?.queue,
-          ctx.embedder?.queue,
-          ...(ctx.sources ?? []).map((source) => source.config?.queue),
-        ];
-        for (const queue of pending) {
-          const config = await Promise.resolve(queue).catch(() => undefined);
-          if (config?.queue?.name) names.add(config.queue.name);
-        }
-      }
-      return names;
-    },
+    contextQueueNames: async () => (await resolveContextQueues(contexts ?? [])).names,
   };
 
   resolvers.Query["queues"] = async () =>
@@ -2712,6 +2826,9 @@ type EmbeddingModelOption {
     return transcriptionService.cancelJob(args.id);
   };
 
+  resolvers.Mutation["meetingBotControl"] = (_, args, context) =>
+    controlMeeting(context.db, context.user, args);
+
   resolvers.Mutation["meetingBotStart"] = async (_, args, context) => {
     const { user } = context;
     if (!user) throw new Error("Authentication required");
@@ -2874,55 +2991,10 @@ type EmbeddingModelOption {
     };
   };
 
-  // ── Knowledge V2 (KB-3/KB-4): per-context health aggregates ──────────────
-  // Computed only when a context query selects one of the aggregate fields,
-  // so plain context reads pay nothing. All counts are over NON-archived
-  // items; mirrors the frontend's pipeline-health probes exactly.
-  const AGGREGATE_FIELDS = ["item_count", "chunk_total", "stuck_count", "stale_count"];
-  const STALE_DAYS = 30;
-  const computeContextAggregates = async (
-    contextId: string,
-  ): Promise<{
-    item_count: number;
-    chunk_total: number;
-    stuck_count: number;
-    stale_count: number;
-  }> => {
-    const empty = { item_count: 0, chunk_total: 0, stuck_count: 0, stale_count: 0 };
-    try {
-      const { db } = await postgresClient();
-      const tableName = getTableName(contextId);
-      if (!(await db.schema.hasTable(tableName))) return empty;
-
-      const nonArchived = () => db(tableName).whereNot("archived", true);
-      const staleCutoff = new Date(Date.now() - STALE_DAYS * 86_400_000).toISOString();
-
-      const [itemRow, chunkRow, stuckRow, staleRow] = await Promise.all([
-        nonArchived().count("* as c").first(),
-        nonArchived().sum("chunks_count as s").first(),
-        nonArchived()
-          .andWhere((b) => b.whereNull("chunks_count").orWhere("chunks_count", "<=", 0))
-          .count("* as c")
-          .first(),
-        nonArchived().where("embeddings_updated_at", "<=", staleCutoff).count("* as c").first(),
-      ]);
-
-      const num = (v: unknown) => (v == null ? 0 : Number(v));
-      return {
-        item_count: num((itemRow as { c?: unknown })?.c),
-        chunk_total: num((chunkRow as { s?: unknown })?.s),
-        stuck_count: num((stuckRow as { c?: unknown })?.c),
-        stale_count: num((staleRow as { c?: unknown })?.c),
-      };
-    } catch (err) {
-      console.error("[EXULU] computeContextAggregates failed for", contextId, err);
-      return empty;
-    }
-  };
-
-  resolvers.Query["contexts"] = async (_, args, context, info) => {
+  resolvers.Query["contexts"] = async (_, args, request, info) => {
+    if (!hasKnowledgeReadAccess(request?.user)) return { items: [] };
     const requestedTop = getRequestedFields(info);
-    const wantsAggregates = AGGREGATE_FIELDS.some((f) => requestedTop.includes(f));
+
     const data = await Promise.all(
       contexts.map(async (context) => {
         let processor: {
@@ -2971,12 +3043,11 @@ type EmbeddingModelOption {
           }),
         );
 
-        const aggregates = wantsAggregates
-          ? await computeContextAggregates(context.id)
-          : {};
+        const aggregates = await knowledgeHealth(request.db, context, request.user, requestedTop);
 
         return {
           id: context.id,
+          management: managementFor(context, request?.user),
           ...aggregates,
           name: context.name,
           description: context.description,
@@ -2990,24 +3061,7 @@ type EmbeddingModelOption {
           sources,
           processor,
           memoryBase: checkMemoryBase(context),
-          fields: await Promise.all(
-            context.fields.map(async (field) => {
-              if (field.type === "file" && !field.name.endsWith("_s3key")) {
-                field.name = field.name + "_s3key";
-              }
-              return {
-                ...field,
-                name: sanitizeName(field.name),
-                editable: field.editable,
-                ...(field.type === "file"
-                  ? {
-                    allowedFileTypes: field.allowedFileTypes,
-                  }
-                  : {}),
-                label: field.name?.replace("_s3key", ""),
-              };
-            }),
-          ),
+          fields: contextFieldViews(context),
         };
       }),
     );
@@ -3027,7 +3081,7 @@ type EmbeddingModelOption {
   resolvers.Query["contextById"] = async (_, args, context, info) => {
     let data: ExuluContext | undefined = contexts.find((context) => context.id === args.id);
 
-    if (!data) {
+    if (!data || !canReadContext(data, context?.user)) {
       return null;
     }
     let processor: {
@@ -3082,13 +3136,11 @@ type EmbeddingModelOption {
     }
 
     // KB-3/KB-4: compute health aggregates only when selected.
-    const wantsAggregates = AGGREGATE_FIELDS.some((f) =>
-      getRequestedFields(info).includes(f),
-    );
-    const aggregates = wantsAggregates ? await computeContextAggregates(data.id) : {};
+    const aggregates = await knowledgeHealth(context.db, data, context.user, getRequestedFields(info));
 
     const clean = {
       id: data.id,
+      management: managementFor(data, context?.user),
       ...aggregates,
       name: data.name,
       description: data.description,
@@ -3103,25 +3155,7 @@ type EmbeddingModelOption {
       sources,
       processor,
       memoryBase: checkMemoryBase(data),
-      fields: await Promise.all(
-        data.fields.map(async (field) => {
-          const label = field.name?.replace("_s3key", "");
-          if (field.type === "file" && !field.name.endsWith("_s3key")) {
-            field.name = field.name + "_s3key";
-          }
-          return {
-            ...field,
-            name: sanitizeName(field.name),
-            editable: field.editable,
-            ...(field.type === "file"
-              ? {
-                allowedFileTypes: field.allowedFileTypes,
-              }
-              : {}),
-            label,
-          };
-        }),
-      ),
+      fields: contextFieldViews(data),
       configuration: data.configuration,
     };
 
@@ -3131,6 +3165,20 @@ type EmbeddingModelOption {
       mapped[field] = clean[field];
     });
     return mapped;
+  };
+
+  resolvers.Query["agentAccessPreview"] = (_, args, {db, user}) => agentAccessPreview(db, user, args);
+
+  // Same boundary as personal preference writes. The caller cannot select a
+  // user or any additional columns. Object access is checked on resolution.
+  resolvers.Query["myWorkspaceFavourites"] = async (_, _args, { db, user }) => {
+    if (!user?.id || user.type === "api" || user.via_companion === true) {
+      throw new Error("Personal favourites require a signed-in workspace user.");
+    }
+    const row = await db("users").where({ id: user.id })
+      .select("favourite_agents", "favourite_projects", "favourite_artifacts").first();
+    if (!row) throw new Error("Workspace user unavailable.");
+    return row;
   };
 
   resolvers.Query["memoryBaseStats"] = async (_, args, context) => {
@@ -3150,6 +3198,9 @@ type EmbeddingModelOption {
     if (!target) return [];
     return memoryBaseContributors({ context: target, db: context.db });
   };
+
+  resolvers.Query["memoryNetwork"] = (_, args, request) =>
+    memoryNetwork(request.db, contexts.find(c => c.id === args.contextId), request.user);
 
   resolvers.Query["memoryBases"] = async (_, _args, context) => {
     if (!hasAgentsReadAccess(context.user)) return [];
@@ -3235,11 +3286,12 @@ type EmbeddingModelOption {
 
   // Vector map (3c-1 spec §5). memoryContextOf is reused as-is: despite the
   // name it is just `contexts.find`, and the map serves knowledge bases too.
-  // No hasAgentsReadAccess gate here on purpose - access is decided per item
-  // inside the resolvers, by applyAccessControl with the "items" prefix.
+  // Check access to the workspace before the per-item visibility filters.
+  const canViewMap = (base: ExuluContext, user: User) =>
+    hasKnowledgeReadAccess(user) || (isMemoryWorkspace(base) && hasAgentsReadAccess(user));
   resolvers.Query["contextMapPoints"] = async (_, args, context) => {
     const target = memoryContextOf(args.contextId);
-    if (!context.user || !target) return { points: [], total: 0, sampled: false };
+    if (!target || !canViewMap(target, context.user)) return { points: [], total: 0, sampled: false };
     return contextMapPoints({
       db: context.db, context: target, user: context.user,
       mode: args.mode ?? "DOCUMENTS", groupField: args.groupField, search: args.search,
@@ -3250,7 +3302,7 @@ type EmbeddingModelOption {
   };
   resolvers.Query["contextMapEdges"] = async (_, args, context) => {
     const target = memoryContextOf(args.contextId);
-    if (!context.user || !target) return [];
+    if (!target || !canViewMap(target, context.user)) return [];
     return contextMapEdges({
       db: context.db, context: target, user: context.user, nodeId: args.nodeId,
       mode: args.mode ?? "DOCUMENTS", limit: args.limit ?? EDGE_LIMIT_DEFAULT,
@@ -3260,19 +3312,19 @@ type EmbeddingModelOption {
   // resolver's own doc comment; it returns nothing a reader could look up.
   resolvers.Query["contextMapTopics"] = async (_, args, context) => {
     const target = memoryContextOf(args.contextId);
-    if (!context.user || !target) return [];
+    if (!target || !canViewMap(target, context.user)) return [];
     return contextMapTopics({ db: context.db, context: target });
   };
   // Scoped per item inside the resolver, by applyAccessControl with the
   // "items" prefix, exactly as the points query is.
   resolvers.Query["contextMapItem"] = async (_, args, context) => {
     const target = memoryContextOf(args.contextId);
-    if (!context.user || !target) return null;
+    if (!target || !canViewMap(target, context.user)) return null;
     return contextMapItem({ db: context.db, context: target, user: context.user, itemId: args.itemId });
   };
   resolvers.Query["contextProjectionStatus"] = async (_, args, context) => {
     const target = memoryContextOf(args.contextId);
-    if (!context.user || !target) return null;
+    if (!target || !canViewMap(target, context.user)) return null;
     return contextProjectionStatus({ db: context.db, context: target });
   };
 

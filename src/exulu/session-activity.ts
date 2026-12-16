@@ -24,7 +24,7 @@ import type { Knex } from "knex";
 const stamp = async (
   db: Knex,
   session: string | undefined | null,
-  patch: Record<string, Date | null>,
+  patch: Record<string, Date | boolean | null>,
 ): Promise<void> => {
   if (!session) return;
   try {
@@ -45,8 +45,10 @@ export const markSessionGenerating = (db: Knex, session: string | undefined | nu
  * A turn finished and produced an answer. Clearing generating_since in the
  * same write is what keeps a list row from ever showing both states at once.
  */
-export const markSessionAnswered = (db: Knex, session: string | undefined | null): Promise<void> =>
-  stamp(db, session, { last_answer_at: new Date(), generating_since: null });
+export const markSessionAnswered = (
+  db: Knex, session: string | undefined | null, waitingForApproval = false,
+): Promise<void> =>
+  stamp(db, session, { last_answer_at: new Date(), generating_since: null, waiting_for_approval: waitingForApproval });
 
 /**
  * A turn stopped without an answer (it failed, or never started). The row goes

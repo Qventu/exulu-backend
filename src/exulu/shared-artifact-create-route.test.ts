@@ -40,6 +40,28 @@ function buildApp(over: Partial<CreateShareRouteDeps> = {}) {
 
 const body = (s3key: string) => ({ s3key, name: "my-share", auth_mode: "public" });
 
+describe("Publishing an app with agent links", () => {
+  const slot = { key: "review", agentId: "b866373e-37b4-4a80-b7ed-69046a33a4b9" };
+  const input = { ...body("imp/user_7/report.html"), auth_mode: "regular", agent_slots: [slot] };
+
+  it("persists normalized keys as JSON in the original insert", async () => {
+    const { app, inserts } = buildApp();
+    const res = await request(app).post("/shared-artifacts").set("x-user", "7")
+      .send({ ...input, agent_slots: [{ ...slot, extra: true, key: " review " }] });
+    expect(res.status).toBe(201);
+    expect(inserts[0]?.agent_slots).toBe(JSON.stringify([slot]));
+  });
+
+  it.each([{ agent_slots: [{ ...slot, agentId: "broken" }] }, { agent_slots: [slot, slot] }, { auth_mode: "public" }, { s3key: "imp/user_7/file.pdf" }])(
+    "rejects invalid or ineligible links before publishing", async (over) => {
+      const { app, inserts } = buildApp();
+      const res = await request(app).post("/shared-artifacts").set("x-user", "7").send({ ...input, ...over });
+      expect(res.status).toBe(400);
+      expect(inserts).toEqual([]);
+    },
+  );
+});
+
 describe("POST /shared-artifacts — ownership of the shared object", () => {
   it("creates a share for the caller's own upload (bucket and general prefix tolerated)", async () => {
     const { app, inserts } = buildApp();

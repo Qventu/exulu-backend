@@ -1,0 +1,90 @@
+/* Close crops of IMP's warm product UI with the caption strip from the memory shorts. */
+* { box-sizing: border-box; margin: 0; }
+html, body, #releases { width: 100%; height: 100%; overflow: hidden; }
+#releases {
+  font: 400 31px/1.35 var(--font-sans);
+  letter-spacing: -.015em;
+  color: var(--tx-hi);
+  background: radial-gradient(ellipse at 50% 0, var(--chip-soft), transparent 60%), var(--bg);
+}
+.clip { position: absolute; inset: 0; }
+main {
+  position: absolute; inset: 55px 116px 184px;
+  background: var(--surface);
+  border: 2px solid var(--hair);
+  border-radius: 16px;
+  box-shadow: 0 18px 56px #241f1a12, 0 3px 8px #241f1a08;
+  overflow: hidden;
+}
+header, footer, .row, .between, .tabbar, .field, .btn, .tag, .item, .flag, .note, .chat {
+  display: flex; align-items: center; gap: 20px;
+}
+header {
+  background: white; height: 89px; padding: 0 46px; gap: 28px;
+  border-bottom: 2px solid var(--hair); font-size: 28px; color: var(--tx-mid);
+}
+header::before {
+  content: "IMP"; font-size: 29px; font-weight: 500; color: var(--ink);
+  padding-right: 28px; border-right: 2px solid var(--hair);
+}
+header b { color: var(--tx-hi); }
+footer {
+  position: absolute; bottom: 0; width: 100%; height: 128px;
+  justify-content: center; background: var(--ink); color: white; font-size: 42px; gap: 0;
+}
+footer mark { background: none; color: var(--chip); }
+article { padding: 36px 62px; display: grid; align-content: start; gap: 23px; }
+h2, h3, b, strong { font-weight: 500; }
+h2 { font-size: 48px; letter-spacing: -.03em; }
+h3 { font-size: 35px; letter-spacing: -.02em; }
+small, .muted { color: var(--tx-lo); font-size: 27px; }
+label, .eyebrow, .tag, .mono, code, .head, .flag, pre { font-family: var(--font-mono); }
+label, .eyebrow, .head { font-size: 23px; letter-spacing: .05em; text-transform: uppercase; color: var(--tx-mid); }
+.mono, code { font-size: 28px; letter-spacing: 0; }
+pre { line-height: 1.48; font-size: 31px; letter-spacing: 0; }
+pre span { color: var(--tx-mid); }
+.between, .item { justify-content: space-between; }
+.row, .between { min-width: 0; }
+.stack { display: grid; gap: 18px; align-content: start; }
+.split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; }
+.panel, .field, .note, .list, .btn { border: 2px solid var(--hair); border-radius: 10px; background: white; }
+.panel { padding: 32px 38px; }
+.field, .btn { min-height: 70px; padding: 13px 24px; }
+.field { justify-content: space-between; }
+.btn { display: inline-flex; background: var(--ink); color: white; border-color: var(--ink); font-size: 29px; }
+.ghost { background: white; color: var(--ink); border-color: var(--hair); }
+.tag, .flag { width: fit-content; padding: 8px 16px; font-size: 23px; border-radius: 6px; background: var(--surface-2); color: var(--tx-mid); }
+.tag { background: var(--chip-soft); color: var(--ink); }
+.tabbar { border-bottom: 2px solid var(--hair); gap: 40px; color: var(--tx-mid); }
+.tabbar > * { padding-bottom: 16px; }
+.tabbar .active { border-bottom: 4px solid var(--ink); color: var(--tx-hi); }
+.item, .head { padding: 21px 30px; min-height: 82px; }
+.item + .item, .head + .item { border-top: 2px solid var(--hair); }
+.head { background: var(--surface-2); min-height: 65px; padding-block: 16px; }
+.table > div { display: grid; grid-template-columns: var(--cols, 2fr 1fr 1fr); gap: 22px; align-items: center; }
+.list { overflow: hidden; }
+.note { padding: 24px 30px; }
+.ok, .tag.ok { background: var(--chip-soft); border-color: var(--accent); color: var(--ink); }
+.warn { background: #fff3da; color: #794700; border-color: #dbb878; }
+.bad { background: #fff0ef; color: #9c262c; border-color: #de948d; }
+.highlight, mark { background: var(--chip); color: var(--ink); }
+.avatar, .icon, .box { display: inline-grid; flex-shrink: 0; place-items: center; }
+.avatar, .icon { width: 58px; height: 58px; font-size: 25px; background: var(--surface-2); border-radius: 8px; color: var(--ink); }
+.avatar { background: var(--chip); font-weight: 500; }
+.box { width: 35px; height: 35px; border: 2px solid var(--tx-lo); border-radius: 6px; }
+.box.on { background: var(--ink); border-color: var(--ink); color: white; font-size: 27px; }
+.box.on::before { content: "✓"; }
+.switch { display: flex; height: 44px; width: 80px; padding: 6px; border-radius: 24px; background: var(--ink); justify-content: flex-end; }
+.switch::before { content: ""; height: 32px; width: 32px; border-radius: 50%; background: var(--chip); }
+.track { background: var(--surface-2); height: 20px; border-radius: 10px; overflow: hidden; }
+.fill { height: 100%; background: var(--accent); border-radius: inherit; transform-origin: left center; }
+.chat { justify-self: end; background: var(--surface-2); padding: 20px 30px; border-radius: 18px 18px 2px 18px; }
+.answer { border-left: 5px solid var(--accent); padding-left: 28px; font-size: 35px; }
+.swap { display: grid; align-items: center; }
+.swap > * { grid-area: 1 / 1; }
+.imp-cursor, .imp-cursor svg { width: 46px; height: 46px; }
+.imp-cursor .imp-click-ripple { width: 76px; height: 76px; left: -28px; top: -30px; border-width: 5px; background: #cef79e66; }
+footer { display: block; text-align: center; line-height: 128px; }
+/* The kit also names the same local fonts by their upstream family names. */
+@font-face { font-family: "Inter Tight"; src: url("fonts/inter-tight-400.woff2") format("woff2"); }
+@font-face { font-family: "Roboto Mono"; src: url("fonts/roboto-mono-400.woff2") format("woff2"); }

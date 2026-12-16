@@ -129,6 +129,10 @@ export const rolesSchema: ExuluTableDefinition = {
             type: "text",
         },
         {
+            name: "knowledge",
+            type: "text", // read | write access to knowledge bases
+        },
+        {
             name: "workflows",
             type: "text", // write | read access to workflows
         },
@@ -174,6 +178,8 @@ export const teamsSchema: ExuluTableDefinition = {
 
 export const statisticsSchema: ExuluTableDefinition = {
     type: "tracking",
+    // Counters come from server writers. Generic edits could forge observations.
+    apiWrites: "super_admin",
     name: {
         plural: "tracking",
         singular: "tracking",

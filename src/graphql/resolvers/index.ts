@@ -1,3 +1,4 @@
+import { pinnedChats } from "../chat-pins";
 import type { ExuluTableDefinition } from "@EXULU_TYPES/exulu-table-definition";
 import { exuluProviderFields } from "../utilities/provider-fields";
 import { getChunksTableName } from "@SRC/exulu/context";
@@ -17,6 +18,7 @@ import type { User } from "@EXULU_TYPES/models/user";
 import { applySorting } from "./apply-sorting";
 import { applyFiltersGrouped } from "./apply-filters";
 import { buildStatisticsQuery, mapStatisticsRows } from "./statistics";
+import { stripInternalMessageMetadata } from "@SRC/exulu/internal-message-metadata";
 import { exuluApp } from "@SRC/exulu/app/singleton";
 import type { ExuluAgent } from "@EXULU_TYPES/models/agent";
 import { checkRecordAccess } from "@SRC/utils/check-record-access";
@@ -338,9 +340,22 @@ export function createQueries(
         args,
         context.user,
       );
-      return mapStatisticsRows(await query, args);
+      const rows = mapStatisticsRows(await query, args);
+      // Grouping by content would hand back stored messages verbatim, turn context included.
+      if (tableNamePlural === "agent_messages" && args.groupBy === "content") {
+        return rows.map((row) => ({ ...row, group: stripInternalMessageMetadata(row.group) }));
+      }
+      return rows;
     },
   };
+  if (tableNamePlural === "agent_sessions") {
+    queries.myPinnedChats = async (_, args, { db, user }, info) => {
+      const requestedFields = getRequestedFields(info);
+      const fields = sanitizeRequestedFields(table, requestedFields);
+      const result = await pinnedChats({ db, user, table }, args.agentId, fields);
+      return finalizeRequestedFields({ args, table, requestedFields, contexts, tools, result, user });
+    };
+  }
   if (table.type === "items") {
     queries[`${tableNamePlural}VectorSearch`] = async (_, args, context) => {
       const exists = contexts.find((context) => context.id === table.id);

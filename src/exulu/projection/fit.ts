@@ -65,47 +65,18 @@ export async function listFittableContexts(db: any): Promise<string[]> {
   return rows.map((r) => String(r.table_name).replace(/_chunks$/, ""));
 }
 
-/**
- * Fits a context's projection (spec §3) and backfills chunk coordinates.
- * Id-only: everything it needs is in the database. `umapFactory` is injectable
- * so tests never run a real layout.
- */
-export async function fitContextProjection({
-  db, contextId, sample = FIT_SAMPLE, components = COMPONENTS, dryRun = false,
-  umapFactory, log = () => undefined,
-}: {
-  db: any; contextId: string; sample?: number; components?: number; dryRun?: boolean;
-  umapFactory?: (seed: number, n: number) => UmapLike; log?: (line: string) => void;
-}): Promise<FitResult> {
-  const chunks = getChunksTableName(contextId);
-  const items = getTableName(contextId);
-  const empty = (reason: string): FitResult => ({ fitted: false, reason, sampleSize: 0, components, residual: 0, written: 0, heldOut: 0, topics: 0 });
+export type LayoutInput = { contextId: string; components: number; vectors: Float32Array[] };
+export type LayoutResult =
+  | { reason: string }
+  | { projection: StoredProjection; layout: number[][]; seed: number; heldOut: number };
 
-  if (!(await db.schema.hasTable(chunks))) return empty(`${contextId} has no chunks table`);
-  // The sample joins the items table to skip archived items. Without this
-  // check a stray `*_chunks` table (one left behind by a deleted context, say)
-  // raises a raw `relation ... does not exist` out of the join.
-  if (!(await db.schema.hasTable(items))) return empty(`${contextId} has no items table`);
-
-  const sampleRows: any[] = await db(`${chunks} as chunks`)
-    .join(`${items} as items`, "items.id", "chunks.source")
-    .whereNotNull("chunks.embedding")
-    .whereRaw("items.archived IS NOT TRUE")
-    // Salted with the sanitised id, not the id as typed: `--all` only ever has
-    // the sanitised form (it recovers it from the table name), and the read API
-    // samples by it too. Any other spelling fits a different sample than the
-    // one the map then draws.
-    .orderByRaw("md5(chunks.id::text || ?)", [sanitizeName(contextId)])
-    .limit(sample)
-    .select("chunks.id as id", "chunks.embedding as embedding");
-
-  // Pairs, not two lists: filtering vectors alone would leave `sampleRows`
-  // longer, and every id after the first unparseable embedding would then
-  // describe a different chunk than its coordinates.
-  const sampled = sampleRows
-    .map((r) => ({ id: String(r.id), vector: l2normalize(parseVector(r.embedding)) }))
-    .filter((s) => s.vector.length > 0);
-  const vectors = sampled.map((s) => s.vector);
+/** Pure CPU work. Automatic fits run this part in a separate thread. */
+export function computeLayout(
+  { contextId, components, vectors }: LayoutInput,
+  umapFactory?: (seed: number, n: number) => UmapLike,
+  log: (line: string) => void = () => undefined,
+): LayoutResult {
+  const empty = (reason: string) => ({ reason });
   if (vectors.length < components + 1) {
     return empty(`${contextId} needs at least ${components + 1} embedded chunks for a ${components}-component request (has ${vectors.length})`);
   }
@@ -183,9 +154,61 @@ export async function fitContextProjection({
     return empty(`${contextId} produced a non-finite projection`);
   }
 
+  return { projection, layout, seed, heldOut };
+}
+
+/**
+ * Fits a context's projection (spec §3) and backfills chunk coordinates.
+ * Id-only: everything it needs is in the database. `umapFactory` is injectable
+ * so tests never run a real layout.
+ */
+export async function fitContextProjection({
+  db, contextId, sample = FIT_SAMPLE, components = COMPONENTS, dryRun = false,
+  umapFactory, calculate, publicLabelsOnly = false, log = () => undefined,
+}: {
+  publicLabelsOnly?: boolean;
+  calculate?: (input: LayoutInput) => Promise<LayoutResult>;
+  db: any; contextId: string; sample?: number; components?: number; dryRun?: boolean;
+  umapFactory?: (seed: number, n: number) => UmapLike; log?: (line: string) => void;
+}): Promise<FitResult> {
+  const chunks = getChunksTableName(contextId);
+  const items = getTableName(contextId);
+  const empty = (reason: string): FitResult => ({ fitted: false, reason, sampleSize: 0, components, residual: 0, written: 0, heldOut: 0, topics: 0 });
+
+  if (!(await db.schema.hasTable(chunks))) return empty(`${contextId} has no chunks table`);
+  // The sample joins the items table to skip archived items. Without this
+  // check a stray `*_chunks` table (one left behind by a deleted context, say)
+  // raises a raw `relation ... does not exist` out of the join.
+  if (!(await db.schema.hasTable(items))) return empty(`${contextId} has no items table`);
+
+  const sampleRows: any[] = await db(`${chunks} as chunks`)
+    .join(`${items} as items`, "items.id", "chunks.source")
+    .whereNotNull("chunks.embedding")
+    .whereRaw("items.archived IS NOT TRUE")
+    // Salted with the sanitised id, not the id as typed: `--all` only ever has
+    // the sanitised form (it recovers it from the table name), and the read API
+    // samples by it too. Any other spelling fits a different sample than the
+    // one the map then draws.
+    .orderByRaw("md5(chunks.id::text || ?)", [sanitizeName(contextId)])
+    .limit(sample)
+    .select("chunks.id as id", "chunks.embedding as embedding");
+
+  // Pairs, not two lists: filtering vectors alone would leave `sampleRows`
+  // longer, and every id after the first unparseable embedding would then
+  // describe a different chunk than its coordinates.
+  const sampled = sampleRows
+    .map((r) => ({ id: String(r.id), vector: l2normalize(parseVector(r.embedding)) }))
+    .filter((s) => s.vector.length > 0);
+  const vectors = sampled.map((s) => s.vector);
+  const input = { contextId, components, vectors };
+  const result = calculate ? await calculate(input) : computeLayout(input, umapFactory, log);
+  if ("reason" in result) return empty(result.reason);
+  const { projection, layout, seed, heldOut } = result;
+  const { dims, residual } = projection;
+
   if (dryRun) {
-    log(`dry run: residual ${residual.toFixed(3)} ${residualScope(heldOut)}, would store a ${basis.length}×${dims} projection`);
-    return { fitted: true, sampleSize: vectors.length, components: basis.length, residual, written: 0, heldOut, topics: 0 };
+    log(`dry run: residual ${residual.toFixed(3)} ${residualScope(heldOut)}, would store a ${projection.components}×${dims} projection`);
+    return { fitted: true, sampleSize: vectors.length, components: projection.components, residual, written: 0, heldOut, topics: 0 };
   }
 
   // The fit computed a true position for every sampled chunk, so storing the
@@ -227,7 +250,7 @@ export async function fitContextProjection({
     topics = await computeTopics({
       db: trx, contextId, ids: sampled.map((s) => s.id),
       coordinates: layout.map((p) => [...p]),
-      seed, fittedAt: projection.fitted_at,
+      seed, fittedAt: projection.fitted_at, publicLabelsOnly,
     });
     // knex does not stringify, and node-pg encodes a JS array as a Postgres array
     // literal (`{0.1,0.2}`), which jsonb rejects with 22P02. The repo's convention
@@ -245,7 +268,7 @@ export async function fitContextProjection({
       .merge();
   });
   log(`${contextId}: ${topics} regions`);
-  return { fitted: true, sampleSize: vectors.length, components: basis.length, residual, written, heldOut, topics };
+  return { fitted: true, sampleSize: vectors.length, components: projection.components, residual, written, heldOut, topics };
 }
 
 /** How a reported residual was scored, for the script's summary and the dry run. */
@@ -267,10 +290,11 @@ export const residualScope = (heldOut: number): string =>
  * refit brings them back.
  */
 export async function backfillCoordinates({
-  db, contextId, projection, layout, batch = BACKFILL_BATCH, log = () => undefined,
+  db, contextId, projection, layout, missingOnly = false, batch = BACKFILL_BATCH, log = () => undefined,
 }: {
   db: any; contextId: string; projection: StoredProjection;
   layout?: Map<string, [number, number, number]>;
+  missingOnly?: boolean;
   batch?: number; log?: (line: string) => void;
 }): Promise<number> {
   const chunks = getChunksTableName(contextId);
@@ -279,9 +303,9 @@ export async function backfillCoordinates({
   let written = 0;
   let after = "00000000-0000-0000-0000-000000000000";
   for (;;) {
-    const rows: any[] = await db(chunks)
-      .whereNotNull("embedding").where("id", ">", after)
-      .orderBy("id").limit(batch).select("id", "embedding");
+    const page = db(chunks).whereNotNull("embedding").where("id", ">", after);
+    if (missingOnly) page.whereRaw("(px IS NULL OR py IS NULL OR pz IS NULL)");
+    const rows: any[] = await page.orderBy("id").limit(batch).select("id", "embedding");
     if (rows.length === 0) break;
     const values: string[] = [];
     const bindings: any[] = [];
@@ -301,7 +325,8 @@ export async function backfillCoordinates({
     if (values.length) {
       await db.raw(
         `UPDATE ?? AS c SET px = v.px, py = v.py, pz = v.pz
-           FROM (VALUES ${values.join(",")}) AS v(id, px, py, pz) WHERE c.id = v.id`,
+           FROM (VALUES ${values.join(",")}) AS v(id, px, py, pz) WHERE c.id = v.id
+           ${missingOnly ? "AND (c.px IS NULL OR c.py IS NULL OR c.pz IS NULL)" : ""}`,
         [chunks, ...bindings],
       );
       written += values.length;

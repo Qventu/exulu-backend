@@ -64,6 +64,28 @@ describe("fetchLiteLLMCatalog", () => {
     expect(result.length).toBeGreaterThan(0);
   });
 
+  it("carries LiteLLM's provider of each model (litellm_provider), null when unknown", async () => {
+    process.env.EXULU_USE_LITELLM = "true";
+    process.env.LITELLM_MASTER_KEY = "sk-test";
+
+    fetchSpy.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: [
+          { model_name: "fast-model", model_info: { litellm_provider: "vertex_ai-anthropic_models" }, litellm_params: { model: "vertex_ai/claude-opus-5" } },
+          { model_name: "other", model_info: {}, litellm_params: { model: "openai/gpt-4o" } },
+        ],
+      }),
+    } as any);
+
+    const result = await fetchLiteLLMCatalog();
+
+    expect(result.map((m) => [m.model_name, m.provider])).toEqual([
+      ["fast-model", "vertex_ai-anthropic_models"],
+      ["other", null],
+    ]);
+  });
+
   it("local mode: uses 127.0.0.1:4000 + Authorization Bearer header", async () => {
     process.env.EXULU_USE_LITELLM = "true";
     process.env.LITELLM_MASTER_KEY = "sk-test";

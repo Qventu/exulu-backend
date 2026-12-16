@@ -27,6 +27,14 @@ const infoWith = (
 };
 
 describe("getRequestedFields — meta-field stripping", () => {
+  test("reads the current resolver's fields when another query comes first", () => {
+    const info = infoWith(["filesEnabled"]);
+    const context = infoWith(["id", "management", "__typename"]).operation.selectionSet.selections[0];
+    info.operation.selectionSet.selections.push(context);
+    info.fieldNodes = [context];
+    expect(getRequestedFields(info)).toEqual(["id", "management"]);
+  });
+
   test("strips __typename from an items pagination selection", () => {
     const fields = getRequestedFields(
       infoWith(["id", "title", "__typename"], "items"),

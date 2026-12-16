@@ -1,6 +1,8 @@
 import type { ExuluTableDefinition } from "@EXULU_TYPES/exulu-table-definition";
 import type { ExuluContext } from "@SRC/exulu/context";
 import { getChunksTableName, getTableName } from "@SRC/exulu/context";
+import { deleteChunks } from "@SRC/exulu/chunk-writes";
+import { exuluApp } from "@SRC/exulu/app/singleton";
 import { prepareItemWrite } from "@SRC/exulu/item-write";
 import { assertItemFileKeysReadable } from "@SRC/exulu/item-file-keys";
 import { resolveEntityModel, setEntityModelSetting } from "@SRC/exulu/entities";
@@ -8,6 +10,7 @@ import { updateStatistic } from "@SRC/exulu/statistics";
 import type { ExuluTool } from "@SRC/exulu/tool";
 import type { ExuluConfig } from "@SRC/exulu/app";
 import { contextItemsProcessorHandler } from "../resolvers/utils";
+import { auditSearchPolicy } from "@SRC/templates/tools/web-search-policy";
 import { applyAccessControl } from "../utilities/access-control";
 import { getRequestedFields } from "../resolvers/utils";
 import { SALT_ROUNDS } from "@SRC/auth/generate-key.ts";
@@ -49,7 +52,14 @@ import {
   filterLivePresets,
 } from "@SRC/exulu/transcripts-settings";
 import { parseSettingsInput } from "./transcripts-settings-input";
+import { parseSessionOptimizationInput } from "./session-optimization-input";
+import {
+  buildSessionOptimizationInfo,
+  saveInstanceSetting,
+} from "@EE/session-optimization/settings";
+import { sessionOptimizationLicensed } from "@EE/session-optimization/licence";
 import { markSessionSeenForViewer } from "./mark-session-seen";
+import { setChatPinned } from "../chat-pins";
 import { assertSuperAdminKeyGrants, newApiKeyCredentials } from "./create-api-key";
 import { canWritePublicSkill } from "@SRC/skills/skill-access";
 import { hasCompanionWriteGrant } from "@SRC/exulu/companion/write-grant";
@@ -92,30 +102,7 @@ const postprocessDeletion = async ({
       });
     });
   } else {
-    if (table.type === "items") {
-      if (!result.id) {
-        return result;
-      }
-      const context = contexts.find((context) => context.id === table.id);
-      if (!context) {
-        throw new Error("Context " + table.id + " not found in registry.");
-      }
-      if (!context.embedder) {
-        return result;
-      }
-      const { db } = await postgresClient();
-      console.log("[EXULU] Deleting chunks for item", result.id);
-      const chunks = await db
-        .from(getChunksTableName(context.id))
-        .where({ source: result.id })
-        .select("id");
-
-      if (chunks.length > 0) {
-        // delete chunks first
-        await db.from(getChunksTableName(context.id)).where({ source: result.id }).delete();
-      }
-      return result;
-    }
+    // Item mutations already remove referencing chunks before deleting the item.
     if (table.type === "agent_sessions") {
       if (!result.id) {
         return result;
@@ -151,6 +138,7 @@ const postprocessUpdate = async ({
   role,
   config,
   operation,
+  archiveChanged,
   generateEmbeddings,
 }: {
   table: ExuluTableDefinition;
@@ -162,6 +150,7 @@ const postprocessUpdate = async ({
   role: string;
   config: ExuluConfig;
   operation: "create" | "update";
+  archiveChanged?: boolean;
   generateEmbeddings?: boolean;
 }): Promise<{
   result: any;
@@ -193,6 +182,9 @@ const postprocessUpdate = async ({
         return result;
       }
 
+      // Archiving changes the eligible vectors even when embedding is off.
+      if (archiveChanged) await exuluApp.chunksChanged(context.id);
+
       // Embedding and processor blocks are mutually exclusive: the embedding block
       // returns early on success, so a context configured with both an embedder
       // trigger and a processor trigger will run only the embedder.
@@ -210,7 +202,7 @@ const postprocessUpdate = async ({
         const exists = await context.chunksTableExists();
         // delete chunks first
         if (exists) {
-          await db.from(getChunksTableName(context.id)).where({ source: result.id }).delete();
+          await deleteChunks(db, context.id, { source: result.id });
           console.log("[EXULU] Deleted chunks for item", result.id);
         }
 
@@ -572,6 +564,24 @@ export function createMutations(
     }
   };
 
+  // A copied binding would confer control of another user's provider bot.
+  // Leave upload and microphone jobs on their existing paths.
+  async function guardMeetingJob(db: any, id: string, operation: "copy" | "remove" | "update") {
+    if (tableNamePlural !== "transcription_jobs") return;
+    const row = await db(tableNamePlural).where({ id }).select("source", "status").first();
+    if (row?.source === "recall" && (operation === "copy" || ["queued", "transcribing"].includes(row.status))) {
+      throw new Error("Use the dedicated meeting controls for this job.");
+    }
+  }
+
+  function guardMeetingFields(input: Record<string, unknown>, upsert = false) {
+    if (tableNamePlural !== "transcription_jobs") return;
+    if (upsert || input.source === "recall" || Object.keys(input).some(field =>
+      ["recall_bot_id", "recall_recording_id", "recall_transcript_id", "bot_status"].includes(field))) {
+      throw new Error("Only the meeting service can assign a provider bot.");
+    }
+  }
+
   const mutations = {
     [`${tableNamePlural}CopyOneById`]: async (_, args, context, info) => {
       const { db } = context;
@@ -590,6 +600,7 @@ export function createMutations(
       }
 
       await validateWriteAccess(id, context);
+      await guardMeetingJob(db, id, "copy");
 
       const item = await db.from(tableNamePlural).select("*").where({ id }).first();
       if (!item) {
@@ -656,6 +667,7 @@ export function createMutations(
       if (!result[0]) {
         throw new Error("Failed to copy record.");
       }
+      if (tableNamePlural === "agents") auditSearchPolicy(context.user.id, result[0]);
       return {
         item: finalizeRequestedFields({
           args,
@@ -672,6 +684,15 @@ export function createMutations(
       const { db } = context;
       const requestedFields = getRequestedFields(info);
       let { input } = args;
+      guardMeetingFields(input, args.upsert);
+      if (tableNamePlural === "agents" && input.tools !== undefined) {
+        if (!context.user?.super_admin && context.user?.role?.agents !== "write") {
+          throw new Error("Agent write access required to configure tools.");
+        }
+        if (args.upsert && input.id && await db("agents").where({id:input.id}).first()) {
+          await validateWriteAccess(input.id, context);
+        }
+      }
 
       // Handle RBAC input
       const rbacData = input.RBAC;
@@ -777,6 +798,7 @@ export function createMutations(
       }
 
       let results = await insert;
+      if (tableNamePlural === "agents" && input.tools !== undefined) auditSearchPolicy(context.user.id, results[0]);
 
       // WhatsApp channel: never throws, a no-op without the channels licence
       if (tableNamePlural === "agents" && args.upsert) {
@@ -798,6 +820,7 @@ export function createMutations(
         role: context.user.role?.id,
         config: config,
         operation: "create",
+        archiveChanged: args.upsert && input.archived !== undefined,
         generateEmbeddings: args.generateEmbeddings,
       });
       return {
@@ -872,6 +895,8 @@ export function createMutations(
         );
       } else {
         await validateWriteAccess(item.id, context, { inputKeys, where: where ?? null });
+        guardMeetingFields(input ?? {});
+        await guardMeetingJob(db, item.id, "update");
       }
       if (table.type === "items") {
         await assertItemFileKeysReadable({
@@ -948,6 +973,7 @@ export function createMutations(
 
       // WhatsApp channel: never throws, a no-op without the channels licence
       if (tableNamePlural === "agents") {
+        if (args.input.tools !== undefined) auditSearchPolicy(context.user.id, result);
         await afterAgentWrite(db, result, args.input);
       }
 
@@ -974,6 +1000,7 @@ export function createMutations(
         role: context.user.role?.id,
         config,
         operation: "update",
+        archiveChanged: input.archived !== undefined,
         generateEmbeddings: args.generateEmbeddings,
       });
       return {
@@ -1021,6 +1048,8 @@ export function createMutations(
         );
       } else {
         await validateWriteAccess(id, context, { inputKeys: Object.keys(input ?? {}) });
+        guardMeetingFields(input ?? {});
+        await guardMeetingJob(db, id, "update");
       }
       if (table.type === "items") {
         await assertItemFileKeysReadable({
@@ -1130,6 +1159,7 @@ export function createMutations(
 
       // WhatsApp channel: never throws, a no-op without the channels licence
       if (tableNamePlural === "agents") {
+        if (args.input.tools !== undefined) auditSearchPolicy(context.user.id, result);
         await afterAgentWrite(db, result, args.input);
       }
       const { job } = await postprocessUpdate({
@@ -1142,6 +1172,7 @@ export function createMutations(
         role: context.user.role?.id,
         config,
         operation: "update",
+        archiveChanged: input.archived !== undefined,
         generateEmbeddings: args.generateEmbeddings,
       });
       return {
@@ -1184,10 +1215,11 @@ export function createMutations(
         }
         const chunksTableExists = await context.chunksTableExists();
         if (chunksTableExists) {
-          await db.from(getChunksTableName(context.id)).where({ source: result.id }).del();
+          await deleteChunks(db, context.id, { source: result.id });
         }
       }
 
+      await guardMeetingJob(db, id, "remove");
       await db(tableNamePlural).where({ id }).del();
 
       if (table.RBAC) {
@@ -1256,12 +1288,13 @@ export function createMutations(
         }
         const chunksTableExists = await context.chunksTableExists();
         if (chunksTableExists) {
-          await db.from(getChunksTableName(context.id)).where({ source: result.id }).del();
+          await deleteChunks(db, context.id, { source: result.id });
         }
       }
 
       // Delete by the resolved id — safer than re-applying the filter and
       // matches the UpdateOne pattern above (`.where({id: item.id})`).
+      await guardMeetingJob(db, result.id, "remove");
       await db(tableNamePlural).where({ id: result.id }).del();
       await postprocessDeletion({
         table,
@@ -1663,6 +1696,10 @@ export function createMutations(
         throw new Error(`Context ${table.id} not found.`);
       }
 
+      if (args.limit != null && (!Number.isSafeInteger(args.limit) || args.limit < 1)) {
+        throw new Error("Chunk deletion limit must be a positive integer.");
+      }
+
       if (args.where) {
         // Allow filtering by the parent item of the chunks
         let query = db.from(getTableName(id)).select("id");
@@ -1679,9 +1716,7 @@ export function createMutations(
           throw new Error("No items found to delete chunks for.");
         }
 
-        for (const item of items) {
-          await db.from(getChunksTableName(id)).where({ source: item.id }).delete();
-        }
+        await deleteChunks(db, id, { sources: items.map((item) => item.id) });
         return {
           message: "Chunks deleted successfully.",
           items: items.length,
@@ -1695,14 +1730,7 @@ export function createMutations(
           );
         }
 
-        let count = 0;
-        if (!args.limit) {
-          const result = await db.from(getChunksTableName(id)).count();
-          count = parseInt(result[0].count);
-          await db.from(getChunksTableName(id)).truncate();
-        } else {
-          count = await db.from(getChunksTableName(id)).limit(args.limit).delete();
-        }
+        const count = await deleteChunks(db, id, args.limit ? { limit: args.limit } : { all: true });
 
         return {
           message: "Chunks deleted successfully.",
@@ -1933,6 +1961,10 @@ export function createMutations(
   // agent_sessions pass only, which is also how the resolver gets the table
   // definition applyAccessControl needs without importing core-schema here.
   if (table.name.plural === "agent_sessions") {
+    mutations["setChatPinned"] = async (_, args, context) => {
+      const { db } = await postgresClient();
+      return setChatPinned({ db, table, user: context?.user }, args.id, args.pinned);
+    };
     mutations["agentSessionMarkSeen"] = async (_, args, context) => {
       const { db } = await postgresClient();
       return markSessionSeenForViewer({
@@ -1995,6 +2027,22 @@ export function createMutations(
     }
     await saveTranscriptsSettings(parseSettingsInput(args.input));
     return buildTranscriptsSettingsInfo();
+  };
+
+  mutations["setSessionOptimizationSettings"] = async (_, args, context) => {
+    if (!context.user) {
+      throw new Error("Authentication required to change the session optimization settings.");
+    }
+    if (!context.user.super_admin) {
+      throw new Error("Only a super admin can change the session optimization settings.");
+    }
+    if (!sessionOptimizationLicensed()) {
+      throw new Error(
+        "Session optimization requires an enterprise licence that includes the session-optimization feature.",
+      );
+    }
+    await saveInstanceSetting(parseSessionOptimizationInput(args.input));
+    return buildSessionOptimizationInfo();
   };
 
   // Tables that reserve their generic writes for super admins (core-schema

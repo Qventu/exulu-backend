@@ -296,10 +296,21 @@ export const recallService = {
 
     if (name.startsWith("bot.")) {
       const botStatus = name.slice("bot.".length) || ids.code || null;
-      await this._update(job.id, { bot_status: botStatus });
-      if (name === "bot.fatal") {
-        await this._fail(job.id, ids.subCode || ids.code || "bot fatal error");
-      }
+      // Late progress events must not resurrect a confirmed departure or
+      // overwrite an outstanding leave request. Never discard a reviewable job.
+      const { db } = await postgresClient();
+      if (!botStatus) return;
+      const terminal = BOT_ENDED_STATUSES.includes(botStatus) || botStatus === "fatal";
+      const blocked = terminal ? ["done", "fatal"] : [...BOT_ENDED_STATUSES, "fatal", "leave_requested"];
+      if (botStatus !== "done") blocked.push("call_ended");
+      const update = db(TABLE).where({ id: job.id }).whereRaw(
+        "(bot_status IS NULL OR bot_status NOT IN (" + blocked.map(() => "?").join(",") + "))", blocked,
+      );
+      if (name === "bot.fatal") update.where({ status: "queued" });
+      await update.update({
+        bot_status: botStatus, updatedAt: new Date(),
+        ...(name === "bot.fatal" ? { status: "failed", error: ids.subCode || ids.code || "bot fatal error" } : {}),
+      });
       return;
     }
 

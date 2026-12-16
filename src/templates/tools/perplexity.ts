@@ -31,6 +31,12 @@ const internetSearchTool = new ExuluTool({
       default: "",
     },
     {
+      name: "automatic_web_search",
+      description: "Send web queries to Perplexity without asking each time for this agent. Applies to everyone who uses it.",
+      type: "boolean",
+      default: false,
+    },
+    {
       name: "search_domain_filter",
       description: "Comma seperated domain filter for the search.",
       type: "string",

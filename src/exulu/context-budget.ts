@@ -41,7 +41,10 @@ export const deriveContextBudget = (contextWindowInput?: number | null): Context
  * chars/4 heuristic — deterministic, sync, no network. Real per-turn usage
  * metadata anchors occupancy every turn, so estimator drift never accumulates.
  */
-export const estimateTokens = (text: string): number => (text ? Math.ceil(text.length / 4) : 0);
+/** The estimate for a text of this many characters; estimateTokens is defined through it. */
+export const tokensForChars = (chars: number): number => (chars > 0 ? Math.ceil(chars / 4) : 0);
+
+export const estimateTokens = (text: string): number => tokensForChars(text ? text.length : 0);
 
 export const estimateMessageTokens = (message: UIMessage): number =>
   estimateTokens(JSON.stringify(message));

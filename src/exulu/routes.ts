@@ -1,3 +1,4 @@
+import type { ContextRegistry } from "./managed-contexts";
 import { companionAllowedOperations, companionOperationGuard } from "./companion/operation-guard";
 import type { User } from "@EXULU_TYPES/models/user";
 import { admitCompanionUser, companionRequestState } from "./companion/request";
@@ -21,7 +22,7 @@ import cors from "cors";
 import "reflect-metadata";
 import { createSDL } from "@SRC/graphql/schemas/index.ts";
 import { applyFilters } from "@SRC/graphql/resolvers/apply-filters.ts";
-import { applyAccessControl } from "@SRC/graphql/utilities/access-control.ts";
+import { applyAccessControl, hasKnowledgeReadAccess } from "@SRC/graphql/utilities/access-control.ts";
 import type { Knex } from "knex";
 import { expressMiddleware } from "@as-integrations/express5";
 import { coreSchemas } from "../postgres/core-schema.ts";
@@ -72,9 +73,13 @@ import { getChunksTableName,
 import type { ExuluEval } from "./evals.ts";
 import type { STATISTICS_LABELS } from "@EXULU_TYPES/statistics.ts";
 import { updateStatistic } from "./statistics.ts";
+import { recordAdoptionDay, type AdoptionSession } from "./adoption";
+import { sessionOptimizationLicensed } from "@EE/session-optimization/licence";
+import { recordLedgerStatistics, snapshotSafely } from "./optimization-ledger.ts";
 import { generateStream,
   generateSync,
   saveChat } from "./generate-stream.ts";
+import { stripInternalMessageMetadata } from "./internal-message-metadata";
 import { generateSuggestions } from "./suggestions.ts";
 import { resolveModel,
   ResolveModelError } from "./resolve-model.ts";
@@ -87,6 +92,7 @@ import { markStreamActive,
   clearStreamActive,
   isStreamActive } from "./active-streams.ts";
 import { persistThroughDisconnect } from "./stream-persistence.ts";
+import { isPendingApprovalToolPart } from "./auto-decline-stale-approvals";
 import { markSessionGenerating,
   markSessionAnswered,
   markSessionIdle } from "./session-activity.ts";
@@ -209,6 +215,9 @@ import { clearSessionCurrentTask } from "./task-description.ts";
 import { checkApiKeyScope } from "@SRC/utils/check-api-key-scope.ts";
 import { exuluApp } from "./app/singleton.ts";
 import { checkLicense } from "@EE/entitlements.ts";
+import type { ResolvedOptimization } from "@EE/session-optimization/resolve";
+import { resolveOptimizationForAgent } from "@EE/session-optimization/settings";
+import { utilityModelId, resolveUtilityModel, withUtilityFallback, UTILITY_CALLS_STATISTIC } from "@EE/session-optimization/utility-model";
 import { getEnabledSkills } from "@SRC/utils/enabled-skills.ts";
 import { refreshSessionSkills } from "@EE/invoke-skills/create-sandbox";
 import type { ExuluSkill } from "@EXULU_TYPES/skill.ts";
@@ -315,6 +324,100 @@ const {
   sharedArtifactsSchema,
 } = coreSchemas.get();
 
+interface GraphqlContext {
+  db: Knex;
+  req: Request;
+  user: User;
+}
+
+const buildGraphql = async (
+  contexts: ExuluContext[],
+  tools: ExuluTool[],
+  config: ExuluConfig,
+  evals: ExuluEval[],
+  registry?: ContextRegistry,
+) => {
+  const schema = createSDL(
+    [
+      usersSchema(),
+      skillsSchema(),
+      rolesSchema(),
+      agentsSchema(),
+      feedbackSchema(),
+      claimChecksSchema(),
+      projectsSchema(),
+      jobResultsSchema(),
+      promptLibrarySchema(),
+      contextPresetsSchema(),
+      // Knowledge folders (2026-10): UI-only grouping of knowledge contexts
+      // for the IMP's folder view. apiWrites: "super_admin" (core-schema.ts)
+      // reserves the generic CreateOne/UpdateOne*/RemoveOne*/CopyOneById
+      // mutations for super admins; reads stay generic for every
+      // authenticated user, same split as sharedArtifactsSchema below.
+      contextFoldersSchema(),
+      teamsSchema(),
+      entityTypeSettingsSchema(),
+      promptFavoritesSchema(),
+      evalRunsSchema(),
+      platformConfigurationsSchema(),
+      evalSetsSchema(),
+      testCasesSchema(),
+      agentSessionsSchema(),
+      agentMessagesSchema(),
+      modelsSchema(),
+      variablesSchema(),
+      workflowTemplatesSchema(),
+      statisticsSchema(),
+      rbacSchema(),
+      transcriptionJobsSchema(),
+      // Shared artifacts (2026-10): listed and favourited from the IMP's
+      // Artifacts page through the generated operations. The table carries
+      // RBAC, so the generic access control applies (public, own, shared with
+      // me / my role / my team); `password_hash` is hidden and never leaves
+      // the resolvers. The bytes still come from /shared-artifacts/:name/content.
+      sharedArtifactsSchema(),
+    ],
+    contexts ?? [],
+    tools,
+    config,
+    evals,
+    registry,
+  );
+
+  const server = new ApolloServer<GraphqlContext>({
+    cache: new InMemoryLRUCache(),
+    schema,
+    introspection: true,
+    plugins: [
+      companionOperationGuard(
+        companionAllowedOperations((contexts ?? []).map(convertContextToTableDefinition)),
+      ),
+    ],
+  });
+
+  await server.start();
+  const handle = expressMiddleware(server, {
+    context: async ({ req }) => {
+      const authenticationResult = await requestValidators.authenticate(req);
+      if (!authenticationResult.user?.id) {
+        console.error("[EXULU] Authentication failed", authenticationResult);
+        throw new Error(authenticationResult.message);
+      }
+      const { db } = await postgresClient();
+      console.log("[EXULU] Graphql call");
+      return {
+        req,
+        db,
+        user: admitCompanionUser(
+          companionRequestState(req.headers),
+          authenticationResult.user,
+        ),
+      };
+    },
+  });
+  return { server, handle };
+};
+
 // One limiter per process, not per request — it tracks in-flight calls and
 // per-user windows across the whole server, so it must outlive any single
 // request handler closure.
@@ -327,6 +430,7 @@ export const createExpressRoutes = async (
   config: ExuluConfig,
   evals: ExuluEval[],
   tracer?: Tracer,
+  registry?: ContextRegistry,
 ): Promise<Express> => {
   // todo make this more secure / configurable
   let corsOptions = {
@@ -386,97 +490,28 @@ export const createExpressRoutes = async (
 
     `);
 
-  const schema = createSDL(
-    [
-      usersSchema(),
-      skillsSchema(),
-      rolesSchema(),
-      agentsSchema(),
-      feedbackSchema(),
-      claimChecksSchema(),
-      projectsSchema(),
-      jobResultsSchema(),
-      promptLibrarySchema(),
-      contextPresetsSchema(),
-      // Knowledge folders (2026-10): UI-only grouping of knowledge contexts
-      // for the IMP's folder view. apiWrites: "super_admin" (core-schema.ts)
-      // reserves the generic CreateOne/UpdateOne*/RemoveOne*/CopyOneById
-      // mutations for super admins; reads stay generic for every
-      // authenticated user, same split as sharedArtifactsSchema below.
-      contextFoldersSchema(),
-      teamsSchema(),
-      entityTypeSettingsSchema(),
-      promptFavoritesSchema(),
-      evalRunsSchema(),
-      platformConfigurationsSchema(),
-      evalSetsSchema(),
-      testCasesSchema(),
-      agentSessionsSchema(),
-      agentMessagesSchema(),
-      modelsSchema(),
-      variablesSchema(),
-      workflowTemplatesSchema(),
-      statisticsSchema(),
-      rbacSchema(),
-      transcriptionJobsSchema(),
-      // Shared artifacts (2026-10): listed and favourited from the IMP's
-      // Artifacts page through the generated operations. The table carries
-      // RBAC, so the generic access control applies (public, own, shared with
-      // me / my role / my team); `password_hash` is hidden and never leaves
-      // the resolvers. The bytes still come from /shared-artifacts/:name/content.
-      sharedArtifactsSchema(),
-    ],
-    contexts ?? [],
-    tools,
-    config,
-    evals,
-  );
-
-  interface GraphqlContext {
-    db: Knex;
-    req: Request;
-    user: User;
+  // Each schema generation captures its own context snapshot. Build and
+  // start its replacement before routing any requests to it.
+  let graphql = await buildGraphql([...(contexts ?? [])], tools, config, evals, registry);
+  if (registry) {
+    registry.onChange = async (next) => {
+      const replacement = await buildGraphql(next, tools, config, evals, registry);
+      const previous = graphql;
+      graphql = replacement;
+      await previous.server.stop();
+    };
+    // Refresh before Apollo validates the operation, including on replicas
+    // that did not handle the create/update request.
+    app.use(["/graphql", "/agents", "/contexts", "/mcp", "/tools", "/test"], async (_req, _res, next) => {
+      if (registry.enabled) await registry.refresh((await postgresClient()).db);
+      next();
+    });
   }
-
-  const server = new ApolloServer<GraphqlContext>({
-    cache: new InMemoryLRUCache(),
-    schema,
-    introspection: true,
-    plugins: [
-      companionOperationGuard(
-        companionAllowedOperations((contexts ?? []).map(convertContextToTableDefinition)),
-      ),
-    ],
-  });
-
-  // Note you must call `start()` on the `ApolloServer`
-  // instance before passing the instance to `expressMiddleware`
-
-  await server.start();
-
   app.use(
     "/graphql",
     cors(corsOptions),
     express.json({ limit: REQUEST_SIZE_LIMIT }),
-    expressMiddleware(server, {
-      context: async ({ req }) => {
-        const authenticationResult = await requestValidators.authenticate(req);
-        if (!authenticationResult.user?.id) {
-          console.error("[EXULU] Authentication failed", authenticationResult);
-          throw new Error(authenticationResult.message);
-        }
-        const { db } = await postgresClient();
-        console.log("[EXULU] Graphql call");
-        return {
-          req,
-          db,
-          user: admitCompanionUser(
-            companionRequestState(req.headers),
-            authenticationResult.user,
-          ),
-        };
-      },
-    }),
+    (req, res, next) => graphql.handle(req, res, next),
   );
 
   // Completes the OAuth flow for oauth-enabled ExuluTools. Unauthenticated by
@@ -497,6 +532,11 @@ export const createExpressRoutes = async (
   app.delete("/credentials/:provider", handleCredentialDelete);
 
   app.post("/test", async (req: Request, res: Response) => {
+    const { user } = await requestValidators.authenticate(req);
+    if (!user || !hasKnowledgeReadAccess(user)) {
+      res.status(user ? 403 : 401).json({ message: "Knowledge read access required." });
+      return;
+    }
     const { item_name, context_id } = req.body;
     let itemFilters: any = [];
     if (item_name) {
@@ -527,25 +567,7 @@ export const createExpressRoutes = async (
 
     const tableDefinition = convertContextToTableDefinition(ctx);
     itemsQuery = applyFilters(itemsQuery, itemFilters || [], tableDefinition, "items");
-    itemsQuery = applyAccessControl(
-      tableDefinition,
-      itemsQuery,
-      {
-        email: "test@test.com",
-        id: 1,
-        role: {
-          id: "test",
-          name: "test",
-          agents: "read",
-          evals: "read",
-          workflows: "read",
-          variables: "read",
-          users: "read",
-        },
-        super_admin: true,
-      },
-      "items",
-    );
+    itemsQuery = applyAccessControl(tableDefinition, itemsQuery, user, "items");
 
     const items = await itemsQuery;
 
@@ -867,6 +889,7 @@ export const createExpressRoutes = async (
         return;
       }
 
+      let adoptionSession: AdoptionSession | undefined;
       if (headers.session) {
         // Check session RBAC
         const session = await db
@@ -882,6 +905,9 @@ export const createExpressRoutes = async (
           });
           return;
         }
+        // Tools can attach a project during generation. Attribute only future
+        // requests to it, preserving the authorized scope of this request.
+        adoptionSession = session;
       }
 
       console.log(
@@ -983,8 +1009,11 @@ export const createExpressRoutes = async (
         // Not awaited — a badge must never delay an answer.
         void markSessionGenerating(db, headers.session as string);
         const turnStartedAt = Date.now();
+        // Once per turn. A failure here must never fail the turn: fall back to off.
+        const optimization: ResolvedOptimization = await resolveOptimizationForAgent(agent);
         let result: Awaited<ReturnType<typeof generateStream>>;
         try {
+          const catalogEntry = await findLiteLLMModel(resolvedModelId);
           result = await generateStream({
             contexts: contexts,
             agent: agent,
@@ -1003,6 +1032,10 @@ export const createExpressRoutes = async (
             req: req,
             contextWindow,
             disabledTools,
+            // A Claude model behind a neutral name gets cache markers too (cache-markers.ts).
+            modelProvider: catalogEntry?.provider ?? undefined,
+            modelUpstream: catalogEntry?.upstream_model ?? undefined,
+            optimization,
           });
         } catch (err) {
           if (headers.session) clearStreamActive(headers.session as string);
@@ -1034,6 +1067,7 @@ export const createExpressRoutes = async (
         // — computed once and reused below (recalledMemoriesMetadata's own
         // call site) rather than calling treatAsGuest(req, user) twice.
         const isGuestTurn = treatAsGuest(req, user);
+        let streamFailed = false;
         const claimCheckOnPart = claimCheckStreamMetadata({
           config: pipelineConfigFor(agent).claimCheck,
           user,
@@ -1088,7 +1122,7 @@ export const createExpressRoutes = async (
             }
             if (part.type === "finish") {
               return {
-                ...finishTurnMetadata({ totalUsage: part.totalUsage, startedAt: turnStartedAt }),
+                ...finishTurnMetadata({ totalUsage: part.totalUsage, startedAt: turnStartedAt, optimization: snapshotSafely(result.ledger, optimization.enabled) }),
                 // The public surface is a guest surface even for a signed-in visitor:
                 // the page renders in guest mode, so the data has to follow.
                 ...recalledMemoriesMetadata({ recall: result.recall, agent, isGuest: isGuestTurn }),
@@ -1110,6 +1144,7 @@ export const createExpressRoutes = async (
           sendReasoning: true,
           sendSources: true,
           onError: (error) => {
+            streamFailed = true;
             console.error("[EXULU] chat response error.", error);
             if (headers.session) clearStreamActive(headers.session as string);
             void markSessionIdle(db, headers.session as string);
@@ -1143,7 +1178,13 @@ export const createExpressRoutes = async (
               // answer waiting to be read — a stream that died empty has its
               // shell dropped by saveChat, and must not light up the list.
               if (responseMessage?.parts?.length) {
-                await markSessionAnswered(db, headers.session as string);
+                await markSessionAnswered(db, headers.session as string, responseMessage.parts.some(isPendingApprovalToolPart));
+                if (adoptionSession) {
+                  void recordAdoptionDay(db, {
+                    user, session: adoptionSession, agent: agent.id, guest: isGuestTurn,
+                    failed: streamFailed || isAborted, request: message, answer: responseMessage,
+                  });
+                }
               } else {
                 await markSessionIdle(db, headers.session as string);
               }
@@ -1219,6 +1260,22 @@ export const createExpressRoutes = async (
                   ]
                   : []),
               ]);
+            }
+            // Savings ledger: one counter per measure that saved tokens this turn.
+            // Next to the turn's other statistics; never affects the answer.
+            if (result.ledger) {
+              await recordLedgerStatistics({
+                ledger: result.ledger,
+                agentId: agent.id,
+                trigger: statistics?.trigger ?? "agent",
+                inputTokens: metadata?.inputTokens,
+                modelId: resolvedModelId,
+                cachedInputTokens: metadata?.cachedInputTokens,
+                energyLicensed: sessionOptimizationLicensed(),
+                user: user?.id,
+                role: user?.role?.id,
+                update: updateStatistic,
+              });
             }
           },
         });
@@ -1535,9 +1592,32 @@ export const createExpressRoutes = async (
       throw err;
     }
 
+    // The utility model, when the optimization sets one. A model that fails at call time falls
+    // back to the agent's own model, so the route answers as it did before.
+    const optimization = await resolveOptimizationForAgent(agent);
+    let movedSuggestionCalls = 0;
+    const { model: utilityCandidate, moved: suggestionsMoved } = await resolveUtilityModel({
+      modelId: utilityModelId(optimization),
+      fallback: resolved.languageModel,
+      resolve: async (modelId) => {
+        const utility = await resolveModel({ modelId, user, agent, rbacBypass: true });
+        if (!utility.languageModel) throw new Error("the model has no language model");
+        return utility.languageModel;
+      },
+    });
+    const suggestionModel = suggestionsMoved
+      ? withUtilityFallback({
+        utility: utilityCandidate,
+        fallback: resolved.languageModel,
+        onMoved: () => {
+          movedSuggestionCalls += 1;
+        },
+      })
+      : resolved.languageModel;
+
     try {
       const { suggestions, usage } = await generateSuggestions({
-        languageModel: resolved.languageModel,
+        languageModel: suggestionModel,
         messages,
         agentInstructions: agent.instructions,
       });
@@ -1552,6 +1632,22 @@ export const createExpressRoutes = async (
           user: user?.id,
           role: user?.role?.id,
         }),
+        // Its own failure must not turn generated suggestions into a 500.
+        ...(movedSuggestionCalls > 0
+          ? [
+            updateStatistic({
+              name: UTILITY_CALLS_STATISTIC,
+              label: agent.id,
+              type: STATISTICS_TYPE_ENUM.AGENT_RUN as STATISTICS_TYPE,
+              trigger: "agent",
+              count: movedSuggestionCalls,
+              user: user?.id,
+              role: user?.role?.id,
+            }).catch((err: unknown) => {
+              console.error("[EXULU] could not record the utility calls of the follow-up suggestions", err);
+            }),
+          ]
+          : []),
         ...(usage.inputTokens
           ? [
             updateStatistic({
@@ -2832,6 +2928,10 @@ export const createExpressRoutes = async (
     }
     const user = authenticationResult.user;
 
+    if (req.params.contextId !== "transcriptions" && !hasKnowledgeReadAccess(user)) {
+      res.status(403).json({ detail: "Knowledge read access required." });
+      return;
+    }
     const formatParam = req.query.format;
     const format: ExportFormat | null =
       formatParam === "docx" || formatParam === "pdf" ? formatParam : null;
@@ -5441,7 +5541,9 @@ export const createExpressRoutes = async (
       const messagesBySession = new Map<string, any[]>();
       for (const m of messages) {
         const list = messagesBySession.get(m.session) ?? [];
-        list.push(m);
+        // The stored turn context (memory recall, file listing) is model input, not the
+        // user's conversation; it stays on the server (internal-message-metadata.ts).
+        list.push(typeof m.content === "string" ? { ...m, content: stripInternalMessageMetadata(m.content) } : m);
         messagesBySession.set(m.session, list);
       }
       const sessionsWithMessages = sessions.map((s: any) => ({
@@ -5848,7 +5950,12 @@ export const createExpressRoutes = async (
       res.status(403).json({ detail: "You don't have access to this artifact." });
       return;
     }
-    res.json({ agent_slots: readAgentSlots(row.agent_slots) });
+    res.json({
+      agent_slots: readAgentSlots(row.agent_slots),
+      can_manage: !row.archived_at && canManageShare(row, auth.user),
+      title: row.title ?? null,
+      description: row.description ?? null,
+    });
   });
 
   // POST /shared-artifacts lives in shared-artifact-create-route.ts so its
@@ -5868,6 +5975,7 @@ export const createExpressRoutes = async (
     authenticate: (req) => requestValidators.authenticate(req),
     getDb: async () => (await postgresClient()).db,
     visibleTo: (query, user) => applyAccessControl(sharedArtifactsSchema(), query, user),
+    agentsVisibleTo: (query, user) => applyAccessControl(agentsSchema(), query, user),
     getBytes: (s3key) => getS3ObjectBytes(s3key, config),
   });
 

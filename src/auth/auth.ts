@@ -46,6 +46,7 @@ export const authentication = async ({
           id: "internal",
           name: "Internal",
           agents: "read",
+          knowledge: "read",
           workflows: "read",
           variables: "read",
           users: "read",

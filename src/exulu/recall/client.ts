@@ -89,6 +89,7 @@ export async function fetch_with_retry(args: {
         break;
     }
     if (wait_for) {
+      if (attempt === max_attempts) break;
       console.log(
         `[EXULU-RECALL] retryable ${response.status} from ${url}; retrying in ~${wait_for}s (attempt ${attempt}/${max_attempts})`,
       );
@@ -108,6 +109,7 @@ export async function fetch_with_retry(args: {
 const request = async <T>(
   path: string,
   init: RequestInit = {},
+  control = false,
 ): Promise<T> => {
   assertRecallConfigured();
   const url = `${recallApiBaseUrl()}${path}`;
@@ -122,7 +124,10 @@ const request = async <T>(
         ...(init.headers ?? {}),
       },
     },
-    timeout_ms: API_TIMEOUT_MS,
+    // User controls hold a row lock. Return an uncertain result promptly,
+    // never replay a command after the meeting has changed state.
+    timeout_ms: control ? 10000 : API_TIMEOUT_MS,
+    max_attempts: control ? 1 : undefined,
     retry_on_reject: (init.method ?? "GET").toUpperCase() === "GET",
   });
   if (!response.ok) {
@@ -134,7 +139,7 @@ const request = async <T>(
     );
   }
   // DELETE / 204 responses may have no JSON body.
-  if (response.status === 204) return undefined as T;
+  if (response.status === 204 || (control && (init.method === "POST" || init.method === "DELETE"))) return undefined as T;
   return (await response.json()) as T;
 };
 
@@ -305,8 +310,18 @@ export const recallClient = {
   retrieveRecording: (recordingId: string): Promise<RecallRecording> =>
     request<RecallRecording>(`/recording/${recordingId}/`),
 
-  retrieveBot: (botId: string): Promise<RecallBot> =>
-    request<RecallBot>(`/bot/${botId}/`),
+  retrieveBot: (botId: string, control = false): Promise<RecallBot> =>
+    request<RecallBot>(`/bot/${encodeURIComponent(botId)}/`, {}, control),
+
+  updateScheduledBot: (id: string, changes: Pick<CreateBotInput, "meeting_url" | "join_at">) =>
+    request<RecallBot>(`/bot/${encodeURIComponent(id)}/`, { method: "PATCH", body: JSON.stringify(changes) }, true),
+
+  deleteScheduledBot: (id: string) =>
+    request<void>(`/bot/${encodeURIComponent(id)}/`, { method: "DELETE" }, true),
+
+  // Recall returns HTTP 200 without a body. Acceptance is not proof of departure.
+  leaveCall: (id: string) =>
+    request<void>(`/bot/${encodeURIComponent(id)}/leave_call/`, { method: "POST" }, true),
 
   /**
    * Download the transcript JSON from a signed S3 URL. This is not a Recall API

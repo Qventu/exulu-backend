@@ -1,0 +1,357 @@
+[
+  {
+    "date": "2026-12-14",
+    "title": "External accounts and session optimization",
+    "demo": {
+      "file": "session-optimization",
+      "label": "Review token savings and set a limit per search."
+    },
+    "changes": [
+      "**External accounts.** The External tab in Users & access now lists everyone with the external role. If you sign in to the internal site with an external account, you can see which account you used and sign out.",
+      "**Session optimization.** Frontend 1.88 adds controls for repeated search results and an optional size limit per search. On licensed installations, admins can adjust these settings per agent and see how many input tokens they saved over 30 days.",
+      "**Before upgrading to frontend 1.88**, [update the backend first](/administration/session-optimization#rollout). The agent editor requires the new session optimization schema, which backend 6.3.0 does not include."
+    ]
+  },
+  {
+    "date": "2026-12-11",
+    "title": "Finding API keys and budgets",
+    "demo": {
+      "file": "key-budgets",
+      "label": "Find an API key and check its remaining budget."
+    },
+    "changes": [
+      "The Keys page now searches by name across all pages. Under **Budgets**, API keys have their own searchable tab. If you manage budgets, you can also view or edit a key’s limit from its details panel."
+    ]
+  },
+  {
+    "date": "2026-12-10",
+    "title": "Server-generated API keys",
+    "demo": {
+      "file": "create-key",
+      "label": "The server generates the key. Copy it before closing."
+    },
+    "changes": [
+      "**GraphQL.** The new `apiKeysCreateOne` mutation in backend 6.3 generates the key on the server, stores its hash and returns the full key once. Save the key when you create it.",
+      "**Sign-in.** When a former external user joins the workspace, their assigned internal role now takes precedence over their original registration method."
+    ]
+  },
+  {
+    "date": "2026-12-07",
+    "title": "Delegated key management and tool progress",
+    "demo": {
+      "file": "tool-progress",
+      "label": "Follow a tool’s progress right in the conversation."
+    },
+    "changes": [
+      "**Access.** Users with API write permission can issue keys within their own role and teams. Only super-admin keys can bypass record permissions. A write grant on a record also grants read access.",
+      "**Chat.** Tools that report progress now show a progress bar while they run. Synchronous agent runs save the question and answer in the session.",
+      "**Data.** The data browser supports exact decimal values when you enter, paste or import data."
+    ]
+  },
+  {
+    "date": "2026-12-06",
+    "title": "Sharing artifacts with external teams",
+    "demo": {
+      "file": "external-release",
+      "label": "Give a partner team access to one shared app."
+    },
+    "changes": [
+      "**Companion.** A super admin can release a team’s artifact on a separate site for external accounts. For example, a supplier can open a shared planning app there without access to the internal workspace.",
+      "**Knowledge search.** Set `search.include` on a field to send its value with each matching passage. This lets the agent see a document’s revision or product code alongside the text it found."
+    ]
+  },
+  {
+    "date": "2026-12-04",
+    "title": "Decimal fields, statistics and routine runs",
+    "demo": {
+      "file": "work-status",
+      "label": "Track the approval after a routine finishes."
+    },
+    "changes": [
+      "**Calculations.** Knowledge bases can store exact [decimal values](/developers/core/exulu-context/configuration). Use `sum` or `average` to calculate totals and averages, for example invoice totals grouped by supplier.",
+      "**Breaking change in backend 6.0.** [GraphQL statistics](/api-reference/graphql/conventions) now return `StatisticsResult.value` as a string. Replace `count` with `value` in your selection set, even when counting records. The default mode is still `count`.",
+      "**Routines.** The runs list shows both the routine and its chat. You can change the work status from the conversation. Shared chats also show who owns them."
+    ]
+  },
+  {
+    "date": "2026-12-03",
+    "title": "Presentation slides and agent memory",
+    "demo": {
+      "file": "slide-reading",
+      "label": "Ask about the figures on a presentation slide."
+    },
+    "changes": [
+      "IMP renders presentations as PDFs before reading them, so the document processor can use the layout of each slide.",
+      "An agent can [recall memories](/user-guide/chat/memory) again during an answer. For example, if a search uncovers a project name, the agent can now look up preferences associated with that project."
+    ]
+  },
+  {
+    "date": "2026-12-01",
+    "title": "Artifact library and guest files",
+    "demo": {
+      "file": "artifact-collections",
+      "label": "Move several artifacts into one collection."
+    },
+    "changes": [
+      "**Library.** Organize [artifacts](/user-guide/chat/artifacts-and-sharing) into collections, filter by tag or file type and move or archive several at once. Archiving keeps shared links working.",
+      "**Templates and versions.** See which tools use a template, replace its file and restore a previous version. The library keeps the current file and up to four earlier versions.",
+      "**Guest chat.** Signed-in guests can work with session files when the agent has a file sandbox. People with access to a shared chat can also open its files."
+    ]
+  },
+  {
+    "date": "2026-11-30",
+    "title": "WhatsApp and multilingual conversations",
+    "demo": {
+      "file": "multilingual-chat",
+      "label": "Switch languages in the same conversation."
+    },
+    "changes": [
+      "**WhatsApp.** On installations with Channels and Queues enabled, you can [connect a guest agent to WhatsApp](/self-hosting/whatsapp-channel). Customers sign in and link their number. The conversation also appears in their web history.",
+      "**Language.** Agents now reply in the language of the user’s message. You can also write welcome messages in several languages.",
+      "**Integrations.** Developers can expose individual tools for direct API calls with `api.enabled`. Artifact viewers can now print and download files."
+    ]
+  },
+  {
+    "date": "2026-11-26",
+    "title": "Microsoft sign-in and structured responses",
+    "demo": {
+      "file": "structured-response",
+      "label": "Define the fields your integration expects."
+    },
+    "changes": [
+      "Administrators can configure Microsoft Entra ID as a sign-in option.",
+      "Developers can specify an output schema for synchronous agent runs. An integration can request fields such as an invoice number, a due date and a total."
+    ]
+  },
+  {
+    "date": "2026-11-19",
+    "title": "Skill actions and separate sites for guests",
+    "demo": {
+      "file": "skill-action",
+      "label": "The skill receives only the files you can access."
+    },
+    "changes": [
+      "**Skill actions.** Define a command and its inputs in `actions.yaml`. An agent can [run the action](/building/skills/actions) with authorized data supplied as files and return the result in chat. The skill’s own files are read-only during the run.",
+      "**Hosting.** You can serve guest agents on a different hostname from the internal application.",
+      "Guests can choose the interface language or open a link with the language preset. New guest chats take their name from the first message."
+    ]
+  },
+  {
+    "date": "2026-11-18",
+    "title": "Projects and document reading in chat",
+    "demo": {
+      "file": "create-project",
+      "label": "Turn a chat and its files into a new project."
+    },
+    "changes": [
+      "**Projects.** An agent can create a project from a conversation and bring selected files into it. You can also drop a whole folder into chat. Developers can [create projects and add files](/developers/core/exulu-projects/introduction) from server-side code.",
+      "**Documents.** Chat shows reading progress for long documents. When stored text is available for the same file, IMP can reuse it and show that it did so.",
+      "**Artifacts.** An artifact can open its agent panel in a specific project if the viewer has access."
+    ]
+  },
+  {
+    "date": "2026-11-16",
+    "title": "Shared project files and routine work status",
+    "demo": {
+      "file": "shared-files",
+      "label": "Every chat in the project can use the same workbook."
+    },
+    "changes": [
+      "**Project files.** Keep a brief or workbook in the [project folder](/user-guide/projects/working-in-a-project). Every chat in the project can use it. The files panel separates shared files from those in the current conversation.",
+      "**Work status.** A routine can finish running while its result still needs review. Define statuses such as *Awaiting review* and *Approved*, then use the Open and Done lists to track the remaining work. People and agents can update the status."
+    ]
+  },
+  {
+    "date": "2026-11-13",
+    "title": "Looking up knowledge records",
+    "demo": {
+      "file": "record-lookup",
+      "label": "Find records by specific field values."
+    },
+    "changes": [
+      "Agents can fetch a record by ID or find records by field values using the `get_` and `find_` tools generated for each enabled knowledge base. The tools apply the caller’s access rights.",
+      "Routine runs can use the same skills as the agent in chat. A tool no longer asks for approval again when it rechecks the same request.",
+      "The message box beside an artifact now stays on screen in smaller windows."
+    ]
+  },
+  {
+    "date": "2026-11-11",
+    "title": "Structured JSON fields",
+    "demo": {
+      "file": "json-update",
+      "label": "Change one field and keep the billing address."
+    },
+    "changes": [
+      "Developers can declare the shape of a JSON field, filter on declared paths and merge changes into individual keys. For example, updating a delivery address can leave the billing address in the same record intact."
+    ]
+  },
+  {
+    "date": "2026-11-09",
+    "title": "Agents alongside interactive artifacts",
+    "demo": {
+      "file": "artifact-agent",
+      "label": "Ask about a row without leaving the app."
+    },
+    "changes": [
+      "Assign an agent to an artifact and open the conversation beside the app. An artifact can prefill a question, attach a file and follow the agent’s progress. A reviewer can ask about one row of a comparison without leaving the table.",
+      "Guest chat now displays the agent’s animated avatar. Switching conversations keeps the history list in place."
+    ]
+  },
+  {
+    "date": "2026-10-29",
+    "title": "Reading scanned attachments",
+    "demo": {
+      "file": "scan",
+      "label": "Read a scanned delivery note from a chat attachment."
+    },
+    "changes": [
+      "Enable the document processor for [chat uploads](/user-guide/chat/attachments-and-session-files) and email attachments to read scans with OCR and a vision model. The default PDF limit is 50 pages. Larger PDFs are rejected before processing starts.",
+      "Email triggers now accept a single attachment in a JSON payload and flag a missing attachment when the sender mentions one."
+    ]
+  },
+  {
+    "date": "2026-10-28",
+    "title": "Chat activity and favorites",
+    "demo": {
+      "file": "running-chat",
+      "label": "Switch chats while the agent works. Come back to the answer."
+    },
+    "changes": [
+      "See which conversations are still running from the chat list. You can leave a conversation while the agent works and return to the saved answer. Chat blocks a second request while the first is running.",
+      "Drag files onto a chat and expand a single card to inspect consecutive tool calls. Favorite agents and artifacts appear above their respective lists.",
+      "Replace the file behind a shared artifact without changing the link. Transcript searches now use the spoken content as well as the title."
+    ]
+  },
+  {
+    "date": "2026-10-21",
+    "title": "Knowledge folders and background imports",
+    "demo": {
+      "file": "background-import",
+      "label": "Import a large CSV and retry just the failed rows."
+    },
+    "changes": [
+      "Group knowledge bases into folders and move them between folders as your workspace grows.",
+      "Large [CSV imports](/building/knowledge/bulk-import) can run in the background on installations with queues. Follow progress from the Pipeline tab, cancel a job, download the row errors or retry with the same access settings."
+    ]
+  },
+  {
+    "date": "2026-10-20",
+    "title": "Skills and artifacts from chat",
+    "demo": {
+      "file": "skill-review",
+      "label": "Review the proposed change before updating a skill."
+    },
+    "changes": [
+      "**Skills.** An agent can propose a new skill or an edit to an existing one. Review the changes in chat before you approve them. The agent editor lists enabled tools and skills separately from the catalog.",
+      "**Artifacts.** Open a shared app from the Artifacts page, upload a file to publish it, rename it or change its sharing settings. The skill library includes a guide for building interactive artifacts.",
+      "**Knowledge.** Agents with editing access can copy a session file into a knowledge item’s file field."
+    ]
+  },
+  {
+    "date": "2026-10-16",
+    "title": "Check an answer against its sources",
+    "demo": {
+      "file": "check-answer",
+      "label": "Open a contradicted claim to read the original passage."
+    },
+    "changes": [
+      "**Answer checking.** When verification is enabled on an Enterprise agent, the [panel below the answer](/user-guide/chat/answer-checking) shows which claims the sources support, which they contradict and which lack evidence. Open a claim to read the relevant passage.",
+      "For example, if the answer says 30 days and the contract says 60, the claim is contradicted. If the contract says nothing about a deadline, the claim lacks evidence. IMP saves the check with the message.",
+      "**Knowledge search.** Nearly identical passages take up fewer places in the results, leaving room for evidence from other sections. File lookups also tolerate differences in punctuation."
+    ]
+  },
+  {
+    "date": "2026-10-06",
+    "title": "Transcript review and workspace settings",
+    "demo": {
+      "file": "review-transcript",
+      "label": "Fix a repeated name and mark the transcript as reviewed."
+    },
+    "changes": [
+      "**Transcripts.** Recordings, uploads and meeting bots now share one list. Correct names, replace repeated terms and check a passage against the recording. [Mark the transcript as reviewed](/user-guide/transcripts/reviewing-and-saving) before deciding whether to publish it to Knowledge. Export a reviewed transcript as Word, PDF, Markdown, CSV or SRT.",
+      "**Administration.** Configure [transcript settings](/administration/transcript-settings) for the workspace and choose an embedding model for each [knowledge base](/building/knowledge/pipeline). You can download Markdown fields as Word or PDF files.",
+      "**Upgrade to backend 5.0.** Skills now need explicit permission to use each [variable](/administration/variables). Enable **Allow agent access when using skills** for variables a skill needs. GraphQL clients querying the memory map must also remove `ContextMapPoint.label` from their selection sets."
+    ]
+  },
+  {
+    "date": "2026-09-24",
+    "title": "Record a meeting from your device",
+    "demo": {
+      "file": "local-recording",
+      "label": "Capture a meeting with your device’s microphone."
+    },
+    "changes": [
+      "Choose **Record on this device** in [Transcripts](/user-guide/transcripts/recording-meetings) to capture audio from your microphone. IMP processes the recording in segments as you speak. Finish or discard the recording from its row.",
+      "Where meeting video is available, you can play it during review. Administrators can configure how long to keep the video."
+    ]
+  },
+  {
+    "date": "2026-09-17",
+    "title": "Agent vocabulary and document processing",
+    "demo": {
+      "file": "vocabulary",
+      "label": "Use your glossary even without a knowledge search."
+    },
+    "changes": [
+      "Agents can use their glossary even when they answer without a knowledge search. You can also adjust reasoning effort per agent on supported models and hide source references in responses to external users.",
+      "**Upgrade to backend 4.0.** If your document processor is set to `docling`, change it to `mistral` before upgrading. IMP now reports unsupported processor names as configuration errors."
+    ]
+  },
+  {
+    "date": "2026-08-27",
+    "title": "Embedding updates and meeting recordings",
+    "demo": {
+      "file": "skip-embeddings",
+      "label": "Update metadata without regenerating embeddings."
+    },
+    "changes": [
+      "Developers can control whether saving a knowledge item regenerates its embeddings. This lets a metadata edit skip reprocessing when the searchable text stays the same.",
+      "Saved transcripts retain the recording ID so the review screen can locate the meeting video."
+    ]
+  },
+  {
+    "date": "2026-08-19",
+    "title": "Guest sign-in and consent",
+    "demo": {
+      "file": "guest-consent",
+      "label": "Request consent during guest registration."
+    },
+    "changes": [
+      "Guest registration can collect consent and assign new external users to a team. Guests can update consent and request erasure. Administrators can set limits on requests for sign-in codes."
+    ]
+  },
+  {
+    "date": "2026-08-03",
+    "title": "Remote model gateway and dictation",
+    "demo": {
+      "file": "dictation",
+      "label": "Review your dictated message in the language you spoke."
+    },
+    "changes": [
+      "Self-hosted installations can point the server and workers at a [remote LiteLLM gateway](/self-hosting/services/litellm). Chat [dictation](/user-guide/chat/dictation) also supports Gemini audio input and keeps the spoken language when it differs from the interface language."
+    ]
+  },
+  {
+    "date": "2026-07-31",
+    "title": "Bulk access and tool auditing",
+    "demo": {
+      "file": "bulk-access",
+      "label": "Set team access for several items at once."
+    },
+    "changes": [
+      "Select several knowledge items and use **Set access** to update their permissions together. Administrators can also record tool calls in an audit log with information about the calling client."
+    ]
+  },
+  {
+    "date": "2026-07-29",
+    "title": "Routine triggers, costs and run history",
+    "demo": {
+      "file": "run-history",
+      "label": "Filter routine runs and compare the cost of each."
+    },
+    "changes": [
+      "Configure email, schedule and API triggers together. Each [email trigger](/building/routines/email-triggers) has its own webhook URL. You can test delivery, rotate the URL and enable signature checks.",
+      "The [runs list](/building/routines/runs-and-schedules) shows token usage and estimated cost per run. You can cancel active runs or delete completed runs in bulk. Routine sessions no longer fill the personal chat history."
+    ]
+  }
+]

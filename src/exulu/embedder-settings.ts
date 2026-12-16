@@ -1,3 +1,4 @@
+import type { Knex } from "knex";
 /**
  * The admin-configurable embedding model for a context.
  *
@@ -76,8 +77,9 @@ export const setEmbedderSetting = async (
   contextId: string,
   model: string,
   queue: string | null,
+  connection?: Knex,
 ): Promise<void> => {
-  const { db } = await postgresClient();
+  const db = connection ?? (await postgresClient()).db;
   const value = JSON.stringify({ model: model.trim(), queue: queue?.trim() || null });
   await db
     .from("platform_configurations")

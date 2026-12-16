@@ -1,0 +1,673 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>IMP release demos</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="fonts.css">
+  <link rel="stylesheet" href="kit/cursor.css">
+  <link rel="stylesheet" href="release.css">
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+  <script src="kit/cursor.js"></script>
+</head>
+<body>
+<div id="releases" data-composition-id="release-demos" data-start="0" data-width="1920" data-height="1080" data-duration="174">
+
+<section id="session-optimization" class="clip" data-demo="2026-12-14__session-optimization" data-start="0" data-duration="6" data-track-index="0">
+  <main>
+    <header>Administration <span>›</span> <b>Session optimization</b></header>
+    <article>
+      <div class="between"><h2>Session optimization</h2><span class="switch"></span></div>
+      <div class="between panel"><div class="row"><label>Last 30 days</label><h3>−18% input tokens</h3></div><span class="btn ghost target">Details ⌄</span></div>
+      <div class="after stack">
+        <h3>Search results</h3>
+        <div class="list">
+          <div class="item"><div class="row"><i class="box on"></i>Do not resend hits already delivered</div><span class="tag">−12%</span></div>
+          <div class="item"><div class="row"><span class="swap confirm"><i class="box middle"></i><i class="box on done"></i></span>Limit the size per search</div><b class="done mono">20,000 tokens</b></div>
+        </div>
+        <div class="note warn done">This can leave out relevant passages. Check your agents’ answers first.</div>
+      </div>
+    </article>
+  </main>
+  <footer>Review token savings and set a <mark>limit per search.</mark></footer>
+</section>
+
+<section id="key-budgets" class="clip" data-demo="2026-12-11__key-budgets" data-start="6" data-duration="6" data-track-index="0">
+  <main>
+    <header>Administration <span>›</span> <b>Budgets</b></header>
+    <article>
+      <h2>Budgets</h2>
+      <div class="tabbar"><span>Users</span><span>Teams</span><span>Projects</span><span>Agents</span><b class="active">API keys</b></div>
+      <div class="field target"><span class="swap"><small class="before">Search API keys by name…</small><span class="after">Order sync</span></span><span>⌕</span></div>
+      <div class="list table" style="--cols:1.55fr 1.2fr 1.3fr .7fr">
+        <div class="head"><span>API key</span><span>Spent</span><span>Monthly limit</span><span></span></div>
+        <div class="item"><b>Order sync</b><span>$72.00</span><span>$120.00</span><span class="btn ghost confirm">Details</span></div>
+        <div class="item before" style="min-height:62px;padding-block:10px"><span>Inbox assistant</span><span>$18.00</span><span>$80.00</span><span>Details</span></div>
+      </div>
+      <div class="stack done"><div class="between"><b>$72 of $120 used</b><span>60%</span></div><div class="track"><div class="fill finish" style="width:60%"></div></div></div>
+    </article>
+  </main>
+  <footer>Find an API key and check <mark>its remaining budget.</mark></footer>
+</section>
+
+<section id="create-key" class="clip" data-demo="2026-12-10__create-key" data-start="12" data-duration="6" data-track-index="0">
+  <main>
+    <header>Administration <span>›</span> API keys <span>›</span> <b>New API key</b></header>
+    <article>
+      <h2>Create an API key</h2>
+      <div class="split">
+        <div class="panel stack">
+          <label>Name</label><div class="field">Order sync</div>
+          <label>Role</label><div class="field">Operations <span>⌄</span></div>
+          <div class="row"><span class="btn target">Create key</span></div>
+        </div>
+        <div class="panel stack after">
+          <h3>Your new API key</h3>
+          <p>Copy it now and store it securely. You won’t be able to view it again.</p>
+          <div class="field mono">••••••••••••••••••••••••</div>
+          <div class="row"><span class="btn confirm"><span class="swap"><span class="middle">Copy key</span><span class="done">Copied ✓</span></span></span></div>
+        </div>
+      </div>
+    </article>
+  </main>
+  <footer>The server generates the key. <mark>Copy it before closing.</mark></footer>
+</section>
+
+<section id="tool-progress" class="clip" data-demo="2026-12-07__tool-progress" data-start="18" data-duration="6" data-track-index="0">
+  <main>
+    <header>Chat <span>›</span> <b>Finance assistant</b></header>
+    <article>
+      <div class="chat">Check this week’s invoices for duplicate numbers.</div>
+      <div class="row"><span class="avatar">FA</span><b>Finance assistant</b></div>
+      <div class="panel stack">
+        <div class="between"><b>Check invoices</b><span class="swap mono"><span class="before">Starting…</span><span class="middle">Checking files…</span><span class="done">36 / 36</span></span></div>
+        <div class="track"><div class="fill"></div></div>
+      </div>
+      <p class="answer done">I found one duplicate. Invoice <mark>INV-1048</mark> appears in two files.</p>
+      <div class="row done"><span class="btn ghost">INVOICES.csv</span><span class="btn ghost">December.xlsx</span></div>
+    </article>
+  </main>
+  <footer>Follow a tool’s progress <mark>right in the conversation.</mark></footer>
+</section>
+
+<section id="external-release" class="clip" data-demo="2026-12-06__external-release" data-start="24" data-duration="6" data-track-index="0">
+  <main>
+    <header>Artifacts <span>›</span> Supplier planner <span>›</span> <b>Sharing</b></header>
+    <article>
+      <h2>Supplier planner</h2>
+      <div class="split">
+        <div class="stack"><label>Access</label><div class="field">Login required <span>⌄</span></div></div>
+        <div class="stack"><label>Who can access</label><div class="field"><span class="tag">Supply partners</span><span>⌄</span></div></div>
+      </div>
+      <div class="panel stack">
+        <div class="row"><span class="swap target"><i class="box before"></i><i class="box on after"></i></span><b>Release externally via companion server</b></div>
+        <small class="after">Reachable outside your network at</small>
+        <div class="mono after">https://partners.example.com/artifacts/planner</div>
+      </div>
+      <div class="row"><span class="btn confirm">Save changes</span><span class="tag done">Sharing settings saved</span></div>
+    </article>
+  </main>
+  <footer>Give a partner team access to <mark>one shared app.</mark></footer>
+</section>
+
+<section id="work-status" class="clip" data-demo="2026-12-04__work-status" data-start="30" data-duration="6" data-track-index="0">
+  <main>
+    <header>Routines <span>›</span> Runs <span>›</span> <b>Weekly report</b></header>
+    <article>
+      <div class="between"><h2>Weekly report</h2><span class="tag">Run completed</span></div>
+      <div class="split" style="grid-template-columns:1.45fr 1fr">
+        <div class="panel stack">
+          <label>Conversation</label>
+          <h3>Sales report · Week 49</h3>
+          <p>The report covers 14 new orders and 3 returns. Please check the figures before sharing.</p>
+          <div class="note"><span class="icon">PDF</span>Sales report.pdf</div>
+        </div>
+        <div class="stack">
+          <label>Work status</label>
+          <div class="field target"><span class="swap"><b class="initial">Awaiting review</b><b class="done">Approved</b></span><span>⌄</span></div>
+          <div class="list middle"><div class="item">Awaiting review</div><div class="item confirm ok">Approved</div></div>
+          <div class="note ok done">✓ &nbsp; Done</div>
+        </div>
+      </div>
+    </article>
+  </main>
+  <footer>Track the approval <mark>after a routine finishes.</mark></footer>
+</section>
+
+<section id="slide-reading" class="clip" data-demo="2026-12-03__slide-reading" data-start="36" data-duration="6" data-track-index="0">
+  <main>
+    <header>Chat <span>›</span> <b>Quarterly report</b></header>
+    <article>
+      <div class="chat">Which month had the most orders in Q3?</div>
+      <div class="split">
+        <div class="stack">
+          <div class="between"><b>Orders.pptx</b><small>Slide 4</small></div>
+          <div class="panel stack" style="background:var(--ink);color:white">
+            <h3>Q3 orders</h3>
+            <div class="between"><span>July</span><span>120</span></div>
+            <div class="track" style="width:60%;background:var(--surface-2)"></div>
+            <div class="between"><span>August</span><span>160</span></div>
+            <div class="track" style="width:80%;background:var(--surface-2)"></div>
+            <div class="between"><span>September</span><span>200</span></div>
+            <div class="track" style="background:var(--chip)"></div>
+          </div>
+        </div>
+        <div class="stack">
+          <div class="row"><span class="avatar">RA</span><b>Reporting assistant</b></div>
+          <div class="note"><span class="swap"><span class="before">Reading document</span><span class="middle">Checking figures and tables</span><span class="done">✓ &nbsp; Orders.pptx · 8 pages</span></span></div>
+          <div class="track"><div class="fill"></div></div>
+          <p class="answer done"><mark>September</mark> led with 200 orders, 40 more than August.</p>
+        </div>
+      </div>
+    </article>
+  </main>
+  <footer>Ask about the figures <mark>on a presentation slide.</mark></footer>
+</section>
+
+<section id="artifact-collections" class="clip" data-demo="2026-12-01__artifact-collections" data-start="42" data-duration="6" data-track-index="0">
+  <main>
+    <header>Workspace <span>›</span> <b>Artifacts</b></header>
+    <article>
+      <div class="between"><h2>Artifacts</h2><span class="btn target">Move to collection…</span></div>
+      <div class="split" style="grid-template-columns:1.55fr 1fr">
+        <div class="stack">
+          <div class="row"><span class="flag">2 selected</span><span class="tag done">Collection updated</span></div>
+          <div class="list">
+            <div class="item"><div class="row"><i class="box on"></i>Order forecast</div><small>Sheet</small></div>
+            <div class="item"><div class="row"><i class="box on"></i>Sales review</div><small>Slides</small></div>
+            <div class="item"><div class="row"><i class="box"></i>Meeting agenda</div><small>Document</small></div>
+          </div>
+        </div>
+        <div class="stack panel">
+          <label>Collection</label>
+          <div class="field"><span class="swap"><b class="before">Ungrouped</b><b class="after">Q4 planning</b></span><span>⌄</span></div>
+          <div class="row middle"><span class="btn confirm">Move</span></div>
+          <span class="tag done">2 artifacts</span>
+        </div>
+      </div>
+    </article>
+  </main>
+  <footer>Move several artifacts into <mark>one collection.</mark></footer>
+</section>
+
+<section id="multilingual-chat" class="clip" data-demo="2026-11-30__multilingual-chat" data-start="48" data-duration="6" data-track-index="0">
+  <main>
+    <header>Guest chat <span>›</span> <b>Opening hours</b></header>
+    <article>
+      <div class="chat">When does the showroom open on Saturday?</div>
+      <div class="row"><span class="avatar">SA</span><b>Showroom assistant</b></div>
+      <p class="answer">We open at 10 am on Saturdays.</p>
+      <div class="chat after">Und wann schließt ihr?</div>
+      <div class="row done"><span class="avatar">SA</span><b>Showroom assistant</b></div>
+      <p class="answer done">Am Samstag schließen wir <mark>um 16 Uhr.</mark></p>
+    </article>
+  </main>
+  <footer>Switch languages <mark>in the same conversation.</mark></footer>
+</section>
+
+<section id="structured-response" class="clip" data-demo="2026-11-26__structured-response" data-start="54" data-duration="6" data-track-index="0">
+  <main>
+    <header>Developer example <span>›</span> <b>Structured response</b></header>
+    <article>
+      <h2>Extract invoice details</h2>
+      <div class="split">
+        <div class="stack panel">
+          <div class="between"><label>Input</label><span class="flag">Invoice.pdf</span></div>
+          <h3>Invoice 1048</h3>
+          <div class="item">Due date <b>15 Dec 2026</b></div>
+          <div class="item">Total due <b>€ 1,250.50</b></div>
+        </div>
+        <div class="stack panel">
+          <div class="between"><label>Agent output</label><span class="tag">JSON</span></div>
+          <pre class="after">{
+  "invoiceNumber": "1048",
+  "dueDate": "2026-12-15",
+  "total": <mark>1250.50</mark>
+}</pre>
+        </div>
+      </div>
+      <div class="row done"><i class="box on"></i>Three fields ready for the accounting system</div>
+    </article>
+  </main>
+  <footer>Define the fields <mark>your integration expects.</mark></footer>
+</section>
+
+<section id="skill-action" class="clip" data-demo="2026-11-19__skill-action" data-start="60" data-duration="6" data-track-index="0">
+  <main>
+    <header>Chat <span>›</span> <b>Contract assistant</b></header>
+    <article>
+      <div class="chat">Build a one-page summary including the latest amendments.</div>
+      <div class="between"><h3>Contract summary</h3><span class="flag">summarize_contract</span></div>
+      <div class="list">
+        <div class="item"><div class="row"><span class="icon">01</span>Supplier agreement</div><span class="tag after">1 contract</span></div>
+        <div class="item"><div class="row"><span class="icon">02</span>Active amendments</div><span class="tag after">2 records</span></div>
+      </div>
+      <div class="track"><div class="fill"></div></div>
+      <div class="item note ok done"><b>Contract summary.pdf</b><span>1 page</span></div>
+    </article>
+  </main>
+  <footer>The skill receives <mark>only the files you can access.</mark></footer>
+</section>
+
+<section id="create-project" class="clip" data-demo="2026-11-18__create-project" data-start="66" data-duration="6" data-track-index="0">
+  <main>
+    <header>Chat <span>›</span> <b>Workshop planning</b></header>
+    <article>
+      <div class="chat">Start a project for the workshop. Bring the agenda and budget.</div>
+      <div class="row"><span class="avatar">PA</span><b>Planning assistant</b></div>
+      <div class="list after">
+        <div class="head between">New project <b>Workshop</b></div>
+        <div class="item"><div class="row"><span class="icon">W</span>Agenda.docx</div><small>18 KB</small></div>
+        <div class="item"><div class="row"><span class="icon">X</span>Budget.xlsx</div><small>24 KB</small></div>
+      </div>
+      <p class="answer done">I created <mark>Workshop</mark> and added both files to its project folder.</p>
+    </article>
+  </main>
+  <footer>Turn a chat and its files into <mark>a new project.</mark></footer>
+</section>
+
+<section id="shared-files" class="clip" data-demo="2026-11-16__shared-files" data-start="72" data-duration="6" data-track-index="0">
+  <main>
+    <header>Projects <span>›</span> Workshop <span>›</span> <b>Room bookings</b></header>
+    <article>
+      <div class="between"><h2>Room bookings</h2><span class="btn ghost target">Files</span></div>
+      <div class="split" style="grid-template-columns:1.3fr 1fr">
+        <div class="stack">
+          <div class="chat">How much can we spend on the room?</div>
+          <div class="row after"><span class="avatar">PA</span><b>Planning assistant</b></div>
+          <p class="answer done">The project budget sets aside <mark>€850</mark> for room rental.</p>
+          <div class="note done">Budget.xlsx &nbsp; · &nbsp; Venues, row 4</div>
+        </div>
+        <div class="panel stack after">
+          <label>Project folder</label>
+          <div class="row"><span class="icon">W</span>Agenda.docx</div>
+          <div class="note ok"><span class="icon">X</span>Budget.xlsx</div>
+          <label>This conversation</label>
+          <div class="row"><span class="icon">PDF</span>Venue quote.pdf</div>
+        </div>
+      </div>
+    </article>
+  </main>
+  <footer>Every chat in the project can use <mark>the same workbook.</mark></footer>
+</section>
+
+<section id="record-lookup" class="clip" data-demo="2026-11-13__record-lookup" data-start="78" data-duration="6" data-track-index="0">
+  <main>
+    <header>Chat <span>›</span> <b>Orders assistant</b></header>
+    <article>
+      <div class="chat">Which orders for warehouse B are still open?</div>
+      <div class="row after"><span class="flag">find_orders_items</span><span class="mono">warehouse = B &nbsp; · &nbsp; status = open</span></div>
+      <div class="list table done">
+        <div class="head"><span>Order</span><span>Warehouse</span><span>Status</span></div>
+        <div class="item"><b>ORD-1482</b><span>B</span><span class="tag">Open</span></div>
+        <div class="item"><b>ORD-1513</b><span>B</span><span class="tag">Open</span></div>
+      </div>
+      <p class="answer done">Two orders match both conditions.</p>
+    </article>
+  </main>
+  <footer>Find records by <mark>specific field values.</mark></footer>
+</section>
+
+<section id="json-update" class="clip" data-demo="2026-11-11__json-update" data-start="84" data-duration="6" data-track-index="0">
+  <main>
+    <header>Developer example <span>›</span> <b>Structured JSON fields</b></header>
+    <article>
+      <h2>Update the delivery address</h2>
+      <div class="split">
+        <div class="panel stack">
+          <label>Before</label>
+          <pre>{
+  "billing": {
+    "city": "Utrecht"
+  },
+  "delivery": {
+    "city": "Utrecht"
+  }
+}</pre>
+        </div>
+        <div class="panel stack after">
+          <label>After merging the change</label>
+          <pre>{
+  "billing": {
+    "city": "Utrecht"
+  },
+  "delivery": {
+    "city": <mark class="done">"Delft"</mark>
+  }
+}</pre>
+        </div>
+      </div>
+    </article>
+  </main>
+  <footer>Change one field and <mark>keep the billing address.</mark></footer>
+</section>
+
+<section id="artifact-agent" class="clip" data-demo="2026-11-09__artifact-agent" data-start="90" data-duration="6" data-track-index="0">
+  <main>
+    <header>Artifacts <span>›</span> <b>Tender review</b></header>
+    <article>
+      <h2>Equipment list</h2>
+      <div class="split" style="grid-template-columns:1.22fr 1fr">
+        <div class="stack">
+          <div class="table list" style="--cols:1.6fr 1fr 1fr">
+            <div class="head"><span>Item</span><span>Brief</span><span>Pricing</span></div>
+            <div class="item"><span>Stands</span><span>8</span><span>8</span></div>
+            <div class="item warn"><b>Displays</b><b>12</b><b>14</b></div>
+            <div class="item"><span>Tablets</span><span>6</span><span>6</span></div>
+          </div>
+          <div class="row"><span class="btn target">Ask about displays</span></div>
+        </div>
+        <div class="panel stack after">
+          <div class="row"><span class="avatar">TA</span><b>Tender assistant</b></div>
+          <div class="chat">Which quantity should we quote?</div>
+          <p class="answer done">The brief lists 12 displays on page 8. The price sheet lists 14 in row 24. Ask the buyer to confirm.</p>
+        </div>
+      </div>
+    </article>
+  </main>
+  <footer>Ask about a row <mark>without leaving the app.</mark></footer>
+</section>
+
+<section id="scan" class="clip" data-demo="2026-10-29__scan" data-start="96" data-duration="6" data-track-index="0">
+  <main>
+    <header>Chat <span>›</span> <b>Delivery notes</b></header>
+    <article>
+      <div class="chat">How many crates arrived?</div>
+      <div class="split">
+        <div class="panel stack">
+          <div class="between"><b>Delivery note</b><span class="mono">DN-348</span></div>
+          <div class="list">
+            <div class="item"><span>Site</span>Depot 4</div>
+            <div class="item"><span>Received</span>29 Oct</div>
+            <div class="item"><span>Crates</span><b>18</b></div>
+          </div>
+          <small>Delivery scan.pdf</small>
+        </div>
+        <div class="stack">
+          <h3>Reading document</h3>
+          <div class="swap"><span class="before">Recognising text</span><span class="middle">Checking figures and tables</span><span class="done">✓ &nbsp; Page 1 of 1</span></div>
+          <div class="track"><div class="fill"></div></div>
+          <p class="answer done">Depot 4 received <mark>18 crates</mark> on 29 October.</p>
+        </div>
+      </div>
+    </article>
+  </main>
+  <footer>Read a scanned delivery note <mark>from a chat attachment.</mark></footer>
+</section>
+
+<section id="running-chat" class="clip" data-demo="2026-10-28__running-chat" data-start="102" data-duration="6" data-track-index="0">
+  <main>
+    <header>Workspace <span>›</span> <b>Chat</b></header>
+    <article>
+      <div class="split" style="grid-template-columns:1fr 1.6fr">
+        <div class="stack">
+          <h3>Conversations</h3>
+          <div class="list">
+            <div class="item confirm"><b>Order report</b><span class="swap"><span class="flag initial">Running</span><span class="tag done">✓</span></span></div>
+            <div class="item target">Room bookings</div>
+            <div class="item">Weekly agenda</div>
+          </div>
+        </div>
+        <div class="swap">
+          <div class="stack before"><h2>Order report</h2><div class="chat">Compare July and September orders.</div><div class="note">Reading the workbook…</div></div>
+          <div class="stack middle"><h2>Room bookings</h2><div class="chat">When does the workshop start?</div><p class="answer">At 10 am in room B.</p></div>
+          <div class="stack done"><h2>Order report</h2><div class="chat">Compare July and September orders.</div><p class="answer">Orders rose from 120 in July to 200 in September. That’s <mark>80 more orders.</mark></p></div>
+        </div>
+      </div>
+    </article>
+  </main>
+  <footer>Switch chats while the agent works. <mark>Come back to the answer.</mark></footer>
+</section>
+
+<section id="background-import" class="clip" data-demo="2026-10-21__background-import" data-start="108" data-duration="6" data-track-index="0">
+  <main>
+    <header>Knowledge <span>›</span> Catalog <span>›</span> <b>Pipeline</b></header>
+    <article>
+      <h2>Background imports</h2>
+      <div class="panel stack">
+        <div class="between"><h3>Catalog.csv</h3><span class="swap"><span class="flag initial">Importing…</span><span class="flag warn done">2 failed rows</span></span></div>
+        <div class="track"><div class="fill"></div></div>
+        <div class="between"><span>12,500 rows</span><small class="done">12,498 imported</small></div>
+      </div>
+      <div class="row done"><span class="btn">Retry failed rows</span><span class="btn ghost">Download error report</span></div>
+    </article>
+  </main>
+  <footer>Import a large CSV and <mark>retry just the failed rows.</mark></footer>
+</section>
+
+<section id="skill-review" class="clip" data-demo="2026-10-20__skill-review" data-start="114" data-duration="6" data-track-index="0">
+  <main>
+    <header>Chat <span>›</span> <b>Weekly reporting</b></header>
+    <article>
+      <div class="chat">Include a comparison with the previous week in every report.</div>
+      <div class="between"><h3>Update skill</h3><span class="flag">weekly-report / SKILL.md</span></div>
+      <div class="panel stack after">
+        <div class="note bad mono">− Show the total number of orders.</div>
+        <div class="note ok mono">+ Show this week’s orders and the change from last week.</div>
+        <div class="row"><span class="btn confirm">Allow once</span><span class="btn ghost">Deny</span></div>
+      </div>
+      <div class="row done"><i class="box on"></i>Skill updated</div>
+    </article>
+  </main>
+  <footer>Review the proposed change <mark>before updating a skill.</mark></footer>
+</section>
+
+<section id="check-answer" class="clip" data-demo="2026-10-16__check-answer" data-start="120" data-duration="6" data-track-index="0">
+  <main>
+    <header>Chat <span>›</span> <b>Contract assistant</b></header>
+    <article>
+      <div class="chat">How much notice do we need to give?</div>
+      <p class="answer">The contract requires 30 days’ written notice.</p>
+      <div class="panel stack">
+        <div class="between target"><h3>1 of 2 statements supported</h3><span class="flag bad">1 contradicted</span></div>
+        <div class="list after">
+          <div class="item"><span>Notice must be in writing.</span><span class="tag">Supported</span></div>
+          <div class="item confirm"><b>The notice period is 30 days.</b><span class="flag bad">Contradicted</span></div>
+        </div>
+        <div class="note warn done"><b>Contract.pdf · § 8</b><span>“Either party may terminate with 60 days’ written notice.”</span></div>
+      </div>
+    </article>
+  </main>
+  <footer>Open a contradicted claim to <mark>read the original passage.</mark></footer>
+</section>
+
+<section id="review-transcript" class="clip" data-demo="2026-10-06__review-transcript" data-start="126" data-duration="6" data-track-index="0">
+  <main>
+    <header>Transcripts <span>›</span> <b>Project meeting</b></header>
+    <article>
+      <div class="between"><h2>Project meeting</h2><span class="swap"><span class="flag initial">Awaiting review</span><span class="tag done">Reviewed</span></span></div>
+      <div class="row"><div class="field">Leah</div><span>→</span><div class="field">Lea</div><span class="btn ghost target">Replace all</span></div>
+      <div class="list">
+        <div class="item"><div class="row"><span class="flag">00:18</span><span class="swap"><span class="before">Leah will send the draft.</span><span class="after"><mark>Lea</mark> will send the draft.</span></span></div></div>
+        <div class="item"><div class="row"><span class="flag">01:32</span><span class="swap"><span class="before">Thanks, Leah. Friday works.</span><span class="after">Thanks, <mark>Lea</mark>. Friday works.</span></span></div></div>
+      </div>
+      <div class="row"><span class="btn confirm">Mark as reviewed</span><span class="done">Reviewed, not published</span></div>
+    </article>
+  </main>
+  <footer>Fix a repeated name and <mark>mark the transcript as reviewed.</mark></footer>
+</section>
+
+<section id="local-recording" class="clip" data-demo="2026-09-24__local-recording" data-start="132" data-duration="6" data-track-index="0">
+  <main>
+    <header>Workspace <span>›</span> <b>Transcripts</b></header>
+    <article>
+      <h2>Record a meeting</h2>
+      <div class="panel stack">
+        <div class="row"><span class="box on"></span>Record on this device</div>
+        <div class="field">Weekly planning</div>
+        <div class="row"><span class="btn target">Start recording</span></div>
+      </div>
+      <div class="list after">
+        <div class="item"><b>Weekly planning</b><span class="swap"><span class="flag middle">Recording on this device</span><span class="tag done">Processing</span></span><span class="row middle"><span class="btn ghost">Discard</span><span class="btn confirm">Finish</span></span></div>
+        <div class="track"><div class="fill"></div></div>
+      </div>
+    </article>
+  </main>
+  <footer>Capture a meeting <mark>with your device’s microphone.</mark></footer>
+</section>
+
+<section id="vocabulary" class="clip" data-demo="2026-09-17__vocabulary" data-start="138" data-duration="6" data-track-index="0">
+  <main>
+    <header>Agents <span>›</span> Sales assistant <span>›</span> <b>Vocabulary</b></header>
+    <article>
+      <h2>Sales assistant</h2>
+      <div class="split">
+        <div class="panel stack">
+          <h3>Glossary</h3>
+          <div class="list">
+            <div class="item"><b>ETA</b><span>Estimated time of arrival</span></div>
+            <div class="item ok"><b>RMA</b><span>Return merchandise authorization</span></div>
+            <div class="item"><b>PO</b><span>Purchase order</span></div>
+          </div>
+        </div>
+        <div class="panel stack">
+          <h3>Chat</h3>
+          <div class="chat after">What do we mean by RMA?</div>
+          <p class="answer done">RMA stands for <mark>return merchandise authorization.</mark></p>
+        </div>
+      </div>
+    </article>
+  </main>
+  <footer>Use your glossary <mark>even without a knowledge search.</mark></footer>
+</section>
+
+<section id="skip-embeddings" class="clip" data-demo="2026-08-27__skip-embeddings" data-start="144" data-duration="6" data-track-index="0">
+  <main>
+    <header>Developer example <span>›</span> <b>Knowledge item update</b></header>
+    <article>
+      <h2>Change a record’s owner</h2>
+      <div class="panel stack">
+        <label>GraphQL mutation arguments</label>
+        <pre>id: "item-482"
+input: { owner: "Marketing" }
+<span class="after">generateEmbeddings: <mark>false</mark></span></pre>
+      </div>
+      <div class="split done">
+        <div class="note"><b>Owner</b> Sales → Marketing</div>
+        <div class="note ok"><b>Embeddings</b> Unchanged</div>
+      </div>
+    </article>
+  </main>
+  <footer>Update metadata <mark>without regenerating embeddings.</mark></footer>
+</section>
+
+<section id="guest-consent" class="clip" data-demo="2026-08-19__guest-consent" data-start="150" data-duration="6" data-track-index="0">
+  <main>
+    <header>Guest access <span>›</span> <b>Registration</b></header>
+    <article>
+      <div class="stack panel" style="width:1080px;justify-self:center;gap:26px">
+        <h2>Create your account</h2>
+        <label>Email</label>
+        <div class="field">alex@example.com</div>
+        <div class="row"><span class="swap target"><i class="box before"></i><i class="box on after"></i></span>I agree to the processing of my data as described below.</div>
+        <small>Privacy notice ↗</small>
+        <div class="row"><span class="btn confirm">Continue</span><span class="tag done">Consent recorded</span></div>
+      </div>
+    </article>
+  </main>
+  <footer>Request consent <mark>during guest registration.</mark></footer>
+</section>
+
+<section id="dictation" class="clip" data-demo="2026-08-03__dictation" data-start="156" data-duration="6" data-track-index="0">
+  <main>
+    <header>Chat <span>›</span> <b>Project assistant</b></header>
+    <article>
+      <h2>Project assistant</h2>
+      <div class="row"><span class="avatar">PA</span>What would you like to work on?</div>
+      <div class="panel stack" style="margin-top:84px;gap:44px">
+        <div class="swap">
+          <span class="muted before">Ask me anything…</span>
+          <div class="row middle"><span class="tag">Listening…</span><span class="mono">▂ ▅ ▇ ▄ ▂ ▅ ▇ ▅ ▂ ▄ ▆ ▂</span></div>
+          <h3 class="done">Fasse bitte die wichtigsten Aufgaben für Freitag zusammen.</h3>
+        </div>
+        <div class="between"><span class="muted">＋ &nbsp; Attach</span><div class="row">
+          <span class="swap"><span class="btn ghost target before">Dictate</span><span class="btn ghost middle confirm">Stop</span><span class="btn ghost done">Dictate</span></span>
+          <span class="btn">Send ↑</span>
+        </div></div>
+      </div>
+    </article>
+  </main>
+  <footer>Review your dictated message <mark>in the language you spoke.</mark></footer>
+</section>
+
+<section id="bulk-access" class="clip" data-demo="2026-07-31__bulk-access" data-start="162" data-duration="6" data-track-index="0">
+  <main>
+    <header>Knowledge <span>›</span> <b>Product guides</b></header>
+    <article>
+      <div class="between"><h2>Product guides</h2><span class="btn target">Set access</span></div>
+      <div class="split" style="grid-template-columns:1.4fr 1fr">
+        <div class="list">
+          <div class="head">2 items selected</div>
+          <div class="item"><div class="row"><i class="box on"></i>Setup guide</div><span class="tag done">Support</span></div>
+          <div class="item"><div class="row"><i class="box on"></i>Maintenance guide</div><span class="tag done">Support</span></div>
+          <div class="item"><div class="row"><i class="box"></i>Internal draft</div><small>Private</small></div>
+        </div>
+        <div class="panel stack after"><h3>Set access</h3><div class="field">Support <span>⌄</span></div><div class="row"><span class="btn confirm">Apply</span></div><span class="tag done">Access updated for 2 items</span></div>
+      </div>
+    </article>
+  </main>
+  <footer>Set team access for <mark>several items at once.</mark></footer>
+</section>
+
+<section id="run-history" class="clip" data-demo="2026-07-29__run-history" data-start="168" data-duration="6" data-track-index="0">
+  <main>
+    <header>Routines <span>›</span> <b>Order summary</b></header>
+    <article>
+      <h2>Order summary</h2>
+      <div class="tabbar"><span>Triggers</span><b class="target active">Runs</b></div>
+      <div class="row"><label>Trigger</label><span class="field confirm swap"><span class="initial">All triggers ⌄</span><span class="done">Email ⌄</span></span></div>
+      <div class="list table after" style="--cols:1fr 1fr 1.4fr 1fr 1fr">
+        <div class="head"><span>Time</span><span>Trigger</span><span>State</span><span>Tokens</span><span>Est. cost</span></div>
+        <div class="item"><b>10:23</b><span>Email</span><span class="tag">Completed</span><span>14,200</span><span>$0.06</span></div>
+        <div class="item"><b>09:45</b><span>Email</span><span class="tag">Completed</span><span>8,800</span><span>$0.04</span></div>
+        <div class="item initial"><b>08:00</b><span>Schedule</span><span class="tag">Completed</span><span>21,600</span><span>$0.09</span></div>
+      </div>
+    </article>
+  </main>
+  <footer>Filter routine runs and <mark>compare the cost of each.</mark></footer>
+</section>
+
+<div class="imp-cursor">
+  <div class="imp-click-ripple"></div>
+  <svg viewBox="0 0 24 24"><path d="M5.5 3.2 19 11.4l-6.2 1.2-3.1 5.6z"/></svg>
+</div>
+</div>
+<script>
+  // Each demo gets a first action, a second action and a hold for its poster.
+  // Read hit targets once, after the local fonts load and before adding any transforms.
+  document.fonts.ready.then(() => {
+    const tl = gsap.timeline({ paused: true });
+    const origin = document.getElementById("releases").getBoundingClientRect();
+    for (const scene of document.querySelectorAll("[data-demo]")) {
+      const start = Number(scene.dataset.start);
+      const first = start + 1.4;
+      const second = start + 3.65;
+      let from = [1450, 770];
+      for (const [selector, time] of [[".target", first], [".confirm", second]]) {
+        const control = scene.querySelector(selector);
+        if (!control) continue;
+        const rect = control.getBoundingClientRect();
+        const to = [rect.left - origin.left + rect.width * .55 - 10, rect.top - origin.top + rect.height * .6 - 6];
+        window.impCursor(tl, { from, to, at: time - .84, duration: .73, click: true, hide: true });
+        from = to;
+      }
+      for (const [selector, appear, disappear] of [
+        [".before", null, first], [".initial", null, second],
+        [".middle", first, second], [".after", first], [".done", second],
+      ]) {
+        const group = scene.querySelectorAll(selector);
+        if (!group.length) continue;
+        if (appear) tl.from(group, { y: 10, opacity: 0, duration: .29, ease: "power2.out", stagger: .045 }, appear);
+        if (disappear) tl.to(group, { opacity: 0, duration: .11 }, disappear - .11);
+      }
+      for (const bar of scene.querySelectorAll(".fill")) {
+        const finish = bar.classList.contains("finish");
+        tl.from(bar, { scaleX: 0, duration: finish ? .55 : 2.25, ease: finish ? "power2.out" : "power1.inOut" }, finish ? second : first);
+      }
+    }
+    window.__timelines = window.__timelines || {};
+    window.__timelines["release-demos"] = tl;
+  });
+</script>
+</body>
+</html>

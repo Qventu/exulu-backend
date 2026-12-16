@@ -12,7 +12,10 @@ const isSelectableColumn = (field: string): boolean =>
   !NON_COLUMN_SELECTIONS.has(field) && !field.startsWith("__");
 
 export const getRequestedFields = (info: any): string[] => {
-  const selections = info.operation.selectionSet.selections[0].selectionSet.selections;
+  // Sibling queries (e.g. knowledgeBaseOptions and contextById) have
+  // independent selections. Only synthetic resolver calls omit fieldNodes.
+  const fieldNode = info.fieldNodes?.[0] ?? info.operation.selectionSet.selections[0];
+  const selections = fieldNode.selectionSet.selections;
   const itemSelection = selections.find((s) => s.name.value === "item");
   const itemsSelection = selections.find((s) => s.name.value === "items");
   let fields: string[] = [];

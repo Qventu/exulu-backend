@@ -113,16 +113,47 @@ export function mayResignStoredFileKey(
   return allowed.some((p) => rest.startsWith(p));
 }
 
+/** A stored URL with more validity left than this is kept as is, so history bytes stay stable. */
+export const MIN_REMAINING_VALIDITY_MS = 60 * 60 * 1000;
+
+/**
+ * Milliseconds until a presigned URL expires, from its own X-Amz-Date and X-Amz-Expires
+ * (parameter names matched case-insensitively). Undefined when either is missing or unparsable.
+ */
+function remainingValidityMs(url: string, now: number): number | undefined {
+  let params: URLSearchParams;
+  try {
+    params = new URL(url).searchParams;
+  } catch {
+    return undefined;
+  }
+  const get = (name: string) => {
+    for (const [k, v] of params) if (k.toLowerCase() === name) return v;
+    return undefined;
+  };
+  const date = get("x-amz-date");
+  const expires = get("x-amz-expires");
+  const m = date?.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/);
+  if (!m || !expires || !/^\d+$/.test(expires)) return undefined;
+  const [, y, mo, d, h, mi, sec] = m.map(Number);
+  const signedAt = Date.UTC(y!, mo! - 1, d!, h!, mi!, sec!);
+  return signedAt + Number(expires) * 1000 - now;
+}
+
 /**
  * Re-signs `url` when it belongs to the configured store AND `mayResign` accepts its key
  * (see mayResignStoredFileKey); returns the original URL for anything else or when
- * signing fails (best effort — the old URL may still be valid).
+ * signing fails (best effort — the old URL may still be valid). A URL that stays valid for
+ * more than MIN_REMAINING_VALIDITY_MS is returned unchanged: a new signature on every turn
+ * would change the history bytes and defeat provider prompt caching.
  */
 export async function resolveFreshFileUrl(
   url: string | undefined,
   opts: StoreIdentity & {
     sign: (bucket: string, key: string) => Promise<string>;
     mayResign: (key: string) => boolean;
+    /** Current time in ms since epoch; injectable for tests. */
+    now?: number;
   },
 ): Promise<string | undefined> {
   const location = parseStoredFileUrl(url, opts);
@@ -131,6 +162,8 @@ export async function resolveFreshFileUrl(
     console.warn(`[EXULU] not re-signing stored file URL outside the session's own files: "${location.key}"`);
     return url;
   }
+  const remaining = url ? remainingValidityMs(url, opts.now ?? Date.now()) : undefined;
+  if (remaining !== undefined && remaining > MIN_REMAINING_VALIDITY_MS) return url;
   try {
     return await opts.sign(location.bucket, location.key);
   } catch (err) {

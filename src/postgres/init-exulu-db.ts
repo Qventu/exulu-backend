@@ -3,13 +3,13 @@ import { postgresClient } from "./client";
 import { coreSchemas, userCredentialsSchema } from "./core-schema";
 import { mapType } from "@SRC/utils/map-types";
 import { sanitizeName } from "@SRC/utils/sanitize-name";
-import { decimalColumnWarning } from "./decimal-column-warning";
+import { addMissingFields, syncContextTables } from "./context-tables";
+import { ensureFolderTree } from "./knowledge-folders";
+import { ensureContextRegistry, loadManagedContexts, managedDefinition } from "@SRC/exulu/managed-contexts";
 import { encryptString, generateApiKey } from "@SRC/auth/generate-key";
 import type { ExuluTableDefinition } from "@EXULU_TYPES/exulu-table-definition";
 import type { ExuluContext } from "@SRC/exulu/context";
 import { ensureEntityTables } from "@SRC/exulu/entities";
-import { contextFieldsForSync } from "@SRC/exulu/context-fields-for-sync";
-import { getTableName, getChunksTableName } from "@SRC/exulu/table-names";
 import { hydrateContextEmbedders } from "@SRC/exulu/hydrate-embedders";
 import { initChatStateTables } from "@SRC/exulu/channels/state-tables";
 
@@ -54,44 +54,6 @@ const {
   otpSendAttemptsSchema,
 } = coreSchemas.get();
 
-const addMissingFields = async (
-  knex: Knex,
-  tableName: string,
-  fields: any[],
-  skipFields: string[] = [],
-) => {
-  for (const field of fields) {
-    const { type, name, default: defaultValue, unique } = field;
-    if (!type || !name) {
-      continue;
-    }
-
-    const sanitizedName = sanitizeName(name);
-
-    if (skipFields.includes(name)) {
-      continue;
-    }
-
-    const hasColumn = await knex.schema.hasColumn(tableName, sanitizedName);
-    if (!hasColumn) {
-      console.log(`[EXULU] Adding missing field '${sanitizedName}' to ${tableName} table.`);
-      await knex.schema.alterTable(tableName, (table) => {
-        mapType(table, type, sanitizedName, defaultValue, unique);
-      });
-    } else {
-      console.log(`[EXULU] Field '${sanitizedName}' already exists in ${tableName} table.`);
-      if (type === "decimal") {
-        const dataType = await knex.raw(
-          `SELECT data_type FROM information_schema.columns WHERE table_name = ? AND column_name = ?`,
-          [tableName, sanitizedName],
-        );
-        const warning = decimalColumnWarning(type, dataType.rows?.[0]?.data_type, tableName, sanitizedName);
-        if (warning) console.warn(warning);
-      }
-    }
-  }
-};
-
 /**
  * user_credentials.data held CryptoJS-AES ciphertext (an opaque base64
  * string) in a jsonb column — Postgres rejects it, so no credential was
@@ -129,9 +91,26 @@ export const migrateUserCredentialsDataColumn = async (knex: Knex): Promise<void
  * somebody's configuration.
  */
 
+// Do this before generic field sync. The column's absence is the migration
+// marker: NULL is a deliberate "None" grant and must survive later init runs.
+export async function migrateKnowledgePermission(db: Knex) {
+  if (!(await db.schema.hasTable("roles")) || await db.schema.hasColumn("roles", "knowledge")) return;
+  await db.transaction(async (trx) => {
+    await trx.raw("LOCK TABLE roles IN ACCESS EXCLUSIVE MODE");
+    if (await trx.schema.hasColumn("roles", "knowledge")) return;
+    await trx.schema.alterTable("roles", (table) => table.text("knowledge"));
+    await trx("roles")
+      .whereIn("agents", ["read", "write"])
+      .whereNot("name", "external")
+      .update({ knowledge: trx.ref("agents") });
+  });
+}
+
 const up = async function (knex: Knex) {
   console.log("[EXULU] Database up.");
 
+  await ensureContextRegistry(knex);
+  await migrateKnowledgePermission(knex);
   const schemas = [
     agentSessionsSchema(),
     agentMessagesSchema(),
@@ -199,6 +178,7 @@ const up = async function (knex: Knex) {
     console.log(`[EXULU] Creating ${schema.name.plural} table.`, schema.fields);
     await createTable(schema);
   }
+  await ensureFolderTree(knex);
 
   // The user_credentials table replaces the earlier oauth_tokens one. The drop
   // that used to stand here was removed 2026-10-05: nothing in this package
@@ -273,6 +253,17 @@ const up = async function (knex: Knex) {
       "image",
     ]);
   }
+
+  // Private user preferences, deliberately outside generic GraphQL CRUD.
+  await knex.raw(`
+    CREATE TABLE IF NOT EXISTS chat_pins (
+      user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      session_id uuid NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+      pinned_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (user_id, session_id)
+    );
+    CREATE INDEX IF NOT EXISTS chat_pins_session_idx ON chat_pins (session_id);
+  `);
 
   if (!(await knex.schema.hasTable("accounts"))) {
     console.log("[EXULU] Creating accounts table.");
@@ -433,54 +424,19 @@ const up = async function (knex: Knex) {
      } */
 };
 
-const contextDatabases = async (contexts: ExuluContext[]) => {
-  const { db: knex } = await postgresClient();
-  for (const context of contexts) {
-    const itemsTableExists = await context.tableExists();
-    if (!itemsTableExists) {
-      console.log("[EXULU] items table does not exist, creating it.");
-      await context.createItemsTable();
-    } else {
-      // createItemsTable only runs for absent tables, so a field added to an
-      // existing context would never get its column and the next createItem
-      // would throw. Idempotent: addMissingFields gates on hasColumn.
-      await addMissingFields(
-        knex,
-        getTableName(context.id),
-        contextFieldsForSync(context),
-      );
-    }
-    let hasChunksTable = await context.chunksTableExists();
-    if (!hasChunksTable && context.embedder) {
-      console.log("[EXULU] chunks table does not exist, creating it.");
-      await context.createChunksTable();
-      hasChunksTable = true;
-    }
-    // Vector map (3c-1): chunk tables have no field-sync path, so the three
-    // coordinate columns are added here. Idempotent on every boot.
-    if (hasChunksTable) {
-      const chunksTable = getChunksTableName(context.id);
-      for (const column of ["px", "py", "pz"]) {
-        await knex.raw(`ALTER TABLE ?? ADD COLUMN IF NOT EXISTS ?? real`, [chunksTable, column]);
-      }
-    }
-    // Create the entity-layer tables/columns for graph-enabled contexts.
-    // No-op when the entity layer is disabled (no types declared/configured).
-    await ensureEntityTables(context);
-  }
-};
-
 export const execute = async ({ contexts }: { contexts: ExuluContext[] }) => {
   const { db } = await postgresClient();
   console.log("[EXULU] Checking Exulu IMP database status.");
   await up(db);
-  // Apply stored embedder overrides before context tables are touched: a
-  // context whose embedder exists only as an override must already have it
-  // when contextDatabases decides whether to create its chunks table.
-  // platform_configurations is created by the core-schema loop above, so
-  // this is the earliest point the setting can be read.
-  await hydrateContextEmbedders(contexts);
-  await contextDatabases(contexts);
+  // init-db scripts run in their own process. Re-read the registry even if
+  // the caller handed us an app snapshot, then reconcile both sources.
+  const code = contexts.filter((context) => !managedDefinition(context));
+  const all = [...code, ...await loadManagedContexts(db, code)];
+  await hydrateContextEmbedders(all);
+  for (const context of all) {
+    await syncContextTables(db, context, !!managedDefinition(context));
+    await ensureEntityTables(context);
+  }
   // One-time backfill of the Transcripts home list columns (spec
   // 2026-09-29 §2.1). addMissingFields has just added the columns as NULL;
   // it cannot populate them from another table. Idempotent: matches zero
@@ -517,6 +473,7 @@ export const execute = async ({ contexts }: { contexts: ExuluContext[] }) => {
       .insert({
         name: "admin",
         agents: "write",
+        knowledge: "write",
         api: "write",
         workflows: "write",
         variables: "write",
@@ -537,6 +494,7 @@ export const execute = async ({ contexts }: { contexts: ExuluContext[] }) => {
       .insert({
         name: "default",
         agents: "write",
+        knowledge: "write",
         api: "read",
         workflows: "read",
         variables: "read",

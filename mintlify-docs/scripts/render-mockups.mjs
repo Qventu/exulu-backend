@@ -2,6 +2,8 @@
 // PNG:  images/screens/<slug>.png  — poster frame at 2x (via landscape-4k render + last-frame extraction)
 // MP4:  videos/<slug>.mp4          — docs-weight re-encode (only when meta.json has "video": true)
 //
+// Changelog reels: one MP4 and a JPEG poster per data-demo in images/changelog/.
+//
 // NOTE: the PNG output dir is images/screens/ (NOT images/mockups/) — Mintlify's
 // asset server silently excludes any directory named "mockups" (assets 404 and
 // `mint broken-links` flags them), so docs assets must not live under that name.
@@ -13,7 +15,8 @@
 //   node scripts/render-mockups.mjs            # all compositions
 //   node scripts/render-mockups.mjs my-slug    # single slug
 
-import { execSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { execFileSync, execSync } from "node:child_process";
 import {
   readdirSync,
   readFileSync,
@@ -86,11 +89,49 @@ if (slugs.length === 0) {
 mkdirSync(IMAGES_OUT, { recursive: true });
 mkdirSync(VIDEOS_OUT, { recursive: true });
 
+// A release reel groups independent, captioned demos into one browser render.
+// The clip boundaries in the composition also determine each export and poster.
+function renderChangelog(dir) {
+  const { parse } = createRequire(join(ROOT, "../package.json"))("parse5");
+  const document = parse(readFileSync(join(dir, "index.html"), "utf8"));
+  const clips = [];
+  function visit(node) {
+    if (node.tagName === "section") {
+      const attr = Object.fromEntries(node.attrs.map(({ name, value }) => [name, value]));
+      const name = attr["data-demo"];
+      if (name) clips.push({ name, start: Number(attr["data-start"]), duration: Number(attr["data-duration"]) });
+    }
+    for (const child of node.childNodes ?? []) visit(child);
+  }
+  visit(document);
+  const output = join(ROOT, "images", "changelog");
+  const reel = join(dir, "renders", "reel.mp4");
+  mkdirSync(output, { recursive: true });
+  mkdirSync(dirname(reel), { recursive: true });
+  if (!clips.length) throw new Error("No changelog clips in " + dir);
+  execFileSync("npm", ["run", "render", "--", "--output", reel], { cwd: dir, stdio: "inherit" });
+  for (const { name, start, duration } of clips) {
+    const file = join(output, name);
+    console.log("  exporting " + name);
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-ss", String(start), "-i", reel,
+      "-t", String(duration), "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+      "-crf", "24", "-preset", "medium", "-movflags", "+faststart", file + ".mp4"]);
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-sseof", "-0.5", "-i", file + ".mp4",
+      "-frames:v", "1", "-q:v", "3", file + ".jpg"]);
+  }
+  rmSync(reel);
+}
+
 // -- Step 3: render each composition --
 for (const slug of slugs) {
   const dir = join(COMPS, slug);
   const meta = JSON.parse(readFileSync(join(dir, "meta.json"), "utf8"));
   console.log(`\n— ${slug}`);
+
+  if (meta.changelog) {
+    renderChangelog(dir);
+    continue;
+  }
 
   // 3a. PNG poster at 2x: render landscape-4k → extract last frame via ffmpeg
   const rawMp4 = join(dir, "renders", `${slug}_raw.mp4`);

@@ -4,7 +4,7 @@
  * shared-artifact-create-route.test.ts.
  */
 import express from "express";
-import request from "supertest";
+import request from "./companion/test-server";
 
 import { registerArtifactLibraryRoutes, type ArtifactLibraryRouteDeps } from "./artifact-library-routes";
 
@@ -19,6 +19,12 @@ function fakeDb(tables: Record<string, Row[]>) {
     let rows = [...(tables[table] ?? [])];
     const q: any = {
       where: (cond: Row) => { rows = rows.filter((r) => Object.entries(cond).every(([k, v]) => r[k] === v)); return q; },
+      whereRaw: (sql: string, [json]: string[]) => {
+        expect(sql).toBe("agent_slots @> ?::jsonb");
+        const [{ agentId }] = JSON.parse(json!);
+        rows = rows.filter((r) => Array.isArray(r.agent_slots) && r.agent_slots.some((s: Row) => s.agentId === agentId));
+        return q;
+      },
       whereIn: (col: string, values: unknown[]) => { rows = rows.filter((r) => values.map(String).includes(String(r[col]))); return q; },
       orderBy: () => q,
       limit: () => q,
@@ -49,10 +55,11 @@ function buildApp(tables: Record<string, Row[]>, over: Partial<ArtifactLibraryRo
     authenticate: async (req) => {
       const id = req.headers["x-user"];
       if (!id) return { code: 401, message: "no auth" };
-      return { user: { id: Number(id), super_admin: req.headers["x-super"] === "1" } as any };
+      return { user: { id: Number(id), role: { agents: "read" }, super_admin: req.headers["x-super"] === "1" } as any };
     },
     getDb: async () => db as any,
     visibleTo: (query: any, user) => (user.super_admin ? query : query.onlyOwn(user.id)),
+    agentsVisibleTo: (query: any, user) => (user.super_admin ? query : query.onlyOwn(user.id)),
     getBytes,
     now: () => NOW,
     ...over,
@@ -80,6 +87,55 @@ const USERS = [
   { id: 7, firstname: "Vera", lastname: "M.", name: "vera", email: "vera@example.com" },
   { id: 8, firstname: "Tom", lastname: "K.", name: "tom", email: "tom@example.com" },
 ];
+
+describe("GET /shared-artifacts/linked", () => {
+  const agentId = "cc0cdab1-3139-4efe-a1c3-02d720052878";
+  const url = "/shared-artifacts/linked?agentId=" + agentId;
+  const agent = { id: agentId, active: true, created_by: 7 };
+  const appRow = share({
+    name: "pipeline", title: "Sales pipeline", s3key: "user_7/app.HTML", archived_at: null,
+    agent_slots: [{ agentId, key: "sales" }, { agentId: "other", key: "secret" }, { agentId, key: "review" }],
+  });
+
+  it("requires authentication and a valid id", async () => {
+    const { app } = buildApp({});
+    expect((await request(app).get(url)).status).toBe(401);
+    expect((await request(app).get("/shared-artifacts/linked?agentId=x").set("x-user", "7")).status).toBe(400);
+  });
+
+  it("does not run the agent query without role access", async () => {
+    const agentsVisibleTo = jest.fn();
+    const { app } = buildApp({}, { authenticate: async () => ({ user: { id: 7 } as any }), agentsVisibleTo });
+    expect((await request(app).get(url)).body).toEqual({ items: [] });
+    expect(agentsVisibleTo).not.toHaveBeenCalled();
+  });
+
+  it.each([null, { ...agent, active: false }, { ...agent, created_by: 8 }])(
+    "does not list apps for a missing, inactive or inaccessible agent", async (row) => {
+      const { app } = buildApp({ agents: row ? [row] : [], shared_artifacts: [appRow] });
+      expect((await request(app).get(url).set("x-user", "7")).body).toEqual({ items: [] });
+    },
+  );
+
+  it("returns each accessible live login app once with just this agent's keys", async () => {
+    const { app } = buildApp({
+      agents: [agent],
+      shared_artifacts: [
+        appRow, { ...appRow, created_by: 8 }, { ...appRow, archived_at: NOW },
+        { ...appRow, expires_at: NOW }, { ...appRow, auth_mode: "password" },
+        { ...appRow, auth_mode: "public" }, { ...appRow, s3key: "report.pdf" },
+        { ...appRow, agent_slots: [{ agentId: "other", key: "sales" }] },
+        { ...appRow, agent_slots: {} }, { ...appRow, agent_slots: [{ agentId }] },
+      ],
+    });
+    const res = await request(app).get(url).set("x-user", "7");
+    expect(res.status).toBe(200);
+    expect(res.headers["cache-control"]).toContain("no-store");
+    expect(res.body.items).toEqual([
+      { id: "a1", name: "pipeline", title: "Sales pipeline", description: null, keys: ["sales", "review"] },
+    ]);
+  });
+});
 
 describe("GET /shared-artifacts/overview", () => {
   it("answers 401 without a session", async () => {

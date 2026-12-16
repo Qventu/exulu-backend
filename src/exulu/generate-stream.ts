@@ -1,4 +1,5 @@
 import type { User } from "@EXULU_TYPES/models/user";
+import { OPTIMIZATION_OFF, type ResolvedOptimization } from "@EE/session-optimization/resolve";
 import { classifyFilePart } from "./file-part";
 import { dropEmptyMessages } from "./stored-messages";
 import { mayResignStoredFileKey, resolveFreshFileUrl } from "./stored-file-url";
@@ -22,18 +23,26 @@ import {
 } from "ai";
 import type { ExuluContext } from "./context.ts";
 import { contextGuard, composePrepareSteps } from "./context-guard";
+import { createTurnLedger, type TurnLedger, ledgerStep, estimateToolTokens } from "./optimization-ledger";
+import { estimateTokens } from "./context-budget";
+import { utilityModelId, resolveUtilityModel, withUtilityFallback } from "@EE/session-optimization/utility-model";
+import { resolveModel } from "./resolve-model";
+import { dedupeSearchHitsStep } from "@EE/session-optimization/dedupe-search-hits";
+import { collapseOldToolOutputs } from "@EE/session-optimization/collapse-old-tool-outputs";
 import type { ExuluConfig } from "./app";
 import type { ExuluTool } from "./tool";
 import type { ExuluSkill } from "@EXULU_TYPES/skill";
 import { postgresClient } from "@SRC/postgres/client.ts";
 import { isRunSessionMetadata } from "./routines/run-session";
 import { resolveRoutineHandleFactory } from "./routines/routine-handle";
-import { setSessionCurrentTask } from "./task-description.ts";
+import { setSessionCurrentTask, sessionTaskLabelEnabled } from "./task-description.ts";
 import { autoDeclineStaleApprovals } from "./auto-decline-stale-approvals";
-import { sliceHistoryAtCheckpoint, deriveContextBudget, contextOccupancy, ContextCompactionRequiredError } from "./context-budget";
+import { sliceHistoryAtCheckpoint, deriveContextBudget, contextOccupancy, ContextCompactionRequiredError, tokensForChars } from "./context-budget";
 import { guardExtractedFileText } from "./tool-output-offload";
 import { extractDocument } from "./attachment-text";
 import { credentialGuardrailBlock } from "./auth/guardrail";
+import { APPROVAL_GUARDRAIL, CONTEXT_CITATION_BLOCK, WEB_CITATION_BLOCK, buildSessionFilesIntro, buildSkillsBlock, buildSystemPrompt } from "./system-prompt";
+import { attachTurnContext, buildTurnContext, withTurnContext } from "./turn-context";
 import { convertExuluToolsToAiSdkTools } from "@SRC/templates/tools/convert-exulu-tools-to-ai-sdk-tools.ts";
 import type { Request } from "express";
 import { sanitizeAuthPayloadsInUiMessages } from "./auth/sanitize-ui-messages";
@@ -47,6 +56,7 @@ import { updateStatistic } from "./statistics.ts";
 import { STATISTICS_TYPE_ENUM, type STATISTICS_TYPE } from "@EXULU_TYPES/enums/statistics.ts";
 import { recallMemories } from "./memory/recall";
 import { memoryRecallStep } from "./memory/recall-step";
+import { cacheMarkerStep, systemForModel } from "./cache-markers";
 import { isPublicSurface } from "./public-surface";
 import { previousUserTexts } from "./memory/recall-query";
 import { responseLanguageInstruction } from "./response-language";
@@ -607,7 +617,7 @@ export const generateSync = async ({
             // Stop after the image_generation tool fires — the widget IS the
             // assistant's response, no follow-up text turn is wanted (same
             // reasoning as question_ask: the UI artifact is the message).
-            prepareStep: composePrepareSteps(contextGuard(contextWindow), memoryRecallStep(memoryRecall, system), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
+            prepareStep: composePrepareSteps(contextGuard(contextWindow), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
             stopWhen: [stepCountIs(turnBudget), hasToolCall("image_generation")]
         });
         console.log("[EXULU] Output: " + JSON.stringify(output, null, 2));
@@ -694,7 +704,7 @@ export const generateSync = async ({
             }),
             maxRetries: 2,
             tools: tools,
-            prepareStep: composePrepareSteps(contextGuard(contextWindow), memoryRecallStep(memoryRecall, system), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
+            prepareStep: composePrepareSteps(contextGuard(contextWindow), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
             stopWhen: [stepCountIs(turnBudget), hasToolCall("image_generation")],
         });
 
@@ -783,6 +793,9 @@ export const generateStream = async ({
     contextWindow,
     disabledTools,
     routineRun,
+    modelProvider,
+    modelUpstream,
+    optimization = OPTIMIZATION_OFF,
 }: {
     user?: User;
     session?: string;
@@ -808,11 +821,18 @@ export const generateStream = async ({
      * then resolved from the session metadata (routines/routine-handle.ts).
      */
     routineRun?: { jobResultId: string };
+    /** LiteLLM's provider of the model (catalog `provider`); tells cache-markers.ts a Claude model behind a neutral name. */
+    modelProvider?: string;
+    /** The catalog entry's upstream model name; tells a Bedrock/Vertex-hosted Claude from a router alias. */
+    modelUpstream?: string;
+    /** The turn's resolved session optimization (chat route only); defaults to off. */
+    optimization?: ResolvedOptimization;
 }): Promise<{
     stream: ReturnType<typeof streamText>;
     originalMessages: UIMessage[];
     previousMessages: UIMessage[];
     recall?: RecallCollector;
+    ledger?: TurnLedger;
 }> => {
 
     if (!message) {
@@ -858,6 +878,7 @@ export const generateStream = async ({
     }
 
     const model = languageModel;
+    const ledger = createTurnLedger();
 
     // validate messages
     messages = await validateUIMessages({
@@ -867,13 +888,27 @@ export const generateStream = async ({
 
     const query = message.parts?.[0]?.type === "text" ? message.parts[0].text : undefined;
 
-    // Non-blocking: generate and persist a privacy-safe task description for the dashboard
-    if (session && query) {
-        setSessionCurrentTask({
-            session,
-            userMessage: query,
-            model: model,
-        }).catch(() => { });
+    // Non-blocking: generate and persist a privacy-safe task description for the dashboard.
+    // With a utility model set by the optimization, the label runs on it and a successful call counts
+    // as one moved call; a utility model that fails at call time falls back to the turn's model.
+    if (session && query && sessionTaskLabelEnabled()) {
+        resolveUtilityModel<LanguageModel>({
+            modelId: utilityModelId(optimization),
+            fallback: model,
+            resolve: async (modelId) => {
+                const resolved = await resolveModel({ modelId, user, agent, rbacBypass: true });
+                if (!resolved.languageModel) throw new Error("the model has no language model");
+                return resolved.languageModel;
+            },
+        })
+            .then(({ model: candidate, moved }) =>
+                setSessionCurrentTask({
+                    session,
+                    userMessage: query,
+                    model: moved ? withUtilityFallback({ utility: candidate, fallback: model, onMoved: () => ledger.addCalls(1) }) : model,
+                }),
+            )
+            .catch(() => { });
     }
 
     const { db: memoryDb } = await postgresClient();
@@ -936,126 +971,36 @@ export const generateStream = async ({
 
     messages = sliceHistoryAtCheckpoint(chronologicalMessages);
 
-    // Simple things like the current date, time, etc.
-    // we add these to the context to help the agent
-    // by default.
-    const genericContext =
-        "IMPORTANT: \n\n The current date is " +
-        new Date().toLocaleDateString() +
-        " and the current time is " +
-        new Date().toLocaleTimeString() +
-        ". If the user does not explicitly provide the current date, for examle when saying ' this weekend', you should assume they are talking with the current date in mind as a reference.";
-
-    let system =
-        instructions ||
-        "You are a helpful assistant. When you use a tool to answer a question do not explicitly comment on the result of the tool call unless the user has explicitly you to do something with the result.";
-
-    if (user?.personal_system_prompt?.trim()) {
-        system += "\n\nUser preferences:\n" + user.personal_system_prompt.trim();
-    }
-
-    system += "\n\n" + genericContext;
-
-    if (memoryContext) {
-        system += "\n\n" + memoryContext;
-    }
+    // The system prompt holds only what is stable across the turns of a session
+    // (system-prompt.ts); the clock, the memory recall, the session-file listing
+    // and the answer-language line go into the turn context block stored on the
+    // user message (turn-context.ts), so the prompt prefix stays cacheable.
 
     // Citation gate is evaluated AFTER convert (below), once convert has had
     // a chance to inject project-scoped tools into currentTools (spec §7.1).
 
-    if (currentSkills?.length) {
-        // Render each skill as a bulleted name + description block. Listing only
-        // names (the previous shape) hides what each skill is FOR — the model
-        // could see a skill named "Docx" but not realise it knows how to produce
-        // valid .docx files, and would fall back to writeFile with raw markdown.
-        const skillsList = currentSkills
-            .map((skill) => {
-                const description = (skill.description ?? "").trim();
-                return description
-                    ? `        - ${skill.name}: ${description}`
-                    : `        - ${skill.name}`;
-            })
-            .join("\n");
+    const skillsBlock = currentSkills?.length ? buildSkillsBlock(currentSkills) : undefined;
 
-        system += "\n\n" + `
-        Skills are enabled for this session.
-
-        CRITICAL — Skills are NOT tools. You cannot invoke a skill by calling its name as a tool.
-        Skills are folders of instructions and scripts on the session filesystem. To "use a skill"
-        means: read its SKILL.md with the readFile tool, follow the instructions inside it, and run
-        any scripts it references with the bash tool. The list of skills below is reference material,
-        not a tool catalogue — your callable tools are ONLY the ones declared in the tools list of
-        this request (readFile, writeFile, bash, plus whatever else is registered). Trying to call a
-        skill name as a tool will fail with "Model tried to call unavailable tool".
-
-        Skills are stored in the skills/ folder of the session sandbox and are always structured like:
-
-        skills/<skill_name>/SKILL.md
-        skills/<skill_name>/scripts/
-        skills/<skill_name>/assets/
-        skills/<skill_name>/ ... any other files needed to follow the skill's instructions
-
-        Available skills (name: description):
-${skillsList}
-
-        How to use a skill (the only correct workflow):
-          1. Decide which skill matches the user's request based on the descriptions above. The user
-             does not always name the skill explicitly — match on intent.
-          2. Call readFile with path "skills/<skill_name>/SKILL.md" and read the instructions.
-          3. Follow those instructions step by step. They may direct you to readFile other files in
-             the skill folder, write working files with writeFile, and run scripts via bash.
-          4. Produce the final output the user asked for.
-
-        Specifically:
-        - When the user asks for output in a specialized file format (.docx, .xlsx, .pdf, .pptx,
-          etc.), check the list above for a skill that produces that format and follow its workflow.
-          writeFile alone only writes raw bytes; it cannot construct the binary structure these
-          formats require, so the file will not open in the target application.
-        - When the user mentions a workflow or domain that matches a skill name or description,
-          read that skill's SKILL.md instead of reasoning from scratch.
-      `;
-    }
-
-    // Session files: any files the user uploads via the chat side panel land
-    // in the working directory at their original filename, alongside files
-    // produced by your own writeFile / bash artifact mirroring. Mentioning
-    // this unconditionally so the agent always knows to look at the working
-    // directory before saying "I can't see any file".
-    system += "\n\n" + `
-        Session files:
-        The user can upload files to this session through a side panel in the chat UI. Any such
-        file appears in your working directory by its original filename — list them with \`ls\` or
-        read them with the readFile tool. Files you produce yourself (via writeFile or via shell
-        commands like \`node create_doc.js\`) live in the same place. ${sessionFilesScopeSentence(resolvedProject, canRegisterSaveToProject({ sessionID: session, exuluConfig, project: resolvedProject, req, user, disabled: disabledTools }))}
-
-        Note on large outputs: oversized tool outputs and large uploaded documents are automatically
-        truncated in the conversation; the FULL content is saved as a session file (named in the
-        truncation notice, e.g. tool-output-*.txt). Use the read_session_file tool with offset/limit
-        to page through it — do not ask the user to re-upload.
-      `
+    const sessionFilesIntro = buildSessionFilesIntro(
+        sessionFilesScopeSentence(resolvedProject, canRegisterSaveToProject({ sessionID: session, exuluConfig, project: resolvedProject, req, user, disabled: disabledTools })),
+    );
+    let listing: string | undefined;
     if (session) {
-        const listing = await loadSessionFileListing({
+        listing = await loadSessionFileListing({
             sessionID: session,
             ownerId: sessionOwnerId ?? user?.id ?? "api",
             exuluConfig,
             lastTurnAt,
             project: resolvedProject,
         });
-        if (listing) system += "\n\n" + listing;
     }
     // One decision for the converter's registration and the prompt sentence.
     const inRoutineRun = Boolean(routineRun) || isRunSessionMetadata(sessionMetadata);
-    if (canRegisterCreateProject({ sessionID: session, exuluConfig, agentTools: agent?.tools, project: resolvedProject, sessionProjectId: project, ownerId: sessionOwnerId, routineRun: inRoutineRun, req, user, disabled: disabledTools })) {
-        system += "\n\n" + CREATE_PROJECT_PROMPT;
-    }
+    const createProjectPrompt = canRegisterCreateProject({ sessionID: session, exuluConfig, agentTools: agent?.tools, project: resolvedProject, sessionProjectId: project, ownerId: sessionOwnerId, routineRun: inRoutineRun, req, user, disabled: disabledTools })
+        ? CREATE_PROJECT_PROMPT
+        : undefined;
 
-    system += "\n\n" + `When a tool execution is not approved by the user, do not retry it unless explicitly asked by the user. ' +
-    'Inform the user that the action was not performed.`
-
-    const credentialGuardrail = credentialGuardrailBlock(currentTools);
-    if (credentialGuardrail) {
-        system += "\n\n" + credentialGuardrail;
-    }
+    const credentialGuardrail = credentialGuardrailBlock(currentTools) ?? undefined;
 
     console.log("[EXULU] Tools", currentTools?.map(x => x.name));
     console.log("[EXULU] Skills", currentSkills?.map(x => x.name));
@@ -1098,6 +1043,13 @@ ${skillsList}
         routineHandleFactory,
         resolvedProject,
         inRoutineRun,
+        {
+            onRetrievalSaved: (n, toolCallId) => ledger.addResident("slim_search_output", n, toolCallId),
+            onRetrievalCapped: (n, toolCallId) => ledger.addResident("search_result_cap", n, toolCallId),
+            utilityModelId: utilityModelId(optimization),
+            onUtilityCalls: (n) => ledger.addCalls(n),
+            retrievalCapTokens: optimization.enabled && optimization.measures.search_result_cap_enabled ? optimization.measures.search_result_cap_tokens : undefined,
+        },
     )
     console.log("[EXULU] Converted tools", Object.keys(tools));
 
@@ -1118,54 +1070,31 @@ ${skillsList}
     console.log("[EXULU] Includes context search tool: " + includesContextSearchTool);
     console.log("[EXULU] Includes web search tool: " + includesWebSearchTool);
 
-    if (includesContextSearchTool && shouldShowSourcesToUser(toolConfigs, user)) {
-        system +=
-            "\n\n" +
-            `
+    const system = buildSystemPrompt({
+        instructions,
+        personalPrompt: user?.personal_system_prompt,
+        skillsBlock,
+        sessionFilesIntro,
+        createProjectPrompt,
+        approvalGuardrail: APPROVAL_GUARDRAIL,
+        credentialGuardrail,
+        contextCitationBlock: includesContextSearchTool && shouldShowSourcesToUser(toolConfigs, user) ? CONTEXT_CITATION_BLOCK : undefined,
+        webCitationBlock: includesWebSearchTool ? WEB_CITATION_BLOCK : undefined,
+    });
 
-              When you use a context search tool, you will include references to the items
-              retrieved from the tool call result inline in the response using this exact JSON format
-              (all on one line, no line breaks):
-              {item_name: <item_name>, item_id: <item_id>, context: <context_id>, chunk_id: <chunk_id>, chunk_index: <chunk_index>}
-
-              IMPORTANT formatting rules:
-              - Use the exact format shown above, all on ONE line
-              - Do NOT use quotes around field names or values
-              - Use the context ID from the tool result
-              - Include the file/item name, not the full path
-              - Separate multiple citations with spaces
-
-              Example: {item_name: document.pdf, item_id: abc123, context: my-context-id, chunk_id: chunk_456, chunk_index: 0}
-
-              The citations will be rendered as interactive badges in the UI.
-              `;
-    }
-
-    if (includesWebSearchTool) {
-        system +=
-            "\n\n" +
-            `
-              When you use a web search tool, you will include references to the results of the tool call result inline in the response using this exact JSON format
-              (all on one line, no line breaks):
-              {url: <url>, title: <title>, snippet: <snippet>}
-
-              IMPORTANT formatting rules:
-              - Use the exact format shown above, all on ONE line
-              - Do NOT use quotes around field names or values
-              - Separate multiple results with spaces
-
-              Example: {url: https://www.google.com, title: Google, snippet: The result of the web search.}
-              `;
-    }
-
-    // Last on purpose: the answer language is stated as the closing lines of
-    // the prompt, after everything that is written in the agent's own language.
+    // Last on purpose: the answer language closes the turn context block,
+    // after everything that is written in the agent's own language.
     const answerLanguage = responseLanguageInstruction({
         agent,
         current: query,
         previousUserTexts: previousUserTexts(messages),
     });
-    if (answerLanguage) system += "\n\n" + answerLanguage;
+    // Stored on the newest user message, which is returned as originalMessages
+    // and persisted by the chat route's saveChat; later turns replay it as stored.
+    messages = attachTurnContext(
+        messages,
+        buildTurnContext({ now: new Date(), memoryContext, fileListing: listing, answerLanguage }),
+    );
 
     const agenticEntry = currentTools?.find((t) => t.id === "agentic_context_search");
     const agenticToolKey = agenticEntry ? sanitizeToolName(agenticEntry.name) : undefined;
@@ -1176,6 +1105,28 @@ ${skillsList}
     );
     const turnBudget = resolveTurnStepBudget(maxStepCount, agent);
 
+    ledger.setSizes({ systemTokens: estimateTokens(system), toolTokens: estimateToolTokens(tools) });
+
+    // Claude models cache only up to explicit breakpoints: one on the system prompt, one on
+    // the last message of each step (cache-markers.ts). Every other model gets the request as before.
+    const cacheTarget = { modelId: typeof model === "string" ? model : model.modelId, provider: modelProvider, upstreamModel: modelUpstream };
+
+    // The history as the model sees it. Converted once per turn, so every step starts from the same
+    // messages (a prepare step would see the user messages other steps inject). The UI messages stay whole.
+    let modelMessages = await convertToModelMessages(sanitizeAuthPayloadsInUiMessages(withTurnContext(messages)), {
+        ignoreIncompleteToolCalls: true,
+        tools,
+    });
+    if (optimization.enabled && optimization.measures.old_tool_outputs_enabled) {
+        try {
+            const collapsed = collapseOldToolOutputs(modelMessages, { keepTurns: optimization.measures.old_tool_outputs_turns });
+            modelMessages = collapsed.messages;
+            ledger.addResident("old_tool_outputs", tokensForChars(collapsed.savedChars), "collapse");
+        } catch (err) {
+            console.error("[EXULU] old tool output shortening failed", err);
+        }
+    }
+
     const result = streamText({
         temperature: 0, // TODO Make this configurable
         model: model, // Should be a LanguageModelV1
@@ -1183,13 +1134,10 @@ ${skillsList}
         // sanitize: guarantees auth payloads never reach the model regardless
         // of part encoding (spec 2026-07-22 §1.2).
         // ignoreIncompleteToolCalls keeps persisted preliminary tool parts (e.g. a read aborted mid-way) out of model messages.
-        messages: await convertToModelMessages(sanitizeAuthPayloadsInUiMessages(messages), {
-            ignoreIncompleteToolCalls: true,
-            tools,
-        }),
+        messages: modelMessages,
         // PrepareStep could be used here to set the model
         // for the first step or change other parameters.
-        system,
+        system: systemForModel(system, cacheTarget),
         maxRetries: 2,
         // OpenAI reasoning summaries + the agent's optional thinking budget
         // (agents.reasoning_effort → LiteLLM reasoning_effort).
@@ -1198,7 +1146,10 @@ ${skillsList}
         // Log only — throwing here crashed the process (see stream-error.ts).
         onError: onChatStreamError,
         // todo allow configuring the step budget per skill
-        prepareStep: composePrepareSteps(contextGuard(contextWindow), memoryRecallStep(memoryRecall, system), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
+        // With the dedupe measure the step runs after contextGuard, so a result the guard collapsed is not a
+        // target of a reference; ledgerStep only counts steps and does not depend on its place.
+        // cacheMarkerStep last: it marks the step's final last message, after every other step ran.
+        prepareStep: composePrepareSteps(...(optimization.enabled && optimization.measures.dedupe_search_hits ? [contextGuard(contextWindow), dedupeSearchHitsStep(ledger), ledgerStep(ledger)] : [ledgerStep(ledger), contextGuard(contextWindow)]), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard(), cacheMarkerStep(cacheTarget)) as never,
         stopWhen: [stepCountIs(turnBudget), hasToolCall("image_generation")],
     });
 
@@ -1207,5 +1158,6 @@ ${skillsList}
         originalMessages: messages,
         previousMessages: previousMessagesContent,
         recall: memoryRecall.collector,
+        ledger,
     };
 };

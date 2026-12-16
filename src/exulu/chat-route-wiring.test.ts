@@ -35,13 +35,39 @@ describe("chat route — chat-list activity stamps", () => {
     expect(source()).toContain("void markSessionGenerating(db, headers.session as string);");
   });
 
-  it("marks an answer as waiting when the turn produced one", () => {
-    expect(source()).toContain("await markSessionAnswered(db, headers.session as string);");
+  it("marks an answer as waiting and forwards the pending approval state", () => {
+    expect(source()).toMatch(
+      /await markSessionAnswered\(\s*db,\s*headers.session as string,\s*responseMessage.parts.some\(isPendingApprovalToolPart\),?\s*\);/,
+    );
+  });
+
+  it("records adoption after persistence with guest, error and abort signals", () => {
+    const handler = source().split("onFinish: async ({ messages,")[1]!;
+    const saved = handler.indexOf("await saveChat(");
+    const observation = handler.indexOf("void recordAdoptionDay(db,");
+    expect(saved).toBeGreaterThanOrEqual(0);
+    expect(observation).toBeGreaterThan(saved);
+    const call = handler.slice(observation).split("});")[0]!;
+    expect(call).toContain("session: adoptionSession");
+    expect(call).toContain("guest: isGuestTurn");
+    expect(call).toContain("failed: streamFailed || isAborted");
+    expect(call).toContain("answer: responseMessage");
   });
 
   it("puts the row back to quiet when a turn produces nothing", () => {
     // Three paths reach this: failed before streaming, stream errored, and a
     // turn that finished with an empty response message.
     expect(source().split("markSessionIdle(db, headers.session as string)").length - 1).toBe(3);
+  });
+});
+
+describe("chat route - savings ledger", () => {
+  it("passes the turn's input tokens to recordLedgerStatistics", () => {
+    const call = source().match(/await recordLedgerStatistics\(\{[\s\S]*?\}\);/);
+    expect(call).not.toBeNull();
+    expect(call![0]).toContain("inputTokens: metadata?.inputTokens,");
+    expect(call![0]).toContain("modelId: resolvedModelId,");
+    expect(call![0]).toContain("cachedInputTokens: metadata?.cachedInputTokens,");
+    expect(call![0]).toContain("energyLicensed: sessionOptimizationLicensed(),");
   });
 });

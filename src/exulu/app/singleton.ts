@@ -13,6 +13,8 @@ export const exuluApp = {
         }
         return instance;
     },
+    // Standalone tools can use ExuluContext without booting an application.
+    chunksChanged: (contextId: string) => instance?.onChunksChanged?.(contextId),
     set: (app: ExuluApp) => {
         instance = app;
     }

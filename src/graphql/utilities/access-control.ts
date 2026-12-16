@@ -18,6 +18,16 @@ export const hasAgentsReadAccess = (user?: User): boolean =>
 export const hasAgentsWriteAccess = (user?: User): boolean =>
   user?.super_admin === true || user?.role?.agents === "write";
 
+/** Direct Knowledge access is separate from running an agent that uses a
+ * knowledge base. Item RBAC still applies after this area-level check. */
+export const hasKnowledgeWriteAccess = (user?: User): boolean =>
+  !!user && user.scope_mode !== "agents" && user.role?.name !== "external" &&
+  (user.super_admin === true || user.role?.knowledge === "write");
+
+export const hasKnowledgeReadAccess = (user?: User): boolean =>
+  hasKnowledgeWriteAccess(user) ||
+  (!!user && user.scope_mode !== "agents" && user.role?.name !== "external" && user.role?.knowledge === "read");
+
 export const applyAccessControl = (
   table: ExuluTableDefinition,
   query: any,
@@ -25,6 +35,13 @@ export const applyAccessControl = (
   field_prefix?: string,
 ) => {
   const tableNamePlural = table.name.plural.toLowerCase();
+  // Keep the existing public counters available, but never expose person /
+  // project adoption through pagination, by-id lookups or grouped statistics.
+  if (tableNamePlural === "tracking" && !user?.super_admin) {
+    query = query.whereRaw("?? IS DISTINCT FROM ?", [
+      field_prefix ? field_prefix + ".name" : "name", "imp_chat_day_v1",
+    ]);
+  }
 
   // An agents-scoped API key is a PUBLIC credential — the storefront chat widget
   // ships it in the page source of every shop page. It exists so a browser can run

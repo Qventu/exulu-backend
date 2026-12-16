@@ -1,3 +1,6 @@
+import { projectionOptions, runProjectionJob, type ProjectionOptions } from "../projection/maintenance";
+import { createProjectionEvents } from "../projection/events";
+import { ContextRegistry } from "../managed-contexts";
 import { type Express } from "express";
 import { createExpressRoutes } from "@SRC/exulu/routes.ts";
 import { ExuluMCP } from "@SRC/mcp/index.ts";
@@ -104,6 +107,8 @@ const createLogMethod = (logger: winston.Logger, logLevel: "info" | "warn" | "er
 };
 
 export type ExuluConfig = {
+  /** Automatically maintain semantic maps for registered knowledge and memory contexts. */
+  projections?: ProjectionOptions;
   telemetry?: {
     enabled: boolean;
   };
@@ -171,7 +176,8 @@ export class ExuluApp {
   private _config?: ExuluConfig;
   private _evals: ExuluEval[] = [];
   private _queues: ExuluQueueConfig[] = [];
-  private _contexts?: Record<string, ExuluContext> = {};
+  public onChunksChanged?: (contextId: string) => Promise<void>;
+  private registry = new ContextRegistry([]);
   private _tools: ExuluTool[] = [];
   private _expressApp: Express | null = null;
   private _audit?: AuditLogger;
@@ -212,10 +218,7 @@ export class ExuluApp {
     // built-in transcriptions context is referenced by the transcription
     // feature and silently letting a consumer override it would break that
     // feature in ways that are hard to debug.
-    this._contexts = {
-      ...contexts,
-      ...builtInContexts,
-    };
+    this.registry = new ContextRegistry(Object.values({ ...contexts, ...builtInContexts }));
 
     this._agents = [...(agents ?? [])];
 
@@ -297,9 +300,9 @@ export class ExuluApp {
       id: string;
       type: "context" | "agent" | "tool";
     }[] = [
-        ...Object.keys(this._contexts || {}).map((x) => ({
-          name: this._contexts?.[x]?.name ?? "",
-          id: this._contexts?.[x]?.id ?? "",
+        ...this.contexts.map((context) => ({
+          name: context.name,
+          id: context.id,
           type: "context" as const,
         })),
         ...this._tools.map((tool) => ({
@@ -345,6 +348,7 @@ export class ExuluApp {
       console.log("[EXULU] Attachments: text layer only (officeparser); set attachments.documentProcessor for OCR + VLM.");
     }
 
+    const projections = projectionOptions(config.projections);
     if (redisServer.host?.length && redisServer.port?.length) {
       ExuluQueues.register(
         global_queues.eval_runs,
@@ -370,6 +374,9 @@ export class ExuluApp {
       // helper the StartImport/CancelImport resolvers also use, so the two
       // registrations cannot drift (ee/queues/import-queue.ts).
       registerImportQueue();
+      if (config.workers.enabled && license.queues && projections.enabled) {
+        ExuluQueues.register(global_queues.projections, { worker: 1, queue: 1 }, 1, 3600);
+      }
       // Inbound channel messages (WhatsApp): the webhook enqueues, a worker runs the agent.
       // Same helper as the enqueue side (channels/queue.ts), so the parameters cannot drift.
       registerChannelQueue();
@@ -426,11 +433,19 @@ export class ExuluApp {
 
     console.log("[EXULU] App initialized.");
 
-    // Set the instance in the singleton
-    // so we can access it from anywhere 
-    // in the code without having to pass 
-    // it around.
+    this.onChunksChanged = projections.enabled
+      ? createProjectionEvents(
+          this._queues.find(q => q.queue.name === global_queues.projections)?.queue,
+          async (id) => {
+            const { db } = await postgresClient();
+            return runProjectionJob(db, this.registry.contexts, id, projections);
+          },
+        )
+      : undefined;
     exuluApp.set(this);
+    // Keep database-free tooling usable. The server and worker also load
+    // on startup, including deployments using pg's implicit local host.
+    if (process.env.POSTGRES_DB_HOST) await this.refreshContexts();
     return this;
   };
 
@@ -658,11 +673,18 @@ export class ExuluApp {
   }
 
   public context(id: string): ExuluContext | undefined {
-    return Object.values(this._contexts ?? {}).find((x) => x.id === id);
+    return this.registry.contexts.find((x) => x.id === id);
   }
 
   public get contexts(): ExuluContext[] {
-    return Object.values(this._contexts ?? {});
+    return [...this.registry.contexts];
+  }
+
+  /** For long-running SDK clients. HTTP and worker entry points refresh automatically. */
+  public async refreshContexts() {
+    const { db } = await postgresClient();
+    if (this.registry.enabled) await this.registry.refresh(db);
+    else await this.registry.initialize(db);
   }
 
   public get audit(): AuditLogger {
@@ -781,8 +803,9 @@ export class ExuluApp {
           ));
         }
 
+        await this.refreshContexts();
         // Create ContextSource schedulers
-        const contexts = Object.values(this._contexts ?? {});
+        const contexts = this.registry.contexts;
         let sources: (ExuluContextSource & { context: string })[] = [];
         for (const context of contexts) {
           for (const source of context.sources) {
@@ -836,13 +859,17 @@ export class ExuluApp {
           }
         }
 
+        // Retire the repeatable job persisted by older versions of the worker.
+        const maps = filteredQueues.find(q => q.queue.name === global_queues.projections);
+        await maps?.queue.removeJobScheduler("maintain-projections");
         return await createWorkers(
           filteredQueues,
           this._config,
-          Object.values(this._contexts ?? {}),
+          this.registry.contexts,
           this._evals,
           this._tools,
           tracer,
+          this.registry,
         );
       },
     },
@@ -881,13 +908,15 @@ export class ExuluApp {
           );
         }
 
+        await this.refreshContexts();
         await createExpressRoutes(
           app,
           this._tools,
-          Object.values(this._contexts ?? {}),
+          this.registry.contexts,
           this._config,
           this._evals,
           tracer,
+          this.registry,
         );
 
         if (this._config?.MCP.enabled) {
@@ -895,7 +924,7 @@ export class ExuluApp {
           await mcp.create({
             express: app,
             allTools: this._tools,
-            allContexts: Object.values(this._contexts ?? {}),
+            allContexts: this.registry.contexts,
             config: this._config,
           });
         }

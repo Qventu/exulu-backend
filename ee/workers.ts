@@ -1,7 +1,10 @@
+import type { ContextRegistry } from "@SRC/exulu/managed-contexts";
 import IORedis from "ioredis";
 import { redisServer } from "@EE/queues/server.ts";
 import { guardRedisStartup, logRedisErrors } from "@EE/queues/redis-startup.ts";
 import { Job, Worker, type JobState } from "bullmq";
+import { global_queues } from "./queues/queues";
+import { runProjectionJob } from "@SRC/exulu/projection/maintenance";
 import { bullmq } from "@SRC/validators/bullmq.ts";
 import { serializeError } from "@SRC/utils/serialize-error.ts";
 import { jsonbSafeStringify } from "@SRC/utils/jsonb-safe.ts";
@@ -38,6 +41,7 @@ import { sanitizeToolName } from "@SRC/utils/sanitize-tool-name.ts";
 import type { ExuluConfig } from "@SRC/exulu/app/index.ts";
 import { updateStatistic } from "@SRC/exulu/statistics";
 import { saveChat, getAgentMessages, generateStream } from "@SRC/exulu/generate-stream";
+import { withoutInternalMessageMetadata } from "@SRC/exulu/internal-message-metadata";
 import { recordMemoryUsage } from "@SRC/exulu/memory/usage";
 import { exuluApp } from "@SRC/exulu/app/singleton";
 import { handleEmailIntake } from "@SRC/exulu/email-inbound/intake";
@@ -154,6 +158,7 @@ export const createWorkers = async (
   evals: ExuluEval[],
   tools: ExuluTool[],
   tracer?: Tracer,
+  registry?: ContextRegistry,
 ) => {
   console.log("[EXULU] creating workers for " + queues?.length + " queues.");
   console.log(
@@ -309,6 +314,13 @@ export const createWorkers = async (
             console.log(
               `[EXULU] Job ${bullmqJob.id} - Log file: logs/jobs/job-${bullmqJob.id}.log`,
             );
+            // A different server process may just have created this job’s context.
+            await registry?.refresh(db);
+            if (queue.queue.name === global_queues.projections) {
+              if (data.type !== "projections") throw new Error("Unexpected projection job");
+              const result = await runProjectionJob(db, registry?.contexts ?? contexts, data.context, config.projections);
+              return { result, metadata: {} };
+            }
             bullmq.validate(bullmqJob.id, data);
 
             if (data.type === "embedder") {
@@ -1381,6 +1393,7 @@ export const createWorkers = async (
           metadata: any;
         },
       ) => {
+        if (queue.queue.name === global_queues.projections) return;
         console.log(`[EXULU] completed job ${job.id}.`, returnvalue);
 
         const { db } = await postgresClient();
@@ -1404,6 +1417,10 @@ export const createWorkers = async (
     );
 
     worker.on("failed", async (job, error: Error, prev: string) => {
+      if (queue.queue.name === global_queues.projections) {
+        console.warn("[EXULU] Projection failed for", job?.data.context, error);
+        return;
+      }
       if (job?.id) {
         const { db } = await postgresClient();
 
@@ -2084,7 +2101,11 @@ export const processUiMessagesFlow = async ({
         const lastMessage = messageHistory.messages[messageHistory.messages.length - 1];
         if (messageHasPendingApproval(lastMessage)) {
           console.log("[EXULU] run paused for tool approval at step", stepIndex);
-          return { ...messageHistory, pausedAtStepIndex: stepIndex };
+          return {
+            ...messageHistory,
+            messages: withoutInternalMessageMetadata(messageHistory.messages),
+            pausedAtStepIndex: stepIndex,
+          };
         }
       }
     }
@@ -2095,7 +2116,9 @@ export const processUiMessagesFlow = async ({
     "[EXULU] finished processing UI messages flow for agent, messages result",
     messageHistory,
   );
-  return messageHistory;
+  // The transcript goes to job_results, the BullMQ return value and the runWorkflow
+  // response; the stored turn context stays in agent_messages (internal-message-metadata.ts).
+  return { ...messageHistory, messages: withoutInternalMessageMetadata(messageHistory.messages) };
 };
 
 function getMedian(arr: number[]): number {

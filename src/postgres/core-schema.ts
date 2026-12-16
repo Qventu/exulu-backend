@@ -113,6 +113,12 @@ const agentSessionsSchema: ExuluTableDefinition = {
       required: false,
     },
     {
+      // True only when the last saved turn needs a tool decision.
+      name: "waiting_for_approval",
+      type: "boolean",
+      required: false,
+    },
+    {
       // When the most recent answer finished.
       name: "last_answer_at",
       type: "date",
@@ -299,6 +305,10 @@ const agentsSchema: ExuluTableDefinition = {
     {
       name: "memory_config",
       type: "json", // MemoryConfig (src/exulu/memory/config.ts); null = defaults
+    },
+    {
+      name: "session_optimization",
+      type: "json", // AgentSetting (ee/session-optimization/resolve.ts); null = follow the instance setting
     },
     {
       name: "model",
@@ -852,6 +862,7 @@ const contextProjectionsSchema: ExuluTableDefinition = {
     { name: "method", type: "text", required: true },
     { name: "version", type: "number", required: true },
     { name: "sample_size", type: "number" },
+    { name: "population", type: "number" },
     { name: "residual", type: "number" },
     { name: "fitted_at", type: "date", required: true },
   ],
@@ -1155,10 +1166,14 @@ const contextFoldersSchema: ExuluTableDefinition = {
       required: true,
       default: "[]",
     },
+    { name: "parent_id", type: "uuid" },
   ],
 };
 
 export const addCoreFields = (schema: ExuluTableDefinition): ExuluTableDefinition => {
+  // Schema generation can run repeatedly in one process. Never append
+  // columns or file suffixes to the shared template.
+  schema = { ...schema, fields: schema.fields.map((field) => ({ ...field })) };
   schema.fields.forEach((field) => {
     if (field.type === "file") {
       field.name = field.name + "_s3key";

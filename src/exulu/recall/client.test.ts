@@ -1,4 +1,4 @@
-import { fetch_with_retry, buildCreateBotPayload } from "./client";
+import { recallClient, fetch_with_retry, buildCreateBotPayload } from "./client";
 import { RECALL_RECORDING_RETENTION_DEFAULT_HOURS } from "./env";
 
 type FakeHeaders = Record<string, string>;
@@ -251,5 +251,33 @@ describe("buildCreateBotPayload", () => {
       message: "This meeting is being recorded.",
       pin: true,
     });
+  });
+});
+
+describe("interactive meeting controls", () => {
+  it("uses the same bot, accepts empty responses and never retries a failed leave", async () => {
+    const env = process.env;
+    const original = global.fetch;
+    try {
+      process.env = { ...env, BACKEND:"https://example.test", RECALL_REGION:"eu-central-1", RECALL_API_KEY:"fake", RECALL_WORKSPACE_VERIFICATION_SECRET:"fake" };
+      const send = jest.fn()
+        .mockResolvedValueOnce({ ...res(200), json:async () => ({id:"b"}) })
+        .mockResolvedValueOnce(res(204))
+        .mockResolvedValueOnce(res(200))
+        .mockResolvedValueOnce(res(503));
+      global.fetch = send;
+      const edit = {meeting_url:"https://example.test/abc",join_at:"2027-01-19T10:00:00Z"};
+      await recallClient.updateScheduledBot("b",edit);
+      await recallClient.deleteScheduledBot("b");
+      await recallClient.leaveCall("b");
+      await expect(recallClient.leaveCall("b")).rejects.toThrow();
+      expect(send.mock.calls.map(([url,options])=>[url.slice(url.indexOf("/bot/")),options.method])).toEqual([
+        ["/bot/b/","PATCH"],["/bot/b/","DELETE"],["/bot/b/leave_call/","POST"],["/bot/b/leave_call/","POST"]
+      ]);
+      expect(JSON.parse(send.mock.calls[0]![1].body)).toEqual(edit);
+    } finally {
+      global.fetch = original;
+      process.env = env;
+    }
   });
 });

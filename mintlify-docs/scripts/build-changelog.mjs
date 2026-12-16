@@ -12,6 +12,8 @@ const BACKEND = join(ROOT, "..");
 const SRC = process.env.RELEASES_JSON ?? join(BACKEND, "releases", "_build", "releases.json");
 const MEDIA_DIR = join(ROOT, "images", "changelog");
 const releases = JSON.parse(readFileSync(SRC, "utf8"));
+// Markdown notes can reference a demo exported by npm run mockups -- release-demos.
+const notes = JSON.parse(readFileSync(new URL("./changelog-notes.json", import.meta.url), "utf8"));
 
 const require = createRequire(join(BACKEND, "package.json"));
 const parse5 = require("parse5");
@@ -82,15 +84,22 @@ function codeLang(label, content) {
   return "text";
 }
 
-function videoEmbed(slug, tag) {
+function videoEmbed(key, label) {
+  const poster = key.replace(/\.mp4$/, ".jpg");
+  const hasPoster = existsSync(join(MEDIA_DIR, poster));
+  const hasVideo = existsSync(join(MEDIA_DIR, key));
+  if (label && (!hasVideo || !hasPoster)) {
+    throw new Error(`Missing demo asset ${hasVideo ? poster : key}. Run npm run mockups -- release-demos.`);
+  }
+  if (!hasVideo) { warnings.push(`missing video: ${key}`); return ""; }
+  const preview = hasPoster ? ` poster="/images/changelog/${poster}"` : "";
+  const aria = label ? ` aria-label="${label.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}"` : "";
+  return `<video controls muted playsInline preload="none"${aria}${preview} src="/images/changelog/${key}" className="w-full rounded-lg" />`;
+}
+
+function legacyVideo(slug, tag) {
   const src = attr(tag, "data-short") || (attr(tag, "src") || "").replace(/^\.\/shorts\//, "");
-  if (!src) return "";
-  const key = `${slug}__${src}`;
-  if (!existsSync(join(MEDIA_DIR, key))) { warnings.push(`missing video: ${key}`); return ""; }
-  const poster = existsSync(join(MEDIA_DIR, key.replace(/\.mp4$/, ".jpg")))
-    ? ` poster="/images/changelog/${key.replace(/\.mp4$/, ".jpg")}"`
-    : "";
-  return `<video controls muted playsInline preload="none"${poster} src="/images/changelog/${key}" className="w-full rounded-lg" />`;
+  return src ? videoEmbed(`${slug}__${src}`) : "";
 }
 
 // Convert one feature section's HTML to MDX blocks (heading + one-liner are
@@ -105,8 +114,8 @@ function sectionBody(html, slug) {
     if (!isEl(n)) return;
     if (n.tagName === "h2" && !skippedH2) { skippedH2 = true; return; }
     if (n.tagName === "p" && hasClass(n, "one-liner") && !skippedOneLiner) { skippedOneLiner = true; return; }
-    if (n.tagName === "video") { blocks.push(videoEmbed(slug, n)); return; }
-    if (n.tagName === "figure") { for (const c of n.childNodes || []) if (isEl(c) && c.tagName === "video") blocks.push(videoEmbed(slug, c)); return; }
+    if (n.tagName === "video") { blocks.push(legacyVideo(slug, n)); return; }
+    if (n.tagName === "figure") { for (const c of n.childNodes || []) if (isEl(c) && c.tagName === "video") blocks.push(legacyVideo(slug, c)); return; }
     if (n.tagName === "div" && hasClass(n, "snippet-label")) { pendingLabel = rawText(n).trim(); return; }
     if (n.tagName === "pre") {
       const content = rawText(n).replace(/\s+$/, "");
@@ -138,11 +147,18 @@ function sectionBody(html, slug) {
 
 const stripTags = (s = "") => s.replace(/<[^>]+>/g, "");
 
-const updates = [...releases]
-  .sort((a, b) => (a.date < b.date ? 1 : -1))
+// Keep the historical reverse order for releases that share a date.
+const updates = [...releases.toReversed(), ...notes]
+  .sort((a, b) => b.date.localeCompare(a.date))
   .map((r) => {
     let body;
-    if ((r.sections ?? []).length) {
+    if (r.changes) {
+      body = r.changes.map((change) => `- ${change}`).join("\n");
+      if (r.demo) {
+        const demo = videoEmbed(`${r.date}__${r.demo.file}.mp4`, r.demo.label || r.title);
+        body += `\n\n<div className="imp-release-demo">\n  ${demo}\n</div>`;
+      }
+    } else if ((r.sections ?? []).length) {
       body = r.sections
         .map((s) => {
           const heading = mdxEscape(clean(stripTags(s.heading ?? "")));
@@ -155,7 +171,7 @@ const updates = [...releases]
       // releases with no extractable sections (hand-ported pages): fall back to the lede
       body = mdxEscape(clean(stripTags(r.ledeHtml ?? r.heroText ?? "")));
     }
-    const desc = releaseName(r.slug).replace(/"/g, "&quot;");
+    const desc = (r.changes ? r.title : releaseName(r.slug)).replace(/"/g, "&quot;");
     return `<Update label="${fmtDate(r.date)}" description="${desc}">\n\n${body}\n\n</Update>`;
   })
   .join("\n\n");
@@ -172,4 +188,4 @@ mode: "wide"
 ${updates}
 `);
 for (const w of warnings) console.warn(`WARN: ${w}`);
-console.log(`changelog/index.mdx written — ${releases.length} releases${warnings.length ? `, ${warnings.length} warnings` : ""}`);
+console.log(`changelog/index.mdx written — ${releases.length + notes.length} updates${warnings.length ? `, ${warnings.length} warnings` : ""}`);

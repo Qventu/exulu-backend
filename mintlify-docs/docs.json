@@ -4,14 +4,14 @@
   "name": "IMP Docs",
   "description": "Documentation for IMP — the Intelligence Management Platform.",
   "colors": {
-    "primary": "#6f9a37",
-    "light": "#cef79e",
-    "dark": "#557a26"
+    "primary": "#304de2",
+    "light": "#89afff",
+    "dark": "#233fc3"
   },
   "background": {
     "color": {
-      "light": "#f8f6f1",
-      "dark": "#1b1714"
+      "light": "#ffffff",
+      "dark": "#08132e"
     }
   },
   "logo": {
@@ -187,7 +187,8 @@
             "pages": [
               "administration/models",
               "administration/budgets",
-              "administration/analytics"
+              "administration/analytics",
+              "administration/session-optimization"
             ]
           },
           {

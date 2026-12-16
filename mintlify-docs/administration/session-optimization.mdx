@@ -1,0 +1,191 @@
+---
+title: "Session optimization"
+description: "Lower the number of input tokens sent to the model on each chat turn, with per-measure settings, per-agent overrides, and 30-day figures."
+icon: "sliders-horizontal"
+---
+
+import { RightsCallout } from "/snippets/rights-callout.mdx";
+import { EditionBadge } from "/snippets/edition-badge.mdx";
+
+<RightsCallout right="super admin" flags="none" />
+
+<EditionBadge edition="ee" />
+
+## What session optimization is
+
+The **Session optimization** page, in the admin area of the app, has one switch that lowers the number of input tokens sent to the model on each chat turn. The switch is off by default.
+
+When it is on, answers may differ slightly in rare cases. The measures behind the switch leave out content the model has already received or is unlikely to need.
+
+<Note>
+Without a licence, the switch and its settings are locked. The "always on" corrections described below apply to every instance, licensed or not. See [Editions](/get-started/editions).
+</Note>
+
+## Measures
+
+Open **Details** to set each measure individually. The page groups them as follows.
+
+### Search results
+
+| Measure | What it does | Setting |
+| --- | --- | --- |
+| **Do not resend hits already delivered** | When a knowledge search returns a passage that an earlier search in the same conversation already returned, the model gets a short reference to the earlier passage instead of the full text again. The source details needed for citing are kept. Every search hit gets a short reference tag so later searches can point to it. The tags add a few characters per hit, but the figure for this measure is never negative. | On or off. On by default. |
+| **Size per search** | Caps one search result at a token budget. The lowest-ranked passages beyond the budget are left out, and the model is told how many were omitted, so it can search again more narrowly. At least three passages are always kept. | Own checkbox, **off by default**. When on, a slider from 5,000 to 60,000 tokens sets the budget. Default budget 20,000. |
+
+<Warning>
+**Size per search** can leave out passages an answer needs, because it drops passages by rank and lower-ranked passages are sometimes the ones an answer cites. Turn it on only after you have checked the answers of your own agents on this instance.
+</Warning>
+
+### History
+
+| Measure | What it does | Setting |
+| --- | --- | --- |
+| **Shorten tool outputs from earlier turns** | Tool outputs from older turns of a conversation are sent to the model in shortened form. | Own checkbox, **on by default**. The field **Keep the last [n] turns in full** takes a number from 1 to 10. Default 3. |
+
+Stored messages are not changed. Users see the full conversation as before. You can turn the measure off or change the number of turns per instance in **Details**, or per agent under **Own values**.
+
+**What "shortened" means.**
+
+- For a search result, every hit keeps its source details, so the model can still cite it, and the first 200 characters of its text.
+- Other tool outputs keep their first 400 characters.
+- Each shortened output carries a note that tells the model to call the tool again if it needs the full output.
+
+**What is not shortened.**
+
+- Outputs of 1,200 characters or less.
+- Outputs that contain images or other media.
+- Anything in the current turn.
+
+A failed tool call stays recognisable as failed.
+
+**Groups of three turns.** To keep the model provider's prompt cache effective, the boundary moves in steps of three turns. A turn can therefore stay in full a little longer than the number says. With **Keep the last 3 turns in full**:
+
+| Turn being sent | Turns shortened |
+| --- | --- |
+| 1 to 5 | None |
+| 6 to 8 | 1 to 3 |
+| 9 to 11 | 1 to 6 |
+| 12 to 14 | 1 to 9 |
+
+The pattern continues in steps of three turns.
+
+**Interaction with "Do not resend hits already delivered".** A reference never points at a shortened hit.
+
+**After a summary.** When a conversation has been summarized (compacted), turns are counted from the summary on. Some outputs can therefore appear in full again once.
+
+<Warning>
+If a later answer needs the full text of an old search hit, the model has to search again. In an evaluation on recorded long conversations, the measure cut the input tokens of the affected turns roughly in half, and answer quality was judged equal with and without it. Long conversations are rare, so that evaluation rests on fewer cases than the one for search results. If an agent depends on details from early turns, exclude it or raise the number of turns kept.
+</Warning>
+
+### Auxiliary calls
+
+| Setting | What it does | Choices |
+| --- | --- | --- |
+| **Utility model for search routing, suggestions and task labels** | Runs the auxiliary calls on the chosen model instead of the agent's model. These are the small calls inside a knowledge search (routing and query variants), the follow-up suggestions, and the task label of a session. | A model from the list. The first entry, **Agent's own model**, is the default. |
+
+- The setting does not change which model writes the answer.
+- A search tool that has its own utility model configured keeps it.
+- If the chosen model fails or is not available, the call runs on the agent's model. The conversation does not fail.
+- A model that is no longer in the catalogue is shown as "(not available)".
+- The setting saves cost, not tokens. The page shows the number of calls moved. This number is not part of the saved-tokens percentage.
+
+<Warning>
+A different utility model can change how searches are routed and therefore which sources are found. This setting is not covered by the replay evaluation. Test it on one agent with **Own values** before you use it instance-wide.
+</Warning>
+
+## Always on
+
+Two corrections apply to every instance and have no switch:
+
+- **Slimmer search results.** The model receives the passage text and the fields needed for citing, not the search's internal bookkeeping.
+- **Stable prompt layout.** The prompt is laid out the same way from turn to turn, so the model provider's prompt cache can be used. This lowers cost through the provider's cache. It does not remove tokens, so it has no token figure on the page.
+
+## What is never changed
+
+Stored conversations are never changed. The chat history, citations, and files in the app stay complete. The measures only change what is sent to the model.
+
+## Figures
+
+The page shows, for the last 30 days, the share of input tokens saved in total and per measure. The history measure has its own row. The auxiliary-call setting is shown as a count of calls moved to the utility model, not as a percentage. The figures cover chat conversations only (this includes API clients that use the streaming chat endpoint), both the tokens saved and the input tokens they are compared with. They start counting from the moment the feature is rolled out to the instance, so there is no history from before. Until there has been traffic, the page shows "no data yet".
+
+<Warning>
+The figures count tokens that were removed from requests. They are not a bill. They do not include indirect effects, for example a model searching again after a result was capped.
+</Warning>
+
+## Estimated electricity saved
+
+<EditionBadge edition="ee" />
+
+Under the saved-token figure for the last 30 days, the page can show a line such as "approx. 0.7–10 kWh electricity saved (estimate)". Very small values are shown as "< 0.1 Wh". Next to it is a collapsible note, **How is this calculated?**.
+
+- The figure is always a range and always an estimate. It is not a measurement.
+- It is shown only on licensed instances and only once there are values.
+- It counts from the release that introduced it. Savings from before are not included.
+- It covers saved input tokens of chat conversations only. The utility-model setting is not part of it, because that setting saves cost, not tokens. No CO2 figure is given.
+
+### How it is calculated
+
+At the end of each chat turn, the input tokens saved in that turn are multiplied by a low and a high value of electricity per token. The values depend on the class of the model in use.
+
+Saved tokens are split by the share of the turn's input that the provider served from its prompt cache. Tokens that would have come from the cache count with a much lower value. If a turn reports no cache figure, all its saved tokens count as freshly processed.
+
+The result is stored per day. If the table of values changes later (a new table version), earlier periods keep the figures they were stored with. The note on the page names the current table version.
+
+### Table of values, version 1
+
+Wh per million saved input tokens. The high values include a data-centre share. The low values for small and unknown models are for the processors alone, which keeps the low end cautious.
+
+| Model class | Examples | Freshly processed: low | Freshly processed: high | From the cache: low | From the cache: high |
+| --- | --- | --- | --- | --- | --- |
+| Large | Claude Sonnet and Opus, Gemini Pro, GPT | 10 | 150 | 0 | 15 |
+| Small and fast | Gemini Flash and Flash-Lite, Claude Haiku, "mini" and "nano" models | 2 | 40 | 0 | 4 |
+| Unknown | Any other model | 2 | 150 | 0 | 15 |
+
+The class is derived from the model's name. A model with an unusual name falls into **Unknown**, which has the widest range.
+
+### Where the values come from
+
+- **Low values.** Measurements on open models of 7 to 8 billion parameters on an efficient serving stack give about 2 to 2.5 Wh per million input tokens for the graphics processors alone ("The Cost of Context", arXiv 2610.19819). For the large class this was scaled up, because those models are considerably larger.
+- **High values.** A study that models closed commercial models gives 0.95, 2.99 and 5.67 Wh for a short, medium and long request to a Claude Sonnet model ("How Hungry is AI?", arXiv 2505.09598). From these, about 147 Wh per million input tokens follows by calculation. The study does not state this value itself.
+- **Data-centre share.** Google measured for Gemini that total consumption is about 1.7 times the consumption of the AI chips alone. This factor is context for why the range is wide; it is not a factor applied to the values ("Measuring the environmental impact of delivering AI at Google Scale", arXiv 2508.15734).
+- **Cached tokens.** No measured value exists. 0 to 10 % of the fresh value is assumed.
+
+<Warning>
+Treat the figure as a rough range. No provider publishes electricity per token, and Anthropic publishes no consumption figures at all. The measurements come from small open models. The values for Claude and Gemini are scaled up or modelled.
+</Warning>
+
+Input tokens need far less electricity than output tokens, and the optimization saves almost only input tokens. The absolute figures are therefore small. As an example, 67 million saved input tokens (20 % of 337 million) correspond to about 0.1 to 3 kWh on a small model and about 0.7 to 10 kWh on a large model.
+
+## Per agent
+
+In the agent editor, the **Session optimization** section offers three choices:
+
+| Choice | Effect |
+| --- | --- |
+| **Use the instance setting** | The agent follows the instance switch and values. |
+| **Exclude this agent** | The agent is never optimized. |
+| **Own values** | The agent is optimized with its own settings, even while the instance switch is off. |
+
+Anyone who may edit an agent can set this section for that agent. Any setting the agent does not set follows the instance value. "Own values" is useful for piloting on one agent, or for running a sensitive agent more cautiously.
+
+## Scope
+
+Session optimization applies to chat conversations. Routines, channels, and the non-streaming API are not affected in this version.
+
+## Recommended way to start
+
+<Steps>
+  <Step title="Pilot on one agent">
+    In the agent editor, choose **Own values** for one agent.
+  </Step>
+  <Step title="Watch the figures and the answers">
+    Check the figures on the Session optimization page and review the agent's answers.
+  </Step>
+  <Step title="Turn the instance switch on">
+    Once you are satisfied, turn on the switch on the Session optimization page.
+  </Step>
+</Steps>
+
+## Rollout
+
+Update the backend first and let it apply its schema changes before you update the frontend. The new frontend on an older backend does not load the agent editor.

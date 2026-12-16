@@ -8,6 +8,8 @@ export interface ExuluAgent {
     memory?: string;
     /** Memory behaviour (retrieval limit, visibility preselect, guest display). null = defaults. */
     memory_config?: Record<string, unknown> | string | null;
+    /** Session optimization override ({ mode: "excluded" } | { mode: "own", measures }). null = follow the instance setting. */
+    session_optimization?: Record<string, unknown> | string | null;
     welcomemessage?: string;
     /** Further language versions of the welcome message, keyed by locale. null = none. */
     welcomemessage_translations?: Record<string, string> | string | null;
