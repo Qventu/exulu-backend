@@ -180,6 +180,17 @@ const up = async function (knex: Knex) {
   }
   await ensureFolderTree(knex);
 
+  // Journey reads an earliest day and disjoint UTC week ranges. Keep the
+  // mutable total out of the index and allow writes during the first build.
+  if (await knex.schema.hasTable("tracking")) {
+    await knex.raw(
+      `CREATE INDEX CONCURRENTLY IF NOT EXISTS tracking_journey_created_idx
+          ON tracking (name, "createdAt")
+          WHERE type = 'AGENT_RUN'
+            AND name IN ('count', 'imp_chat_day_v1', 'optimization_input_tokens')`,
+    );
+  }
+
   // The user_credentials table replaces the earlier oauth_tokens one. The drop
   // that used to stand here was removed 2026-10-05: nothing in this package
   // reads oauth_tokens any more, so an installation that still has it carries a
