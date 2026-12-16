@@ -1,6 +1,8 @@
 import type { ExuluTableDefinition } from "@EXULU_TYPES/exulu-table-definition";
 import type { ExuluContext } from "@SRC/exulu/context";
 import { getChunksTableName, getTableName } from "@SRC/exulu/context";
+import { deleteChunks } from "@SRC/exulu/chunk-writes";
+import { exuluApp } from "@SRC/exulu/app/singleton";
 import { prepareItemWrite } from "@SRC/exulu/item-write";
 import { assertItemFileKeysReadable } from "@SRC/exulu/item-file-keys";
 import { resolveEntityModel, setEntityModelSetting } from "@SRC/exulu/entities";
@@ -100,30 +102,7 @@ const postprocessDeletion = async ({
       });
     });
   } else {
-    if (table.type === "items") {
-      if (!result.id) {
-        return result;
-      }
-      const context = contexts.find((context) => context.id === table.id);
-      if (!context) {
-        throw new Error("Context " + table.id + " not found in registry.");
-      }
-      if (!context.embedder) {
-        return result;
-      }
-      const { db } = await postgresClient();
-      console.log("[EXULU] Deleting chunks for item", result.id);
-      const chunks = await db
-        .from(getChunksTableName(context.id))
-        .where({ source: result.id })
-        .select("id");
-
-      if (chunks.length > 0) {
-        // delete chunks first
-        await db.from(getChunksTableName(context.id)).where({ source: result.id }).delete();
-      }
-      return result;
-    }
+    // Item mutations already remove referencing chunks before deleting the item.
     if (table.type === "agent_sessions") {
       if (!result.id) {
         return result;
@@ -159,6 +138,7 @@ const postprocessUpdate = async ({
   role,
   config,
   operation,
+  archiveChanged,
   generateEmbeddings,
 }: {
   table: ExuluTableDefinition;
@@ -170,6 +150,7 @@ const postprocessUpdate = async ({
   role: string;
   config: ExuluConfig;
   operation: "create" | "update";
+  archiveChanged?: boolean;
   generateEmbeddings?: boolean;
 }): Promise<{
   result: any;
@@ -201,6 +182,9 @@ const postprocessUpdate = async ({
         return result;
       }
 
+      // Archiving changes the eligible vectors even when embedding is off.
+      if (archiveChanged) await exuluApp.chunksChanged(context.id);
+
       // Embedding and processor blocks are mutually exclusive: the embedding block
       // returns early on success, so a context configured with both an embedder
       // trigger and a processor trigger will run only the embedder.
@@ -218,7 +202,7 @@ const postprocessUpdate = async ({
         const exists = await context.chunksTableExists();
         // delete chunks first
         if (exists) {
-          await db.from(getChunksTableName(context.id)).where({ source: result.id }).delete();
+          await deleteChunks(db, context.id, { source: result.id });
           console.log("[EXULU] Deleted chunks for item", result.id);
         }
 
@@ -836,6 +820,7 @@ export function createMutations(
         role: context.user.role?.id,
         config: config,
         operation: "create",
+        archiveChanged: args.upsert && input.archived !== undefined,
         generateEmbeddings: args.generateEmbeddings,
       });
       return {
@@ -1015,6 +1000,7 @@ export function createMutations(
         role: context.user.role?.id,
         config,
         operation: "update",
+        archiveChanged: input.archived !== undefined,
         generateEmbeddings: args.generateEmbeddings,
       });
       return {
@@ -1186,6 +1172,7 @@ export function createMutations(
         role: context.user.role?.id,
         config,
         operation: "update",
+        archiveChanged: input.archived !== undefined,
         generateEmbeddings: args.generateEmbeddings,
       });
       return {
@@ -1228,7 +1215,7 @@ export function createMutations(
         }
         const chunksTableExists = await context.chunksTableExists();
         if (chunksTableExists) {
-          await db.from(getChunksTableName(context.id)).where({ source: result.id }).del();
+          await deleteChunks(db, context.id, { source: result.id });
         }
       }
 
@@ -1301,7 +1288,7 @@ export function createMutations(
         }
         const chunksTableExists = await context.chunksTableExists();
         if (chunksTableExists) {
-          await db.from(getChunksTableName(context.id)).where({ source: result.id }).del();
+          await deleteChunks(db, context.id, { source: result.id });
         }
       }
 
@@ -1709,6 +1696,10 @@ export function createMutations(
         throw new Error(`Context ${table.id} not found.`);
       }
 
+      if (args.limit != null && (!Number.isSafeInteger(args.limit) || args.limit < 1)) {
+        throw new Error("Chunk deletion limit must be a positive integer.");
+      }
+
       if (args.where) {
         // Allow filtering by the parent item of the chunks
         let query = db.from(getTableName(id)).select("id");
@@ -1725,9 +1716,7 @@ export function createMutations(
           throw new Error("No items found to delete chunks for.");
         }
 
-        for (const item of items) {
-          await db.from(getChunksTableName(id)).where({ source: item.id }).delete();
-        }
+        await deleteChunks(db, id, { sources: items.map((item) => item.id) });
         return {
           message: "Chunks deleted successfully.",
           items: items.length,
@@ -1741,14 +1730,7 @@ export function createMutations(
           );
         }
 
-        let count = 0;
-        if (!args.limit) {
-          const result = await db.from(getChunksTableName(id)).count();
-          count = parseInt(result[0].count);
-          await db.from(getChunksTableName(id)).truncate();
-        } else {
-          count = await db.from(getChunksTableName(id)).limit(args.limit).delete();
-        }
+        const count = await deleteChunks(db, id, args.limit ? { limit: args.limit } : { all: true });
 
         return {
           message: "Chunks deleted successfully.",

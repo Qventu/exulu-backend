@@ -5,7 +5,7 @@ import type { ExuluTableDefinition } from "@EXULU_TYPES/exulu-table-definition";
 import type { User } from "@EXULU_TYPES/models/user";
 import type { ExuluContext } from "@SRC/exulu/context";
 import { checkMemoryBase } from "@SRC/exulu/memory/memory-base";
-import { managedDefinition } from "@SRC/exulu/managed-contexts";
+import { managedDefinition, isManagedMemoryPool } from "@SRC/exulu/managed-contexts";
 import {
   hasAgentsReadAccess,
   hasAgentsWriteAccess,
@@ -17,7 +17,11 @@ import {
 // generated item operations. Their own access rules and row grants still
 // apply. A user-defined field called "type" must never change a base's ACL.
 export function isMemoryWorkspace(context?: ExuluContext) {
-  return !!context && !managedDefinition(context) && checkMemoryBase(context).ok;
+  return (
+    !!context &&
+    (!managedDefinition(context) || isManagedMemoryPool(context)) &&
+    checkMemoryBase(context).ok
+  );
 }
 
 export function canReadContext(context: ExuluContext, user?: User) {

@@ -1,3 +1,5 @@
+import { projectionOptions, runProjectionJob, type ProjectionOptions } from "../projection/maintenance";
+import { createProjectionEvents } from "../projection/events";
 import { ContextRegistry } from "../managed-contexts";
 import { type Express } from "express";
 import { createExpressRoutes } from "@SRC/exulu/routes.ts";
@@ -105,6 +107,8 @@ const createLogMethod = (logger: winston.Logger, logLevel: "info" | "warn" | "er
 };
 
 export type ExuluConfig = {
+  /** Automatically maintain semantic maps for registered knowledge and memory contexts. */
+  projections?: ProjectionOptions;
   telemetry?: {
     enabled: boolean;
   };
@@ -172,6 +176,7 @@ export class ExuluApp {
   private _config?: ExuluConfig;
   private _evals: ExuluEval[] = [];
   private _queues: ExuluQueueConfig[] = [];
+  public onChunksChanged?: (contextId: string) => Promise<void>;
   private registry = new ContextRegistry([]);
   private _tools: ExuluTool[] = [];
   private _expressApp: Express | null = null;
@@ -343,6 +348,7 @@ export class ExuluApp {
       console.log("[EXULU] Attachments: text layer only (officeparser); set attachments.documentProcessor for OCR + VLM.");
     }
 
+    const projections = projectionOptions(config.projections);
     if (redisServer.host?.length && redisServer.port?.length) {
       ExuluQueues.register(
         global_queues.eval_runs,
@@ -368,6 +374,9 @@ export class ExuluApp {
       // helper the StartImport/CancelImport resolvers also use, so the two
       // registrations cannot drift (ee/queues/import-queue.ts).
       registerImportQueue();
+      if (config.workers.enabled && license.queues && projections.enabled) {
+        ExuluQueues.register(global_queues.projections, { worker: 1, queue: 1 }, 1, 3600);
+      }
       // Inbound channel messages (WhatsApp): the webhook enqueues, a worker runs the agent.
       // Same helper as the enqueue side (channels/queue.ts), so the parameters cannot drift.
       registerChannelQueue();
@@ -424,10 +433,15 @@ export class ExuluApp {
 
     console.log("[EXULU] App initialized.");
 
-    // Set the instance in the singleton
-    // so we can access it from anywhere 
-    // in the code without having to pass 
-    // it around.
+    this.onChunksChanged = projections.enabled
+      ? createProjectionEvents(
+          this._queues.find(q => q.queue.name === global_queues.projections)?.queue,
+          async (id) => {
+            const { db } = await postgresClient();
+            return runProjectionJob(db, this.registry.contexts, id, projections);
+          },
+        )
+      : undefined;
     exuluApp.set(this);
     // Keep database-free tooling usable. The server and worker also load
     // on startup, including deployments using pg's implicit local host.
@@ -845,6 +859,9 @@ export class ExuluApp {
           }
         }
 
+        // Retire the repeatable job persisted by older versions of the worker.
+        const maps = filteredQueues.find(q => q.queue.name === global_queues.projections);
+        await maps?.queue.removeJobScheduler("maintain-projections");
         return await createWorkers(
           filteredQueues,
           this._config,

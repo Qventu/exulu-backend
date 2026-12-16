@@ -1,3 +1,4 @@
+import { isManagedMemoryPool } from "@SRC/exulu/managed-contexts";
 import { ExuluTool } from "@SRC/exulu/tool";
 import type { ExuluContext } from "@SRC/exulu/context";
 import { updateStatistic } from "@SRC/exulu/statistics";
@@ -317,8 +318,11 @@ export const convertExuluToolsToAiSdkTools = async (
     }
   }
 
+  // Managed pools are an opt-in source for their assigned agent. The
+  // general search pipeline otherwise includes every newly registered KB.
+  const memoryContext = agent?.memory ? contexts.find((c) => c.id === agent.memory) : undefined;
+  contexts = contexts.filter((c) => !isManagedMemoryPool(c));
   if (agent?.memory) {
-    const memoryContext = contexts.find((context) => context.id === agent.memory);
     if (!memoryContext) {
       console.warn(
         `[EXULU] memory: context "${agent.memory}" configured on agent "${agent.id}" was not found; memory tools off for this turn.`,
@@ -439,11 +443,8 @@ export const convertExuluToolsToAiSdkTools = async (
   let agenticSearchActive = false;
   let projectSearchContextIds: string[] | undefined;
   console.log("[EXULU] Creating agentic search tool", contexts?.length, model);
-  if (contexts?.length && model && !disabled.has("agentic_context_search")) {
+  if ((contexts.length || memoryContext) && model && !disabled.has("agentic_context_search")) {
     const index = currentTools.findIndex((tool) => tool.id === "agentic_context_search");
-    const memoryContext = agent?.memory
-      ? contexts.find((c) => c.id === agent.memory)
-      : undefined;
     if (index !== -1) {
       // Case 2: the agent has agentic retrieval configured — the project (when
       // present) rides the same instance as an additional source.

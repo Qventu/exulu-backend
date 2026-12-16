@@ -17,6 +17,7 @@ import { defaultChunker } from "./chunker";
 import { prepareItemWrite } from "./item-write";
 import { resolveEmbedder } from "./resolve-embedder";
 import { chunkCoordinates } from "./projection/store";
+import { deleteChunks, replaceItemChunks } from "./chunk-writes";
 import { getEmbeddingModelInfo } from "./litellm/parse-embedding-models";
 import { exuluApp } from "@SRC/exulu/app/singleton";
 import { refreshContextEmbeddersIfStale } from "./hydrate-embedders";
@@ -508,10 +509,9 @@ export class ExuluContext {
     errors?: string[];
   }> => {
     const { db } = await postgresClient();
+    // Delete referencing chunks before their parent items.
+    if (await this.chunksTableExists()) await deleteChunks(db, this.id, { all: true });
     await db.from(getTableName(this.id)).delete();
-    // Deleting chunks cascades to the chunk_entities junction; clear the entity
-    // catalog separately if it exists.
-    await db.from(getChunksTableName(this.id)).delete();
     if (await entitiesTableExists(this)) {
       await db.from(getEntitiesTableName(this.id)).delete();
     }
@@ -624,58 +624,46 @@ export class ExuluContext {
     // counters after re-ingestion. No-op when the entity layer is disabled.
     const previousEntityIds = await captureEntitiesBeforeReembed(this, item.id);
 
-    // first delete all chunks with source = id
-    await db.from(getChunksTableName(this.id)).where({ source }).delete();
+    // Helper function to sanitize strings by removing null bytes
+    const sanitizeString = (str: string | null | undefined): string => {
+      if (!str) return '';
+      return str.replace(/\0/g, '');
+    };
 
-    // then insert the new / updated chunks
-    if (chunks?.length) {
-      // Helper function to sanitize strings by removing null bytes
-      const sanitizeString = (str: string | null | undefined): string => {
-        if (!str) return '';
-        return str.replace(/\0/g, '');
-      };
-
-      // Helper function to sanitize metadata object
-      const sanitizeMetadata = (metadata: Record<string, any> | null | undefined): Record<string, any> => {
-        if (!metadata) return {};
-        const sanitized: Record<string, any> = {};
-        for (const [key, value] of Object.entries(metadata)) {
-          if (typeof value === 'string') {
-            sanitized[key] = sanitizeString(value);
-          } else {
-            sanitized[key] = value;
-          }
+    // Helper function to sanitize metadata object
+    const sanitizeMetadata = (metadata: Record<string, any> | null | undefined): Record<string, any> => {
+      if (!metadata) return {};
+      const sanitized: Record<string, any> = {};
+      for (const [key, value] of Object.entries(metadata)) {
+        if (typeof value === 'string') {
+          sanitized[key] = sanitizeString(value);
+        } else {
+          sanitized[key] = value;
         }
-        return sanitized;
-      };
+      }
+      return sanitized;
+    };
 
-      await db.from(getChunksTableName(this.id)).insert(
-        chunks.map((chunk, index) => ({
-          // Sanitize source to remove null bytes
-          source: sanitizeString(source),
-          // Sanitize metadata to remove null bytes from string values
-          metadata: sanitizeMetadata(chunk.metadata),
-          // Remove null bytes (0x00) which are invalid in PostgreSQL UTF8 encoding
-          content: sanitizeString(chunk.content),
-          chunk_index: chunk.index,
-          embedding: pgvector.toSql(chunk.vector),
-          // Written only when a projection exists, so the insert stays valid on
-          // a chunks table that predates the px/py/pz columns.
-          ...(coordinates[index]
-            ? { px: coordinates[index]!.x, py: coordinates[index]!.y, pz: coordinates[index]!.z }
-            : {}),
-        })),
-      );
-    }
-
-    await db
-      .from(getTableName(this.id))
-      .where({ id: item.id })
-      .update({
-        chunks_count: chunks?.length || 0,
-        embeddings_updated_at: new Date().toISOString(),
-      })
-      .returning("id");
+    await replaceItemChunks(
+      db,
+      this.id,
+      source,
+      chunks.map((chunk, index) => ({
+        // Sanitize source to remove null bytes
+        source: sanitizeString(source),
+        // Sanitize metadata to remove null bytes from string values
+        metadata: sanitizeMetadata(chunk.metadata),
+        // Remove null bytes (0x00) which are invalid in PostgreSQL UTF8 encoding
+        content: sanitizeString(chunk.content),
+        chunk_index: chunk.index,
+        embedding: pgvector.toSql(chunk.vector),
+        // Written only when a projection exists, so the insert stays valid on
+        // a chunks table that predates the px/py/pz columns.
+        ...(coordinates[index]
+          ? { px: coordinates[index]!.x, py: coordinates[index]!.y, pz: coordinates[index]!.z }
+          : {}),
+      })),
+    );
 
     // Extract & persist entities for the freshly embedded chunks. Best-effort:
     // failures are logged inside and never propagate, so embeddings are durable
@@ -779,6 +767,9 @@ export class ExuluContext {
       throw new Error("Failed to create item.");
     }
 
+    if (upsert && this.embedder && item.archived !== undefined) {
+      await exuluApp.chunksChanged(this.id);
+    }
     console.log("[EXULU] context configuration", this.configuration);
 
     let jobs: string[] = [];
@@ -927,6 +918,9 @@ export class ExuluContext {
       .returning("id");
 
     await mutation;
+    if (this.embedder && values.archived !== undefined && values.archived !== record.archived) {
+      await exuluApp.chunksChanged(this.id);
+    }
 
     let jobs: string[] = [];
 
@@ -1032,17 +1026,8 @@ export class ExuluContext {
       }
     }
 
-    const chunkTableExists = await this.chunksTableExists();
-    if (chunkTableExists) {
-      const chunks = await db
-        .from(getChunksTableName(this.id))
-        .where({ source: item.id })
-        .select("id");
-
-      if (chunks.length > 0) {
-        // delete chunks first
-        await db.from(getChunksTableName(this.id)).where({ source: item.id }).delete();
-      }
+    if (await this.chunksTableExists()) {
+      await deleteChunks(db, this.id, { source: item.id! });
     }
 
     await db.from(getTableName(this.id)).where({ id: item.id }).delete();

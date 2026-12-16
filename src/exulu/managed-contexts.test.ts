@@ -1,3 +1,4 @@
+import { isMemoryWorkspace } from "@SRC/graphql/knowledge-access";
 import { SentenceChunker } from "@SRC/chunking/sentence";
 import { RecursiveChunker } from "@SRC/chunking/recursive";
 import * as models from "./litellm/parse-embedding-models";
@@ -26,6 +27,20 @@ const options = { models: ["model"], queues: ["embed"], defaultQueue: null };
 afterEach(() => jest.restoreAllMocks());
 
 describe("managed contexts", () => {
+  it("only gives Memory permissions to explicitly provisioned pools", async () => {
+    const id = "mem_0000000000001234";
+    const fields = [
+      { name: "information", type: "longText" },
+      { name: "type", type: "enum", enumValues: ["NOTE"] },
+    ];
+    expect(
+      isMemoryWorkspace(instantiateManagedContext({ ...row, fields: [...row.fields, ...fields] })),
+    ).toBe(false);
+    expect(isMemoryWorkspace(instantiateManagedContext({ ...row, id, fields }))).toBe(true);
+    expect(() => instantiateManagedContext({ ...row, id })).toThrow("Invalid memory pool schema");
+    await expect(updateKnowledgeBase({} as any, [], owner, { ...row, id })).rejects.toThrow();
+  });
+
   it.each([
     "name",
     "rights_mode",

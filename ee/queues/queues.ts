@@ -18,6 +18,7 @@ export const global_queues = {
   email_intake: "email_intake",
   import: "import",
   channel_inbound: "channel_inbound",
+  projections: "context_projections",
 };
 
 // Used for workflows and embedders

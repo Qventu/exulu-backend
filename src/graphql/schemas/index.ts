@@ -1,3 +1,4 @@
+import { managedContextId } from "@SRC/exulu/managed-contexts";
 import { knowledgeAgentsResolver, knowledgeAgentType } from "../resolvers/knowledge-search";
 import { knowledgeHealth } from "../resolvers/knowledge-health";
 import { fileKnowledgeBase } from "@SRC/postgres/knowledge-folders";
@@ -94,6 +95,7 @@ import { randomUUID } from "node:crypto";
 import { createAgentTool } from "@SRC/exulu/agent-as-tool.ts";
 import { checkMemoryBase } from "@SRC/exulu/memory/memory-base";
 import { agentAccessPreview } from "@SRC/graphql/resolvers/agent-access-preview";
+import { memoryNetwork } from "@SRC/graphql/resolvers/memory-network";
 import { memoryBaseStats } from "@SRC/graphql/resolvers/memory-base-stats";
 import { memoryBaseContributors } from "@SRC/graphql/resolvers/memory-base-contributors";
 import { listMemoryBases, countAgents } from "@SRC/graphql/resolvers/memory-bases";
@@ -114,7 +116,7 @@ ExuluContext.
 // their GraphQL enum and filter types local to the base, preserving existing
 // code-defined enum names for clients that refer to them directly.
 function enumTypeName(table: ExuluTableDefinition, field: { name: string }) {
-  const prefix = table.type === "items" && /^kb_[a-f0-9]{16}$/.test(table.id ?? "") ? table.id + "_" : "";
+  const prefix = table.type === "items" && managedContextId.test(table.id ?? "") ? table.id + "_" : "";
   return prefix + field.name + "Enum";
 }
 
@@ -446,6 +448,16 @@ type MemoryBaseCheck {
 type MemoryBaseUser {
     id: Int!
     name: String!
+}
+type MemoryNetworkNode {
+    id: ID!
+    name: String
+    type: String
+    createdAt: Date
+    links: [ID!]!
+    x: Float
+    y: Float
+    z: Float
 }
 type MemoryBaseStats {
     total: Int!
@@ -795,6 +807,7 @@ export function createSDL(
     }
 
     type Query {
+    memoryPoolOptions: MemoryPoolOptions
     knowledgeBaseOptions: KnowledgeBaseOptions
     knowledgeAgents: [KnowledgeAgent!]!
     `;
@@ -802,6 +815,7 @@ export function createSDL(
   let mutationDefs = `
     type Mutation {
     moveKnowledgeBase(contextId: ID!, folderId: ID): Boolean!
+    createMemoryPool(input: CreateMemoryPoolInput!): ID!
     createKnowledgeBase(input: CreateKnowledgeBaseInput!): ID!
     updateKnowledgeBase(input: UpdateKnowledgeBaseInput!): ID!
     `;
@@ -823,6 +837,8 @@ export function createSDL(
   };
   const knowledgeBases = knowledgeBaseResolvers(registry, !!config?.fileUploads?.s3Bucket);
   resolvers.Query["knowledgeBaseOptions"] = knowledgeBases.options;
+  resolvers.Query["memoryPoolOptions"] = knowledgeBases.memoryOptions;
+  resolvers.Mutation["createMemoryPool"] = knowledgeBases.createMemory;
   resolvers.Mutation["createKnowledgeBase"] = knowledgeBases.create;
   resolvers.Mutation["updateKnowledgeBase"] = knowledgeBases.update;
 
@@ -1234,6 +1250,7 @@ type PageInfo {
     `;
 
   typeDefs += `
+    memoryNetwork(contextId: ID!): [MemoryNetworkNode!]!
     memoryBases: [MemoryBase!]!
     `;
 
@@ -3181,6 +3198,9 @@ type EmbeddingModelOption {
     if (!target) return [];
     return memoryBaseContributors({ context: target, db: context.db });
   };
+
+  resolvers.Query["memoryNetwork"] = (_, args, request) =>
+    memoryNetwork(request.db, contexts.find(c => c.id === args.contextId), request.user);
 
   resolvers.Query["memoryBases"] = async (_, _args, context) => {
     if (!hasAgentsReadAccess(context.user)) return [];
