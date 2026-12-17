@@ -637,6 +637,21 @@ export async function refreshSessionSkills(
     return { refreshed, sandbox: true }
 }
 
+/**
+ * Drops a session's sandbox from this process: the cache entry and the folder
+ * on disk. For sessions that end with their run (an eval case's temporary
+ * session); files already persisted to storage are not touched. Unlike the
+ * handle's own cleanup it does not reset the process-wide sandbox runtime,
+ * which other sessions in this process may be using.
+ */
+export async function disposeSessionSandbox(sessionId: string): Promise<void> {
+    const cached = sandboxCache.get(sessionId)
+    if (!cached) return
+    sandboxCache.delete(sessionId)
+    await rm(cached.handle.sessionDir, { recursive: true, force: true })
+    await clearProjectSyncMarker(cached.handle.sessionDir)
+}
+
 export async function createSessionSandbox(
     sessionId: string,
     skills: SkillRef[],

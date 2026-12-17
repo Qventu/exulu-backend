@@ -38,6 +38,8 @@ import type { EvalRunEvalFunction } from "@EXULU_TYPES/models/eval-run";
 import type { ExuluWorkflow } from "@EXULU_TYPES/workflow.ts";
 import type { STATISTICS_LABELS } from "@EXULU_TYPES/statistics.ts";
 import { sanitizeToolName } from "@SRC/utils/sanitize-tool-name.ts";
+import { isRecoverableToolCallError, withEvalCaseSession } from "@SRC/exulu/evals/eval-case-session";
+import { disposeSessionSandbox } from "@EE/invoke-skills/create-sandbox";
 import type { ExuluConfig } from "@SRC/exulu/app/index.ts";
 import { updateStatistic } from "@SRC/exulu/statistics";
 import { saveChat, getAgentMessages, generateStream } from "@SRC/exulu/generate-stream";
@@ -824,14 +826,33 @@ export const createWorkers = async (
               }>(async (resolve, reject) => {
                 while (attempts < retries) {
                   try {
-                    const messages = await processUiMessagesFlow({
-                      agent,
-                      inputMessages,
-                      contexts,
-                      user,
-                      tools,
-                      config,
-                    });
+                    // A session of its own per attempt: the sandbox (and so
+                    // the agent's skills) exists only for a session, and a
+                    // retry must not see the failed attempt's messages
+                    // (eval-case-session.ts). The flow mutates the input
+                    // messages, hence the copy.
+                    const messages = await withEvalCaseSession(
+                      db,
+                      {
+                        agentId: agent.id,
+                        userId: user.id as number,
+                        evalRunId: evalRun.id,
+                        testCaseId: testCase.id,
+                        title: `Test run: ${testCase.name ?? testCase.id}`,
+                      },
+                      (sessionId) =>
+                        processUiMessagesFlow({
+                          agent,
+                          inputMessages: structuredClone(inputMessages),
+                          contexts,
+                          user,
+                          tools,
+                          config,
+                          sessionId,
+                          tolerateToolCallErrors: true,
+                        }),
+                      disposeSessionSandbox,
+                    );
                     resolve(messages);
                     break;
                   } catch (error: unknown) {
@@ -842,8 +863,12 @@ export const createWorkers = async (
                     attempts++;
                     if (attempts >= retries) {
                       reject(new Error(error instanceof Error ? error.message : String(error)));
+                      break;
                     }
-                    await new Promise((resolve) => setTimeout((resolve) => resolve(true), 2000));
+                    // The callback used to shadow `resolve` with setTimeout's
+                    // (missing) argument, so this pause never ended and the
+                    // case hung until the job's time limit.
+                    await new Promise((resolveSleep) => setTimeout(() => resolveSleep(true), 2000));
                   }
                 }
               });
@@ -1680,7 +1705,7 @@ const pollJobResult = async ({
 
     const job = await Job.fromId(queue.queue, jobId);
     if (!job) {
-      await new Promise((resolve) => setTimeout((resolve) => resolve(true), 2000));
+      await new Promise((resolve) => setTimeout(() => resolve(true), 2000));
       continue;
     }
 
@@ -1731,6 +1756,7 @@ export const processUiMessagesFlow = async ({
   sessionId,
   resumeFromIndex,
   respectToolApprovals,
+  tolerateToolCallErrors,
 }: {
   agent: ExuluAgent;
   inputMessages: UIMessage[];
@@ -1768,6 +1794,12 @@ export const processUiMessagesFlow = async ({
    * all legacy callers keep the blanket pre-approval (spec §5.2).
    */
   respectToolApprovals?: boolean;
+  /**
+   * When true, a tool call the model got wrong (unknown tool, invalid input)
+   * does not fail the step: the SDK reports it back to the model and the turn
+   * goes on, as in a chat. Eval runs set it; they grade the final answer.
+   */
+  tolerateToolCallErrors?: boolean;
 }): Promise<{
   messages: UIMessage[];
   metadata: {
@@ -1998,6 +2030,9 @@ export const processUiMessagesFlow = async ({
               }),
               onError: (error) => {
                 console.error("[EXULU] Ui message stream error.", error);
+                if (tolerateToolCallErrors && isRecoverableToolCallError(error)) {
+                  return `Ui message stream error: ${error instanceof Error ? error.message : String(error)}`;
+                }
                 reject(new Error(error instanceof Error ? error.message : String(error)));
                 return `Ui message stream error: ${error instanceof Error ? error.message : String(error)}`;
               },
