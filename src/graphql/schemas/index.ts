@@ -54,6 +54,7 @@ import { processUiMessagesFlow, validateWorkflowPayload } from "@EE/workers.ts";
 import { createRunSession } from "@SRC/exulu/routines/run-session.ts";
 import { cancelRoutineRunRow, casJobResultState, deleteRoutineRunRow, parseRunMetadata } from "@SRC/exulu/routines/run-state.ts";
 import { guardRoutineWorkStatusWrites } from "@SRC/exulu/routines/work-status-save.ts";
+import { readWorkflowSchedule, removeWorkflowSchedule, workflowScheduleKey } from "@SRC/exulu/routines/schedule.ts";
 import { defaultWorkStatusColumns, loadRoutineWorkStatusConfig, setRunWorkStatusManually } from "@SRC/exulu/routines/work-status-store.ts";
 import { applyRoutineRunFilters, mapRoutineRunRow } from "@SRC/exulu/routines/runs-query.ts";
 import { routineRunForSession } from "@SRC/exulu/routines/run-for-session.ts";
@@ -1753,12 +1754,16 @@ type EmbeddingModelOption {
       throw new Error("Agent instance not found for workflow template.");
     }
 
-    return {
-      id: undefined,
-      schedule: undefined,
-      next: undefined,
-      iteration: undefined,
-    };
+    const none = { id: workflow_template_id, schedule: null, next: null, iteration: null };
+    const queue = exuluApp
+      .get()
+      .queues()
+      .find((x: ExuluQueueConfig) => x.queue.name === workflowTemplate.queue);
+    if (!workflowTemplate.queue || !queue?.queue) {
+      return none;
+    }
+    const found = await readWorkflowSchedule(queue.queue, workflow_template_id);
+    return found ? { ...none, ...found } : none;
   };
 
   // The queues the knowledge pages show: those of the contexts' processors,
@@ -1845,9 +1850,15 @@ type EmbeddingModelOption {
       throw new Error("Agent instance not found for workflow template.");
     }
 
-    return {
-      status: "not found",
-    };
+    const queue = exuluApp
+      .get()
+      .queues()
+      .find((x: ExuluQueueConfig) => x.queue.name === workflowTemplate.queue);
+    if (!workflowTemplate.queue || !queue?.queue) {
+      return { status: "not found" };
+    }
+    const removed = await removeWorkflowSchedule(queue.queue, workflow_template_id);
+    return { status: removed ? "deleted" : "not found" };
   };
   resolvers.Mutation["upsertWorkflowSchedule"] = async (_, args, context, info) => {
     // Creates a scheduled workflow execution, takes args.workflow (id) args.queue and args.schedule and args.variables
@@ -1935,7 +1946,7 @@ type EmbeddingModelOption {
 
     // Create jobs every day at 3:15 (am)
     const firstJob = await queue.queue?.upsertJobScheduler(
-      workflow_template_id + "-workflow-schedule",
+      workflowScheduleKey(workflow_template_id),
       { pattern: args.schedule },
       {
         name: "my-job-name",
