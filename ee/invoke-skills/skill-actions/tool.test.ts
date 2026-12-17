@@ -564,6 +564,12 @@ describe("request actions", () => {
     });
   });
 
+  test("the tool call's abort signal reaches the sender, so a stopped chat stops the call", async () => {
+    const stop = new AbortController();
+    await (make() as any).tool.execute({ skill: "hub", action: "find", inputs: { email: "a" }, user: { id: 1 }, req: {} }, { abortSignal: stop.signal });
+    expect(send.mock.calls[0][0].signal).toBe(stop.signal);
+  });
+
   test("an answer the sender refuses comes back as skill_request_refused", async () => {
     send.mockResolvedValueOnce({ ok: false, reason: "waiting", message: "This action has not been reviewed yet." });
     const r = await exec(make(), { skill: "hub", action: "find", inputs: { email: "a@b.example" } });
@@ -908,6 +914,17 @@ actions:
     skillRow = { ...skillRow, request_approvals: await approve() };
     expect(await call(snap)).toEqual(CHANGED);
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  test("the sender passes the signal on to the send", async () => {
+    skillRow = { id: "id-hub", name: "hub", current_version: 3, request_approvals: await approve() };
+    const snap = await snapshot();
+    const send = jest.fn(async () => ({ ok: true, status: 200, text: "", truncated: false }));
+    const stop = new AbortController();
+    await createFreshRequestSender({ getDb: async () => db, store, send: send as any })({
+      skill: snap.skill, actionName: "find", action: snap.actions.find!, inputs: { email: "a" }, signal: stop.signal,
+    });
+    expect((send.mock.calls[0] as any)[0].signal).toBe(stop.signal);
   });
 
   test("a skill or action that is gone is refused in plain words and nothing is sent", async () => {

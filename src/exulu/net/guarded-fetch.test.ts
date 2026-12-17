@@ -132,6 +132,48 @@ describe("guardedFetch", () => {
     expect(error).toBeInstanceOf(GuardedFetchError);
     expect(error.message).toMatch(/too long/i);
   });
+
+  it("a caller's signal stops the whole call, mapped to a plain 'stopped' error", async () => {
+    const lookup = lookupFor({ "example.com": PUBLIC });
+    // aborted while the request is open
+    let seen: AbortSignal | undefined;
+    const hanging: RequestImpl = ({ signal }) => {
+      seen = signal;
+      return new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted"))));
+    };
+    const stop = new AbortController();
+    const pending = guardedFetch("https://example.com/", { lookup, requestImpl: hanging, signal: stop.signal }).catch((e) => e);
+    await new Promise((r) => setImmediate(r));
+    stop.abort();
+    const error = await pending;
+    expect(error).toBeInstanceOf(GuardedFetchError);
+    expect(error.message).toBe("The request was stopped.");
+    expect(seen?.aborted).toBe(true);
+    // aborted while the body is read (a body that never ends)
+    const endless: RequestImpl = async () => ({
+      status: 200,
+      headers: {},
+      body: (async function* () {
+        yield Buffer.from("a");
+        await new Promise(() => {});
+      })(),
+    });
+    const stop2 = new AbortController();
+    const reading = guardedFetch("https://example.com/", { lookup, requestImpl: endless, signal: stop2.signal }).catch((e) => e);
+    await new Promise((r) => setImmediate(r));
+    stop2.abort();
+    expect((await reading).message).toBe("The request was stopped.");
+    // already aborted: nothing is sent
+    const requestImpl = jest.fn();
+    const before = await guardedFetch("https://example.com/", { lookup, requestImpl, signal: AbortSignal.abort() }).catch((e) => e);
+    expect(before.message).toBe("The request was stopped.");
+    expect(requestImpl).not.toHaveBeenCalled();
+  });
+
+  it("a signal that never fires changes nothing", async () => {
+    const res = await guardedFetch("https://example.com/", { lookup: lookupFor({ "example.com": PUBLIC }), requestImpl: async () => ok(), signal: new AbortController().signal });
+    expect(res.body.toString()).toBe("hello");
+  });
 });
 
 describe("guardedFetch method, headers and body", () => {

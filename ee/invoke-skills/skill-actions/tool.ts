@@ -81,6 +81,8 @@ export type SendSkillRequest = (args: {
   action: RequestAction;
   inputs: Record<string, string>;
   user?: User;
+  /** The tool call's abort signal: a stopped chat stops the call. */
+  signal?: AbortSignal;
 }) => Promise<SendSkillRequestOutcome>;
 
 /**
@@ -119,6 +121,7 @@ export const createFreshRequestSender = (deps: {
     user: args.user,
     agent: deps.agent,
     audit: deps.audit,
+    ...(args.signal ? { signal: args.signal } : {}),
   });
 };
 
@@ -240,8 +243,9 @@ export const createRunSkillActionTool = (deps: {
       if (changingActions !== "ask") return false;
       return requestActionOf(input)?.request.changesData === true;
     },
-    execute: async (params: any) => {
+    execute: async (params: any, options?: { abortSignal?: unknown }) => {
       const refuse = (message: string) => ({ result: `Not run: ${message}` });
+      const signal = options?.abortSignal instanceof AbortSignal ? options.abortSignal : undefined;
       const skillName = params?.skill;
       const actionName = params?.action;
 
@@ -302,6 +306,7 @@ export const createRunSkillActionTool = (deps: {
           action,
           inputs,
           user: params?.user,
+          ...(signal ? { signal } : {}),
         });
         return outcome.ok
           ? {

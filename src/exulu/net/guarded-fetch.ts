@@ -39,6 +39,7 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const IGNORED_CALLER_HEADERS = new Set(["host", "content-length", "transfer-encoding", "connection"]);
 const METHOD_PATTERN = /^[A-Za-z]+$/;
 const USER_AGENT = "Mozilla/5.0 (compatible; PageReader/1.0)";
+const STOPPED_MESSAGE = "The request was stopped.";
 
 /** Connects to an address that was already checked; the URL's host name stays in Host and TLS. */
 export const defaultRequestImpl: RequestImpl = ({ url, address, family, signal, method, headers: callerHeaders, body: requestBody }) =>
@@ -133,6 +134,8 @@ export const guardedFetch = async (
     body?: string;
     /** Default true. When false, a 3xx answer is returned with `redirectedTo` instead of being followed. */
     followRedirects?: boolean;
+    /** The caller's stop (a stopped chat): aborts the whole call like the timeout does. */
+    signal?: AbortSignal;
   } = {},
 ): Promise<GuardedResponse> => {
   const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
@@ -153,8 +156,15 @@ export const guardedFetch = async (
     (method === "GET" || method === "HEAD") &&
     opts.body === undefined &&
     Object.keys(opts.headers ?? {}).length === 0;
+  if (opts.signal?.aborted) throw new GuardedFetchError(STOPPED_MESSAGE);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  let stopped = false;
+  const onStop = () => {
+    stopped = true;
+    controller.abort();
+  };
+  opts.signal?.addEventListener("abort", onStop, { once: true });
   // Rejects when the whole-call timeout fires, whatever the awaited work is doing.
   const timedOut = new Promise<never>((_, reject) => {
     controller.signal.addEventListener("abort", () => reject(new Error("timeout")), { once: true });
@@ -234,6 +244,7 @@ export const guardedFetch = async (
     }
   } catch (error) {
     if (error instanceof BlockedAddressError || error instanceof GuardedFetchError) throw error;
+    if (stopped) throw new GuardedFetchError(STOPPED_MESSAGE);
     if (controller.signal.aborted) throw new GuardedFetchError("The page took too long to respond.");
     if (error instanceof Error && error.message === ADDRESS_NOT_FOUND_MESSAGE) {
       throw new GuardedFetchError(error.message);
@@ -241,6 +252,7 @@ export const guardedFetch = async (
     throw new GuardedFetchError("The page could not be loaded.");
   } finally {
     clearTimeout(timer);
+    opts.signal?.removeEventListener("abort", onStop);
     controller.abort();
   }
 };

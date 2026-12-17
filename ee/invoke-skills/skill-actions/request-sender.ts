@@ -18,6 +18,20 @@ export type RequestOutcome =
     };
 
 const READ_LIMIT_BYTES = 2 * 1024 * 1024;
+/** What a request action asks for unless its definition declares an Accept header: only JSON and text are read. */
+const DEFAULT_ACCEPT = "application/json, text/plain;q=0.9";
+/** The sender's own User-Agent (not the page reader's browser-like one), unless the definition declares one. */
+const DEFAULT_USER_AGENT = "SkillRequest/1.0";
+
+/** The rendered headers plus the sender's defaults for Accept and User-Agent; a declared header (any case) wins. */
+const withDefaultHeaders = (headers: Record<string, string>): Record<string, string> => {
+  const declared = new Set(Object.keys(headers).map((h) => h.toLowerCase()));
+  return {
+    ...(declared.has("accept") ? {} : { Accept: DEFAULT_ACCEPT }),
+    ...(declared.has("user-agent") ? {} : { "User-Agent": DEFAULT_USER_AGENT }),
+    ...headers,
+  };
+};
 const REMOVED = "[key removed]";
 
 const escapeRegExp = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -252,6 +266,8 @@ export const sendRequestAction = async (input: {
   agent?: { id: string; name?: string };
   fetchImpl?: typeof guardedFetch;
   audit?: (event: SkillRequestAuditEvent) => void;
+  /** The tool call's abort signal: a stopped chat stops the call. */
+  signal?: AbortSignal;
 }): Promise<RequestOutcome> => {
   const { db, skill, actionName, action } = input;
   const def = action.request;
@@ -315,11 +331,12 @@ export const sendRequestAction = async (input: {
       try {
         response = await (input.fetchImpl ?? guardedFetch)(rendered.url, {
           method: rendered.method,
-          headers: rendered.headers,
+          headers: withDefaultHeaders(rendered.headers),
           body: rendered.body,
           followRedirects: false,
           timeoutMs: action.timeoutSeconds * 1000,
           maxBytes: READ_LIMIT_BYTES,
+          ...(input.signal ? { signal: input.signal } : {}),
         });
       } catch (e) {
         if (e instanceof BlockedAddressError) return fail("blocked", safe(e.message));

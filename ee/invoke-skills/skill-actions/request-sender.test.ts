@@ -253,6 +253,43 @@ describe("sendRequestAction", () => {
     expect(echoed.text).toContain("[key removed]");
   });
 
+  it("sends its own Accept and a neutral User-Agent, never the page reader's; a declared Accept or User-Agent wins", async () => {
+    const { promise, fetchImpl } = run();
+    await promise;
+    const headers = fetchImpl.mock.calls[0][1].headers;
+    expect(headers.Accept).toBe("application/json, text/plain;q=0.9");
+    expect(headers["User-Agent"]).toMatch(/\S/);
+    expect(headers["User-Agent"]).not.toMatch(/Mozilla|PageReader/);
+    const def = requestDef({ headers: { Authorization: "Bearer {{key:EXAMPLE_TOKEN}}", accept: "application/vnd.api+json", "user-agent": "my-app/2" } });
+    const own = run({ act: action({}, def) });
+    await own.promise;
+    const sent = own.fetchImpl.mock.calls[0][1].headers;
+    expect(sent.accept).toBe("application/vnd.api+json");
+    expect(sent["user-agent"]).toBe("my-app/2");
+    expect(Object.keys(sent).filter((k) => k.toLowerCase() === "accept")).toHaveLength(1);
+    expect(Object.keys(sent).filter((k) => k.toLowerCase() === "user-agent")).toHaveLength(1);
+  });
+
+  it("passes the caller's stop signal to the fetch, and a stopped call answers failed in plain words", async () => {
+    const stop = new AbortController();
+    const fetchImpl = jest.fn(async () => {
+      throw new GuardedFetchError("The request was stopped.");
+    });
+    const act = action();
+    const { db } = makeDb({ approvals: approvalsFor(act.request) });
+    const out: any = await sendRequestAction({
+      db,
+      skill: { id: "sk-1", name: "Search", version: 3, request_approvals: approvalsFor(act.request) },
+      actionName: "lookup",
+      action: act,
+      inputs: { term: "pump" },
+      fetchImpl: fetchImpl as any,
+      signal: stop.signal,
+    });
+    expect((fetchImpl.mock.calls[0] as any)[1].signal).toBe(stop.signal);
+    expect(out).toEqual({ ok: false, reason: "failed", message: "The request was stopped." });
+  });
+
   it("xml is refused, text/xml stays allowed", async () => {
     const xml: any = await run({ fetchImpl: jest.fn(async () => answer("<a/>", { contentType: "application/xml" })) }).promise;
     expect(xml.reason).toBe("failed");
