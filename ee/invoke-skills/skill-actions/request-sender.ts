@@ -4,7 +4,7 @@ import { guardedFetch, GuardedFetchError } from "@SRC/exulu/net/guarded-fetch";
 import { BlockedAddressError } from "@SRC/exulu/net/public-address";
 import type { AuditSkillRequestInput } from "@SRC/exulu/audit/event";
 import { evaluateAction, loadApprovedHosts, parseApprovals, storedKeyNames } from "./approvals";
-import { renderRequest, requestHost, requestKeyNames, RequestTemplateError } from "./request";
+import { renderRequest, requestHost, requestKeyNames, requestPath, RequestTemplateError } from "./request";
 import type { ResultRules, SkillAction } from "./schema";
 
 export type SkillRequestAuditEvent = AuditSkillRequestInput;
@@ -263,7 +263,7 @@ export const sendRequestAction = async (input: {
   const meta: { host: string; method: string; path: string; httpStatus?: number } = {
     host: "",
     method: def.method,
-    path: (/^https:\/\/[^/?#]*([^?#]*)/.exec(def.url)?.[1] || "/"),
+    path: requestPath(def),
   };
   try {
     meta.host = requestHost(def);

@@ -6,7 +6,10 @@
  *  - skill_request_hosts: hosts a skill's request actions may call (ee/invoke-skills).
  *  - sidekick_settings: the Sidekick's own settings (ee/sidekick/settings.ts).
  */
-export const PROTECTED_CONFIG_KEYS: readonly string[] = ["skill_request_hosts", "sidekick_settings"];
+/** The row of hosts a skill's request actions may call; owned by ee/invoke-skills/skill-actions/approvals.ts. */
+export const SKILL_REQUEST_HOSTS_KEY = "skill_request_hosts";
+
+export const PROTECTED_CONFIG_KEYS: readonly string[] = [SKILL_REQUEST_HOSTS_KEY, "sidekick_settings"];
 
 export const isProtectedConfigKey = (key: unknown): boolean =>
   typeof key === "string" && PROTECTED_CONFIG_KEYS.includes(key);

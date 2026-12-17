@@ -16,7 +16,7 @@ import {
   type SkillRequestApprovals,
 } from "./approvals";
 import { loadRequestActions, type SkillFileStore } from "./load";
-import { fingerprintRequest, requestKeyNames } from "./request";
+import { fingerprintRequest, requestKeyNames, requestPath } from "./request";
 import { parseActionsYaml, type RequestDefinition, type SkillAction } from "./schema";
 
 /**
@@ -33,7 +33,7 @@ export const displayFields = (
 ): { fingerprint: string; description: string; path: string } => ({
   fingerprint: fingerprintRequest(def),
   description,
-  path: /^https:\/\/[^/?#]*([^?#]*)/.exec(def.url)?.[1] || "/",
+  path: requestPath(def),
 });
 
 export type RequestReview = {

@@ -84,6 +84,13 @@ const urlOf = (template: string): URL => {
   }
 };
 
+/**
+ * The URL's path as written in the definition: placeholders unrendered, no query string or
+ * fragment ("/" when empty). Safe to show and to audit: it can carry no input or key value.
+ */
+export const requestPath = (def: Pick<RequestDefinition, "url">): string =>
+  /^https:\/\/[^/?#]*([^?#]*)/.exec(def.url)?.[1] || "/";
+
 /** The lower-cased host name the definition calls. */
 export const requestHost = (def: RequestDefinition): string => urlOf(def.url).hostname.toLowerCase();
 

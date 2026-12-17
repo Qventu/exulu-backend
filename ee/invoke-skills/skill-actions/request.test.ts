@@ -4,6 +4,7 @@ import {
   renderRequest,
   requestHost,
   requestKeyNames,
+  requestPath,
   RequestTemplateError,
 } from "./request";
 
@@ -241,6 +242,15 @@ describe("fingerprintRequest", () => {
     expect(fingerprintRequest({ ...base, body: { x: [1, 2] } })).not.toBe(
       fingerprintRequest({ ...base, body: { x: [2, 1] } }),
     );
+  });
+});
+
+describe("requestPath", () => {
+  it("is the path as written, without query or fragment, and / when empty", () => {
+    expect(requestPath(def())).toBe("/v1/items/{{input:id}}");
+    expect(requestPath(def({ url: "https://api.example.com/a/b?x={{key:K}}#f" }))).toBe("/a/b");
+    expect(requestPath(def({ url: "https://api.example.com" }))).toBe("/");
+    expect(requestPath(def({ url: "https://api.example.com?x=1" }))).toBe("/");
   });
 });
 

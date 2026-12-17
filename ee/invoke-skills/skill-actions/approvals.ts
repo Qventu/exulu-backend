@@ -7,12 +7,13 @@
  * with the skill row locked.
  */
 import type { User } from "@EXULU_TYPES/models/user";
+import { SKILL_REQUEST_HOSTS_KEY } from "@SRC/exulu/protected-config-keys";
 import { canWriteVariables } from "@SRC/exulu/variable-rights";
 
 import { fingerprintRequest, requestHost, requestKeyNames } from "./request";
 import type { RequestDefinition } from "./schema";
 
-export const REQUEST_HOSTS_KEY = "skill_request_hosts";
+export const REQUEST_HOSTS_KEY = SKILL_REQUEST_HOSTS_KEY;
 
 export type Stamp = { by: string; at: string };
 export type ApprovedHost = { host: string } & Stamp;
