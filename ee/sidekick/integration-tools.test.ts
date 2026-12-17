@@ -1,0 +1,320 @@
+jest.mock("@SRC/postgres/client", () => ({ postgresClient: jest.fn(async () => ({ db: {} })) }));
+jest.mock("@SRC/skills/skill-access", () => ({ canAccessSkill: jest.fn(), resolveSkillByName: jest.fn(), filterReadableSkills: jest.fn() }));
+jest.mock("@EE/invoke-skills/skill-actions/load", () => ({
+  loadRequestActions: jest.fn(),
+  reloadRequestAction: jest.fn(),
+  s3SkillFileStore: jest.fn(() => ({ head: jest.fn(), get: jest.fn() })),
+}));
+jest.mock("@EE/invoke-skills/skill-actions/review-summary", () => ({
+  ...jest.requireActual("@EE/invoke-skills/skill-actions/review-summary"),
+  evaluateDefinitions: jest.fn(),
+}));
+jest.mock("@EE/invoke-skills/skill-actions/approvals", () => ({
+  ...jest.requireActual("@EE/invoke-skills/skill-actions/approvals"),
+  saveReview: jest.fn(),
+}));
+jest.mock("@EE/invoke-skills/skill-actions/request-sender", () => ({ sendRequestAction: jest.fn() }));
+
+import type { User } from "@EXULU_TYPES/models/user";
+import { ReviewChangedError, saveReview } from "@EE/invoke-skills/skill-actions/approvals";
+import { loadRequestActions, reloadRequestAction } from "@EE/invoke-skills/skill-actions/load";
+import { fingerprintRequest } from "@EE/invoke-skills/skill-actions/request";
+import { sendRequestAction } from "@EE/invoke-skills/skill-actions/request-sender";
+import { evaluateDefinitions } from "@EE/invoke-skills/skill-actions/review-summary";
+import { canAccessSkill, filterReadableSkills, resolveSkillByName } from "@SRC/skills/skill-access";
+
+import { createSidekickIntegrationTools } from "./integration-tools";
+
+const SECRET = "sk-live-VALUE-123";
+const makeUser = (extra: Partial<User> = {}, variables?: "read" | "write"): User =>
+  ({ id: 7, email: "a@example.com", role: { id: "r", name: "editor", ...(variables ? { variables } : {}) }, ...extra }) as User;
+const superAdmin = makeUser({ super_admin: true });
+const keyManager = makeUser({}, "write");
+const nobody = makeUser();
+const opts = { toolCallId: "call-1", messages: [] };
+const exec = (tool: any, input: unknown = {}) => tool.tool.execute(input, opts);
+
+const reqDef = (over: Record<string, unknown> = {}) => ({
+  method: "GET",
+  url: "https://api.example.com/items",
+  headers: { Authorization: "Bearer {{key:CRM_KEY}}" },
+  query: {},
+  ...over,
+});
+const request = (over: Record<string, unknown> = {}) => ({ kind: "request", request: reqDef(over) });
+
+const state = (action: string, over: Record<string, unknown> = {}) => ({
+  action,
+  method: "GET",
+  host: "api.example.com",
+  changesData: false,
+  hostApproved: false,
+  definitionApproved: false,
+  keys: [{ name: "CRM_KEY", granted: false, stored: true }],
+  ready: false,
+  ...over,
+});
+const readyState = (action: string) =>
+  state(action, { hostApproved: true, definitionApproved: true, keys: [{ name: "CRM_KEY", granted: true, stored: true }], ready: true });
+
+const rows: any[] = [
+  { id: "11111111-1111-1111-1111-111111111111", name: "crm", current_version: 2, request_approvals: { actions: {}, asked: { by: "3", at: "2026-12-01T00:00:00.000Z" } } },
+  { id: "22222222-2222-2222-2222-222222222222", name: "ready-one", current_version: 1, request_approvals: null },
+  { id: "33333333-3333-3333-3333-333333333333", name: "hidden", current_version: 1, request_approvals: null },
+  { id: "44444444-4444-4444-4444-444444444444", name: "plain", current_version: 1, request_approvals: null },
+];
+const makeDb = () => {
+  const db: any = (_table: string) => ({
+    select: async () => rows,
+    where: (c: any) => ({ first: async () => rows.find((r) => Object.entries(c).every(([k, v]) => r[k] === v)) }),
+  });
+  return db;
+};
+
+const loaded = (r: any, actions: Record<string, any>) => ({
+  skill: { id: r.id, name: r.name, version: r.current_version, request_approvals: r.request_approvals },
+  actions,
+});
+
+const build = (user: User | undefined = superAdmin, deps: Record<string, unknown> = {}) => {
+  const [list, decide, test] = createSidekickIntegrationTools({ user, getDb: async () => makeDb(), store: {} as any, ...deps });
+  return { list, decide, test };
+};
+
+const crmActions = { read_items: request(), add_item: request({ method: "POST", changesData: true }) };
+const crmFingerprints = { read_items: fingerprintRequest(reqDef() as any), add_item: fingerprintRequest(reqDef({ method: "POST", changesData: true }) as any) };
+
+beforeEach(() => {
+  jest.resetAllMocks();
+  (resolveSkillByName as jest.Mock).mockImplementation(async (db: any, name: string) => (await db("skills").where({ name }).first()) ?? null);
+  (filterReadableSkills as jest.Mock).mockImplementation(async (db: any, skills: any[], user: any) => {
+    const out: any[] = [];
+    for (const s of skills) if (await (canAccessSkill as jest.Mock)(db, s, "read", user)) out.push(s);
+    return out;
+  });
+  (canAccessSkill as jest.Mock).mockImplementation(async (_db, skill) => skill.name !== "hidden");
+  (loadRequestActions as jest.Mock).mockImplementation(async (skills: any[]) => {
+    const out: any = {};
+    for (const s of skills) {
+      if (s.name === "crm") out.crm = loaded(s, crmActions);
+      if (s.name === "ready-one") out["ready-one"] = loaded(s, { ping: request() });
+      if (s.name === "hidden") out.hidden = loaded(s, { ping: request() });
+    }
+    return out;
+  });
+  (evaluateDefinitions as jest.Mock).mockImplementation(async (_db, defs: any, approvals: any) =>
+    Object.keys(defs).map((n) => (approvals?.__ready ? readyState(n) : state(n))),
+  );
+});
+
+describe("sidekick_integration_requests", () => {
+  it("needs no approval and lists waiting skills with fingerprints, hiding ready ones and unreadable ones", async () => {
+    const { list } = build();
+    expect(list.id).toBe("sidekick_integration_requests");
+    expect(list.needsApproval).toBe(false);
+    (evaluateDefinitions as jest.Mock).mockImplementation(async (_db, defs: any, _a: any) => {
+      const ready = Object.keys(defs).includes("ping");
+      return Object.keys(defs).map((n) => (ready ? readyState(n) : state(n)));
+    });
+    const out: any = await exec(list);
+    expect(out.type).toBe("sidekick_integration_requests");
+    expect(out.skills).toHaveLength(1);
+    const s = out.skills[0];
+    expect(s.skill).toEqual({ id: rows[0].id, name: "crm", version: 2 });
+    expect(s.actions.map((a: any) => a.action)).toEqual(["read_items", "add_item"]);
+    expect(s.fingerprints).toEqual(crmFingerprints);
+    expect(s.asked).toEqual({ by: "3", at: "2026-12-01T00:00:00.000Z" });
+    expect(s.can_decide).toEqual({ hosts: true, keys: true });
+    expect(out.result).toContain("crm");
+    expect(out.result).not.toContain("hidden");
+  });
+
+  it("leaves asked out when the skill has no stamp, and says so when nothing waits", async () => {
+    const { list } = build(nobody);
+    (evaluateDefinitions as jest.Mock).mockImplementation(async (_db, defs: any) => Object.keys(defs).map((n) => readyState(n)));
+    const out: any = await exec(list);
+    expect(out.skills).toEqual([]);
+    expect(out.result).toMatch(/nothing is waiting/i);
+  });
+
+  it("reports can_decide for a person without approval rights", async () => {
+    const { list } = build(nobody);
+    const out: any = await exec(list);
+    expect(out.skills[0].can_decide).toEqual({ hosts: false, keys: false });
+    expect(out.skills.find((s: any) => s.skill.name === "ready-one")?.asked).toBeUndefined();
+  });
+
+  it("answers an error when file storage is not set up", async () => {
+    const { list } = build(superAdmin, { store: undefined, config: {} });
+    const out: any = await exec(list);
+    expect(out.type).toBe("sidekick_error");
+  });
+});
+
+describe("sidekick_integration_decide", () => {
+  const input = (over: Record<string, unknown> = {}) => ({ skill: "crm", decision: "allow", fingerprints: crmFingerprints, ...over });
+  const afterReview = [readyState("read_items"), readyState("add_item")];
+
+  it("asks for approval when the person can approve at least one kind, answer stable and input-independent", async () => {
+    for (const [user, expected] of [[superAdmin, true], [keyManager, true], [nobody, false], [undefined, false]] as const) {
+      const [, decide] = createSidekickIntegrationTools({ user: user as any, getDb: async () => makeDb(), store: {} as any });
+      expect(decide.needsApproval).toBe(true);
+      expect(await decide.needsApprovalFn!(input(), opts)).toBe(expected);
+      expect(await decide.needsApprovalFn!({}, opts)).toBe(expected);
+    }
+  });
+
+  it("a person who can approve nothing gets no_access and nothing is read or saved", async () => {
+    const { decide } = build(nobody);
+    expect(await exec(decide, input())).toEqual({
+      type: "sidekick_no_access",
+      result: "You cannot approve this. A super admin can approve new addresses; a person who may manage keys can grant keys.",
+    });
+    expect(saveReview).not.toHaveBeenCalled();
+  });
+
+  it("deny changes nothing", async () => {
+    const { decide } = build();
+    const out: any = await exec(decide, input({ decision: "deny" }));
+    expect(out.type).toBe("sidekick_unchanged");
+    expect(out.result).toEqual(expect.any(String));
+    expect(saveReview).not.toHaveBeenCalled();
+  });
+
+  it("a skill that does not exist, or one the person cannot read, gives the same answer", async () => {
+    const { decide } = build();
+    const missing: any = await exec(decide, input({ skill: "nope" }));
+    const hidden: any = await exec(decide, input({ skill: "hidden" }));
+    expect(missing.result).toBe("No skill with that name or id was found.");
+    expect(hidden).toEqual(missing);
+    expect(saveReview).not.toHaveBeenCalled();
+  });
+
+  it("allow by a super admin saves the review of the current definitions bound to the shown fingerprints", async () => {
+    const { decide } = build();
+    (saveReview as jest.Mock).mockResolvedValue(afterReview);
+    const out: any = await exec(decide, input({ skill: rows[0].id }));
+    const call = (saveReview as jest.Mock).mock.calls[0];
+    expect(call[1].skillId).toBe(rows[0].id);
+    expect(call[1].user).toBe(superAdmin);
+    expect(call[1].expected).toEqual(crmFingerprints);
+    expect(Object.keys(call[1].defs)).toEqual(["read_items", "add_item"]);
+    expect(out).toMatchObject({
+      type: "sidekick_changed",
+      action: "updated",
+      resource: { type: "skill", id: rows[0].id, label: "crm" },
+      changed: ["hosts", "keys", "definitions"],
+      requests: { actions: afterReview, approver: { hosts: true, keys: true }, waiting: { hosts: [], keys: [] } },
+    });
+    expect(typeof out.result).toBe("string");
+  });
+
+  it("a key manager approves keys and the result says what still waits for whom", async () => {
+    const { decide } = build(keyManager);
+    const after = [state("read_items", { definitionApproved: true, keys: [{ name: "CRM_KEY", granted: true, stored: true }] }), state("add_item", { definitionApproved: true, keys: [{ name: "CRM_KEY", granted: true, stored: true }] })];
+    (saveReview as jest.Mock).mockResolvedValue(after);
+    const out: any = await exec(decide, input());
+    expect(out.changed).toEqual(["keys", "definitions"]);
+    expect(out.requests.waiting).toEqual({ hosts: ["api.example.com"], keys: [] });
+    expect(out.result).toContain("api.example.com");
+    expect(out.result).toMatch(/super admin/i);
+  });
+
+  it("when the skill changed after it was shown it changes nothing", async () => {
+    const { decide } = build();
+    (saveReview as jest.Mock).mockRejectedValue(new ReviewChangedError());
+    const out: any = await exec(decide, input({ fingerprints: { read_items: "old" } }));
+    expect(out).toEqual({
+      type: "sidekick_changed_meanwhile",
+      result: "This skill changed after it was shown. Look at it again before approving.",
+    });
+  });
+
+  it("a skill without request actions answers an error", async () => {
+    const { decide } = build();
+    const out: any = await exec(decide, input({ skill: "plain" }));
+    expect(out.type).toBe("sidekick_error");
+    expect(saveReview).not.toHaveBeenCalled();
+  });
+});
+
+describe("sidekick_integration_test", () => {
+  const fresh = (over: Record<string, unknown> = {}) => ({
+    ok: true,
+    skill: { id: rows[0].id, name: "crm", version: 2, request_approvals: null },
+    action: request(over),
+  });
+  const input = (over: Record<string, unknown> = {}) => ({ skill: "crm", action: "read_items", inputs: { q: "x" }, ...over });
+
+  it("needs no approval and runs a read-only action as the person, without an agent", async () => {
+    const { test } = build();
+    expect(test.id).toBe("sidekick_integration_test");
+    expect(test.needsApproval).toBe(false);
+    (reloadRequestAction as jest.Mock).mockResolvedValue(fresh());
+    (sendRequestAction as jest.Mock).mockResolvedValue({ ok: true, status: 200, text: '{"items":[1]}', truncated: false });
+    const out: any = await exec(test, input());
+    const call = (sendRequestAction as jest.Mock).mock.calls[0][0];
+    expect(call.user).toBe(superAdmin);
+    expect(call.agent).toBeUndefined();
+    expect(call.actionName).toBe("read_items");
+    expect(call.inputs).toEqual({ q: "x" });
+    expect(out).toMatchObject({ type: "sidekick_integration_test", status: 200, truncated: false });
+    expect(out.result).toContain('{"items":[1]}');
+  });
+
+  it("refuses an action that changes data", async () => {
+    const { test } = build();
+    (reloadRequestAction as jest.Mock).mockResolvedValue(fresh({ method: "POST", changesData: true }));
+    const out: any = await exec(test, input({ action: "add_item" }));
+    expect(out.result).toBe("Only read-only actions can be tested this way.");
+    expect(sendRequestAction).not.toHaveBeenCalled();
+    // a POST declared read-only may be tested
+    (reloadRequestAction as jest.Mock).mockResolvedValue(fresh({ method: "POST", changesData: false }));
+    (sendRequestAction as jest.Mock).mockResolvedValue({ ok: true, status: 200, text: "ok", truncated: false });
+    expect(((await exec(test, input())) as any).type).toBe("sidekick_integration_test");
+  });
+
+  it("refuses a skill the person cannot edit", async () => {
+    const { test } = build();
+    (canAccessSkill as jest.Mock).mockImplementation(async (_d, _s, right) => right === "read");
+    const out: any = await exec(test, input());
+    expect(out.type).toBe("sidekick_no_access");
+    expect(sendRequestAction).not.toHaveBeenCalled();
+  });
+
+  it("a skill that does not exist gives the not-found text", async () => {
+    const { test } = build();
+    expect(((await exec(test, input({ skill: "nope" }))) as any).result).toBe("No skill with that name or id was found.");
+  });
+
+  it("passes the waiting message on when the action is still waiting", async () => {
+    const { test } = build();
+    (reloadRequestAction as jest.Mock).mockResolvedValue(fresh());
+    (sendRequestAction as jest.Mock).mockResolvedValue({ ok: false, reason: "waiting", message: "The address api.example.com has not been approved yet." });
+    const out: any = await exec(test, input());
+    expect(out.type).toBe("sidekick_error");
+    expect(out.result).toContain("has not been approved yet");
+  });
+
+  it("answers the reload message when the action is gone", async () => {
+    const { test } = build();
+    (reloadRequestAction as jest.Mock).mockResolvedValue({ ok: false, message: 'The action "read_items" is no longer part of the skill\'s current version.' });
+    expect(((await exec(test, input())) as any).type).toBe("sidekick_error");
+  });
+});
+
+describe("no key value in any output", () => {
+  it("the outputs of all three tools carry key names at most", async () => {
+    const { list, decide, test } = build();
+    (saveReview as jest.Mock).mockResolvedValue([readyState("read_items"), readyState("add_item")]);
+    (reloadRequestAction as jest.Mock).mockResolvedValue({ ok: true, skill: { id: rows[0].id, name: "crm", version: 2 }, action: request() });
+    (sendRequestAction as jest.Mock).mockResolvedValue({ ok: true, status: 200, text: "fine", truncated: false });
+    const outs = [
+      await exec(list),
+      await exec(decide, { skill: "crm", decision: "allow", fingerprints: crmFingerprints }),
+      await exec(test, { skill: "crm", action: "read_items" }),
+    ];
+    expect(JSON.stringify(outs)).not.toContain(SECRET);
+    expect(JSON.stringify(outs)).toContain("CRM_KEY");
+  });
+});

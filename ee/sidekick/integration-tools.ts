@@ -1,0 +1,287 @@
+/**
+ * The Sidekick's tools for a skill's request actions (HTTPS calls the backend sends with a
+ * stored key): what is waiting for approval, a decision by the right person (behind an
+ * approval card), and one read-only test call. A key's value is never read here: the
+ * outputs carry key NAMES and states only.
+ */
+import { z } from "zod";
+
+import type { User } from "@EXULU_TYPES/models/user";
+import {
+  approverRights,
+  parseApprovals,
+  ReviewChangedError,
+  saveReview,
+  type ActionState,
+  type Stamp,
+} from "@EE/invoke-skills/skill-actions/approvals";
+import {
+  loadRequestActions,
+  reloadRequestAction,
+  s3SkillFileStore,
+  type RequestAction,
+  type SkillFileStore,
+} from "@EE/invoke-skills/skill-actions/load";
+import { fingerprintRequest } from "@EE/invoke-skills/skill-actions/request";
+import { sendRequestAction, type SkillRequestAuditEvent } from "@EE/invoke-skills/skill-actions/request-sender";
+import {
+  evaluateDefinitions,
+  reviewSentences,
+  summarizeReview,
+  type RequestReview,
+} from "@EE/invoke-skills/skill-actions/review-summary";
+import { RUN_SKILL_ACTION_TOOL_ID } from "@EE/invoke-skills/skill-actions/tool";
+import type { ExuluConfig } from "@SRC/exulu/app/index";
+import { buildSkillRequestEvent } from "@SRC/exulu/audit/emitters/skill-request";
+import { getAuditLogger } from "@SRC/exulu/audit/logger";
+import { ExuluTool } from "@SRC/exulu/tool";
+import { postgresClient } from "@SRC/postgres/client";
+import { canAccessSkill, filterReadableSkills, resolveSkillByName } from "@SRC/skills/skill-access";
+
+import { opError, opNoAccess } from "./op-output";
+
+export type SidekickIntegrationOutput =
+  | {
+      type: "sidekick_integration_requests";
+      skills: Array<{
+        skill: { id: string; name: string; version: number };
+        actions: ActionState[];
+        /** Each action's current fingerprint: the approval is bound to these. */
+        fingerprints: Record<string, string>;
+        asked?: Stamp;
+        can_decide: { hosts: boolean; keys: boolean };
+      }>;
+      result: string;
+    }
+  | {
+      type: "sidekick_changed";
+      action: "updated";
+      resource: { type: "skill"; id: string; label: string };
+      changed: Array<"hosts" | "keys" | "definitions">;
+      requests: RequestReview;
+      result: string;
+    }
+  | { type: "sidekick_unchanged"; result: string }
+  | { type: "sidekick_changed_meanwhile"; result: string }
+  | { type: "sidekick_integration_test"; status: number; truncated: boolean; result: string }
+  | { type: "sidekick_no_access"; result: string }
+  | { type: "sidekick_error"; result: string };
+
+export type SidekickIntegrationDeps = {
+  user?: User;
+  config?: ExuluConfig;
+  getDb?: () => Promise<any>;
+  store?: SkillFileStore;
+};
+
+const NO_ACCESS = "You cannot approve this. A super admin can approve new addresses; a person who may manage keys can grant keys.";
+const NOT_FOUND = "No skill with that name or id was found.";
+const CHANGED = "This skill changed after it was shown. Look at it again before approving.";
+const NO_STORAGE = "File storage is not set up on this instance, so the actions of a skill cannot be read.";
+const UUID = /^[0-9a-f-]{36}$/i;
+
+const canApproveSomething = (user?: User): boolean => {
+  const rights = approverRights(user);
+  return rights.hosts || rights.keys;
+};
+
+/** The parsed definition already applies the rule: GET never changes data, POST by default, the rest always. */
+const changesData = (action: RequestAction): boolean => action.request.changesData;
+
+const decideSchema = z.object({
+  skill: z.string().min(1).describe("The skill's name or id."),
+  decision: z.enum(["allow", "deny"]).describe("allow approves what you may approve; deny changes nothing."),
+  fingerprints: z
+    .record(z.string(), z.string())
+    .describe("Copy the `fingerprints` of this skill from sidekick_integration_requests, unchanged. They bind the approval to what the person was shown."),
+});
+type DecideInput = z.infer<typeof decideSchema>;
+
+const testSchema = z.object({
+  skill: z.string().min(1).describe("The skill's name or id."),
+  action: z.string().min(1).describe("The name of one of the skill's request actions."),
+  inputs: z.record(z.string(), z.string()).optional().describe("Values for the action's inputs."),
+});
+type TestInput = z.infer<typeof testSchema>;
+
+export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): ExuluTool[] => {
+  const user = deps.user;
+  const getDb = deps.getDb ?? (async () => (await postgresClient()).db);
+  const store: SkillFileStore | undefined = deps.store ?? (deps.config?.fileUploads ? s3SkillFileStore(deps.config) : undefined);
+
+  /** A skill by exact id, else by exact name (names are unique). */
+  const findSkill = async (db: any, ref: string): Promise<any | null> => {
+    const value = String(ref ?? "").trim();
+    if (!value) return null;
+    const byId = UUID.test(value) ? await db("skills").where({ id: value }).first() : null;
+    return byId ?? (await resolveSkillByName(db, value));
+  };
+
+  /** One skill's request definitions, read fresh from storage. */
+  const currentActions = async (row: any): Promise<Record<string, RequestAction>> => {
+    const loaded = await loadRequestActions([row], store as SkillFileStore);
+    return loaded[row.name]?.actions ?? {};
+  };
+
+  const listTool = new ExuluTool({
+    id: "sidekick_integration_requests",
+    name: "sidekick_integration_requests",
+    category: "sidekick",
+    type: "function",
+    config: [],
+    needsApproval: false,
+    description:
+      "List the skills you may read whose request actions (calls to another system with a stored key) are not ready to use yet, with what each one waits for and who can approve it. Use it when asked what is waiting for approval, and before sidekick_integration_decide: pass that skill's `fingerprints` on unchanged.",
+    inputSchema: z.object({}),
+    execute: async (): Promise<SidekickIntegrationOutput> => {
+      if (!store) return opError(NO_STORAGE);
+      try {
+        const db = await getDb();
+        const all: any[] = await db("skills").select("*");
+        const readable = await filterReadableSkills(db, all, user);
+        const loaded = await loadRequestActions(readable, store);
+        const rights = approverRights(user);
+        const skills: Array<Extract<SidekickIntegrationOutput, { type: "sidekick_integration_requests" }>["skills"][number]> = [];
+        for (const row of readable) {
+          const entry = loaded[row.name];
+          if (!entry) continue;
+          const approvals = parseApprovals(row.request_approvals);
+          const defs = Object.fromEntries(Object.entries(entry.actions).map(([n, a]) => [n, a.request]));
+          const actions = await evaluateDefinitions(db, defs, approvals);
+          if (actions.every((a) => a.ready)) continue;
+          skills.push({
+            skill: { id: row.id, name: row.name, version: entry.skill.version },
+            actions,
+            fingerprints: Object.fromEntries(Object.entries(defs).map(([n, d]) => [n, fingerprintRequest(d)])),
+            ...(approvals.asked ? { asked: approvals.asked } : {}),
+            can_decide: rights,
+          });
+        }
+        const result = skills.length
+          ? `${skills.length === 1 ? "1 skill has" : `${skills.length} skills have`} actions that are not ready yet: ${skills
+              .map((s) => s.skill.name)
+              .join(", ")}.`
+          : "Nothing is waiting: every action of the skills you can see is ready to use, or no skill has actions yet.";
+        return { type: "sidekick_integration_requests", skills, result };
+      } catch {
+        return opError("The skills could not be checked. Try again in a moment.");
+      }
+    },
+  });
+
+  const decideTool = new ExuluTool({
+    id: "sidekick_integration_decide",
+    name: "sidekick_integration_decide",
+    category: "sidekick",
+    type: "function",
+    config: [],
+    needsApproval: true,
+    // From the user's rights alone, never from the input: the answer is the same when the
+    // answered call is re-validated (approval-revalidation.ts). Without a right to approve
+    // anything there is no card and execute answers sidekick_no_access.
+    needsApprovalFn: async () => canApproveSomething(user),
+    description:
+      "Approve (decision allow) or turn down (deny) what waits on a skill's request actions. Approving applies only what the person may approve: a super admin approves new addresses, a person who may manage keys grants keys, and the definition is approved either way. Every approval is confirmed on a card. Take the skill and its `fingerprints` from sidekick_integration_requests; if the skill changed since, nothing is approved.",
+    inputSchema: decideSchema,
+    execute: async (params: DecideInput): Promise<SidekickIntegrationOutput> => {
+      if (!canApproveSomething(user)) return opNoAccess(NO_ACCESS);
+      if (!store) return opError(NO_STORAGE);
+      try {
+        const db = await getDb();
+        const row = await findSkill(db, params.skill);
+        if (!row || !(await canAccessSkill(db, row, "read", user))) return opError(NOT_FOUND);
+        if (params.decision === "deny") {
+          return { type: "sidekick_unchanged", result: `Nothing was approved. "${row.name}" stays as it was.` };
+        }
+        const requests = await currentActions(row);
+        const defs = Object.fromEntries(Object.entries(requests).map(([n, a]) => [n, a.request]));
+        if (Object.keys(defs).length === 0) return opError(`"${row.name}" has no request actions to approve.`);
+        const before = await evaluateDefinitions(db, defs, parseApprovals(row.request_approvals));
+        let after: ActionState[];
+        try {
+          after = await saveReview(db, { skillId: row.id, defs, user: user as User, expected: params.fingerprints });
+        } catch (e) {
+          if (e instanceof ReviewChangedError) return { type: "sidekick_changed_meanwhile", result: CHANGED };
+          throw e;
+        }
+        const was = (a: ActionState) => before.find((b) => b.action === a.action);
+        const changed: Array<"hosts" | "keys" | "definitions"> = [];
+        if (after.some((a) => a.hostApproved && !was(a)?.hostApproved)) changed.push("hosts");
+        const grants = (s?: ActionState) => s?.keys.filter((k) => k.granted).length ?? 0;
+        if (after.some((a) => grants(a) > grants(was(a)))) changed.push("keys");
+        if (after.some((a) => a.definitionApproved && !was(a)?.definitionApproved)) changed.push("definitions");
+        const review = summarizeReview(after, user) as RequestReview;
+        const sentences = reviewSentences(review);
+        if (changed.length === 0) {
+          return {
+            type: "sidekick_unchanged",
+            result: ["There was nothing you could approve here.", ...sentences].join(" "),
+          };
+        }
+        return {
+          type: "sidekick_changed",
+          action: "updated",
+          resource: { type: "skill", id: row.id, label: row.name },
+          changed,
+          requests: review,
+          result: [`The actions of "${row.name}" were reviewed.`, ...sentences].join(" "),
+        };
+      } catch {
+        return opError("The approval could not be saved. Nothing was changed; try again in a moment.");
+      }
+    },
+  });
+
+  const testTool = new ExuluTool({
+    id: "sidekick_integration_test",
+    name: "sidekick_integration_test",
+    category: "sidekick",
+    type: "function",
+    config: [],
+    needsApproval: false,
+    description:
+      "Make one test call of a skill's request action and show what came back. Only read-only actions can be tested this way, only for a skill the person may edit, and only once the action is approved. Never put a key into the inputs; the stored key is added by the backend.",
+    inputSchema: testSchema,
+    execute: async (params: TestInput): Promise<SidekickIntegrationOutput> => {
+      if (!store) return opError(NO_STORAGE);
+      try {
+        const db = await getDb();
+        const row = await findSkill(db, params.skill);
+        if (!row || !(await canAccessSkill(db, row, "read", user))) return opError(NOT_FOUND);
+        if (!(await canAccessSkill(db, row, "write", user))) {
+          return opNoAccess("You need to be allowed to edit this skill to test its actions.");
+        }
+        const fresh = await reloadRequestAction(db, store, row.id, params.action);
+        if (!fresh.ok) return opError(fresh.message);
+        if (changesData(fresh.action)) return opError("Only read-only actions can be tested this way.");
+        // Gated and shaped like the run_skill_action tool's own audit.
+        const logger = deps.config ? getAuditLogger(deps.config) : undefined;
+        const audit =
+          logger && logger.shouldAuditTool(RUN_SKILL_ACTION_TOOL_ID)
+            ? (event: SkillRequestAuditEvent) => logger.record(buildSkillRequestEvent(event))
+            : undefined;
+        const outcome = await sendRequestAction({
+          db,
+          skill: fresh.skill,
+          actionName: params.action,
+          action: fresh.action,
+          inputs: params.inputs ?? {},
+          user,
+          agent: undefined,
+          audit,
+        });
+        if (!outcome.ok) return opError(outcome.message);
+        return {
+          type: "sidekick_integration_test",
+          status: outcome.status,
+          truncated: outcome.truncated,
+          result: `The test call answered with status ${outcome.status}${outcome.truncated ? " (the answer was cut short)" : ""}.\n\n${outcome.text}`,
+        };
+      } catch {
+        return opError("The test call could not be made. Try again in a moment.");
+      }
+    },
+  });
+
+  return [listTool, decideTool, testTool];
+};

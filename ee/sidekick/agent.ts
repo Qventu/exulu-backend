@@ -20,6 +20,7 @@ import { createSidekickPlaybookTool } from "./playbook-tool";
 import { createSidekickReadTool } from "./read-tool";
 import { createSidekickRoutineTools } from "./routine-tools";
 import { createSidekickSecretTool } from "./secret-tool";
+import { createSidekickIntegrationTools } from "./integration-tools";
 import { createSidekickSettingsTools } from "./settings-tool";
 import { codeWebSearch, type ResolvedSidekickSettings, type SidekickWebSearch } from "./settings";
 
@@ -144,5 +145,6 @@ export const collectSidekickTools = (
     ...createSidekickRoutineTools(),
     createSidekickSecretTool({ user: deps.user }),
     ...createSidekickSettingsTools({ user: deps.user, config: deps.config }),
+    ...createSidekickIntegrationTools({ user: deps.user, config: deps.config }),
   ];
 };
