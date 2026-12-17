@@ -224,6 +224,10 @@ const matchesExpected = (defs: Record<string, RequestDefinition>, expected: Reco
  * Applies one person's review of a skill's request actions and returns the resulting states.
  * With `expected` (action to fingerprint, as the reviewer saw it) the review is refused with
  * ReviewChangedError unless `defs` is exactly that set.
+ *
+ * `asked` (who asked for the approvals still missing) is kept while something waits, and
+ * removed once everything is ready. With `stampAsked` the reviewer is stamped as the one who
+ * asked when the review leaves something waiting (a save through the skill card).
  */
 export const saveReview = async (
   db: any,
@@ -232,6 +236,7 @@ export const saveReview = async (
     defs: Record<string, RequestDefinition>;
     user: User;
     expected?: Record<string, string>;
+    stampAsked?: boolean;
   },
 ): Promise<ActionState[]> => {
   if (input.expected && !matchesExpected(input.defs, input.expected)) throw new ReviewChangedError();
@@ -240,7 +245,7 @@ export const saveReview = async (
     const now = new Date().toISOString();
     const rights = approverRights(input.user);
     // The hosts row is locked only when this review may change it.
-    let hosts = rights.hosts ? await lockHosts(trx) : parseHosts((await hostsRow(trx).first())?.config_value);
+    const hosts = rights.hosts ? await lockHosts(trx) : parseHosts((await hostsRow(trx).first())?.config_value);
     const { approvals, newHosts } = reviewDefinitions(
       parseApprovals(skill.request_approvals),
       input.defs,
@@ -248,18 +253,32 @@ export const saveReview = async (
       input.user,
       now,
     );
-    await writeApprovals(trx, input.skillId, approvals);
-    if (newHosts.length > 0) {
-      hosts = [...hosts, ...newHosts.map((host) => ({ host, by: String(input.user.id), at: now }))];
-      await writeHosts(trx, hosts);
-    }
+    const hostsAfter = [...hosts, ...newHosts.map((host) => ({ host, by: String(input.user.id), at: now }))];
     const names = [...new Set(Object.values(input.defs).flatMap(requestKeyNames))];
     const stored = await storedKeyNames(trx, names);
-    return Object.entries(input.defs).map(([name, def]) =>
-      evaluateAction(name, def, approvals, hosts.map((h) => h.host), stored),
+    const states = Object.entries(input.defs).map(([name, def]) =>
+      evaluateAction(name, def, approvals, hostsAfter.map((h) => h.host), stored),
     );
+    if (states.every((s) => s.ready)) delete approvals.asked;
+    else if (input.stampAsked) approvals.asked = { by: String(input.user.id), at: now };
+    await writeApprovals(trx, input.skillId, approvals);
+    if (newHosts.length > 0) await writeHosts(trx, hostsAfter);
+    return states;
   });
 };
+
+/**
+ * Stamps who asked for a skill's approvals when a save through the skill card left
+ * something waiting without a review (the card did not show the actions, or showed
+ * something else). The approvals themselves are kept as they are.
+ */
+export const markAsked = async (db: any, input: { skillId: string; user: User }): Promise<void> =>
+  db.transaction(async (trx: any) => {
+    const skill = await lockSkill(trx, input.skillId);
+    const approvals = parseApprovals(skill.request_approvals);
+    approvals.asked = { by: String(input.user.id), at: new Date().toISOString() };
+    await writeApprovals(trx, input.skillId, approvals);
+  });
 
 /** Super admin only. True when the host was approved and is now removed. */
 export const removeHost = async (db: any, host: string, user: User): Promise<boolean> => {

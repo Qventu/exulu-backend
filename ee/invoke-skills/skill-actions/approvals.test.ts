@@ -4,6 +4,7 @@ import {
   approverRights,
   evaluateAction,
   loadApprovedHosts,
+  markAsked,
   parseApprovals,
   removeHost,
   REQUEST_HOSTS_KEY,
@@ -366,6 +367,45 @@ describe("saveReview", () => {
   it("throws for an unknown skill", async () => {
     const { db } = makeDb(seed());
     await expect(saveReview(db, { skillId: "nope", defs: {}, user: superAdmin })).rejects.toThrow();
+  });
+});
+
+describe("who asked", () => {
+  const ASKED = { by: "3", at: "2026-12-01T00:00:00.000Z" };
+  const withAsked = () => seed({ skills: [{ id: "s1", request_approvals: JSON.stringify({ actions: {}, asked: ASKED }) }] });
+
+  it("a review that leaves something waiting stamps the reviewer when asked to", async () => {
+    const t = seed();
+    const { db } = makeDb(t);
+    await saveReview(db, { skillId: "s1", defs: { list: def() }, user: nobody, stampAsked: true });
+    expect(parseApprovals(t.skills[0].request_approvals).asked).toEqual({ by: "7", at: expect.any(String) });
+  });
+
+  it("without stampAsked a review that leaves something waiting keeps the earlier stamp", async () => {
+    const t = withAsked();
+    const { db } = makeDb(t);
+    await saveReview(db, { skillId: "s1", defs: { list: def() }, user: nobody });
+    expect(parseApprovals(t.skills[0].request_approvals).asked).toEqual(ASKED);
+  });
+
+  it("the stamp is kept until everything is ready, then removed", async () => {
+    const t = withAsked();
+    const { db } = makeDb(t);
+    const states = await saveReview(db, { skillId: "s1", defs: { list: def() }, user: superAdmin, stampAsked: true });
+    expect(states.every((s) => s.ready)).toBe(true);
+    expect(parseApprovals(t.skills[0].request_approvals).asked).toBeUndefined();
+  });
+
+  it("markAsked stamps the person on the skill and keeps its approvals", async () => {
+    const t = seed();
+    const { db, locks } = makeDb(t);
+    await saveReview(db, { skillId: "s1", defs: { list: def() }, user: nobody });
+    const before = parseApprovals(t.skills[0].request_approvals).actions;
+    await markAsked(db, { skillId: "s1", user: keyManager });
+    const after = parseApprovals(t.skills[0].request_approvals);
+    expect(after.actions).toEqual(before);
+    expect(after.asked).toEqual({ by: "7", at: expect.any(String) });
+    expect(locks.filter((l) => l.table === "skills").length).toBeGreaterThanOrEqual(2);
   });
 });
 

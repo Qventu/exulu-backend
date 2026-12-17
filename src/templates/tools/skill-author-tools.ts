@@ -17,7 +17,7 @@ import { parseFrontmatter } from "@SRC/skills/frontmatter";
 import { MAX_FILE_BYTES, MAX_FILES } from "@SRC/skills/authoring-limits";
 import { SKILL_AUTHORING_GUIDE } from "@SRC/skills/authoring-guide";
 import { ACTIONS_FILE, parseActionsYaml, type RequestDefinition } from "@EE/invoke-skills/skill-actions/schema";
-import { parseApprovals, ReviewChangedError, saveReview } from "@EE/invoke-skills/skill-actions/approvals";
+import { markAsked, parseApprovals, ReviewChangedError, saveReview } from "@EE/invoke-skills/skill-actions/approvals";
 import { evaluateDefinitions, requestDefinitions, reviewSentences, summarizeReview, withDisplayFields, type RequestReview } from "@EE/invoke-skills/skill-actions/review-summary";
 import type { User } from "@EXULU_TYPES/models/user";
 import { copyS3Object, deleteS3Object, getS3ObjectContent, listS3ObjectsByPrefix, uploadFile } from "@SRC/uppy/index";
@@ -161,16 +161,27 @@ type Review = { requests?: RequestReview; text: string };
 const NOT_REVIEWED = "The skill's request actions have not been reviewed yet.";
 const CARD_SHOWED_OTHER = "The review could not be recorded because the card showed something else, so nothing was approved. Review the skill again.";
 
-/** Nothing is approved: the states are evaluated against the stored approvals and reported. */
+/**
+ * Nothing is approved: the states are evaluated against the stored approvals and reported.
+ * `askedOn` is the skill saved through the card: when something waits, the person is
+ * stamped as the one who asked (a failed stamp only logs; the skill is saved).
+ */
 const evaluateRequests = async (
   db: any,
-  input: { defs: Record<string, RequestDefinition>; descriptions: Record<string, string>; user: User; approvals?: unknown },
+  input: { defs: Record<string, RequestDefinition>; descriptions: Record<string, string>; user: User; approvals?: unknown; askedOn?: string },
   lead: string[] = [],
 ): Promise<Review> => {
   try {
     const states = await evaluateDefinitions(db, input.defs, parseApprovals(input.approvals));
     const requests = summarizeReview(withDisplayFields(states, input.defs, input.descriptions), input.user);
     if (!requests) return { text: "" };
+    if (input.askedOn && requests.actions.some((a) => !a.ready)) {
+      try {
+        await markAsked(db, { skillId: input.askedOn, user: input.user });
+      } catch (e) {
+        console.error("[SKILLS] Could not record who asked for approvals:", e instanceof Error ? e.message : String(e));
+      }
+    }
     const unreviewed = requests.actions.some((a) => !a.definitionApproved);
     const sentences = [...lead, ...reviewSentences(requests), ...(unreviewed ? [NOT_REVIEWED] : [])];
     return { requests, text: ["The skill was saved.", ...sentences].join(" ") };
@@ -197,16 +208,19 @@ const reviewRequests = async (
     descriptions: Record<string, string>;
     user: User;
     reviewed?: ReviewedActions;
+    /** A person approved the skill card (with or without `reviewed`). */
+    card: boolean;
     approvals?: unknown;
   },
 ): Promise<Review> => {
-  if (!input.reviewed) return evaluateRequests(db, input);
+  const evaluated = { ...input, askedOn: input.card ? input.skillId : undefined };
+  if (!input.reviewed) return evaluateRequests(db, evaluated);
   try {
-    const states = await saveReview(db, { skillId: input.skillId, defs: input.defs, user: input.user, expected: input.reviewed });
+    const states = await saveReview(db, { skillId: input.skillId, defs: input.defs, user: input.user, expected: input.reviewed, stampAsked: true });
     const requests = summarizeReview(withDisplayFields(states, input.defs, input.descriptions), input.user);
     return requests ? { requests, text: ["The skill was saved.", ...reviewSentences(requests)].join(" ") } : { text: "" };
   } catch (e) {
-    if (e instanceof ReviewChangedError) return evaluateRequests(db, input, [CARD_SHOWED_OTHER]);
+    if (e instanceof ReviewChangedError) return evaluateRequests(db, evaluated, [CARD_SHOWED_OTHER]);
     console.error("[SKILLS] Could not record the review of request actions:", e instanceof Error ? e.message : String(e));
     return { text: "The skill was saved. The review could not be recorded; review the skill again." };
   }
@@ -389,7 +403,7 @@ export const createSkillAuthorTools = (agent: ExuluAgent, deps: SkillToolDeps = 
           const { defs, descriptions } = actionsFile ? requestDefsOf(actionsFile.content) : { defs: {}, descriptions: {} };
           const review =
             Object.keys(defs).length > 0
-              ? await reviewRequests(db, { defs, descriptions, user, reviewed: decision?.reviewed, skillId })
+              ? await reviewRequests(db, { defs, descriptions, user, reviewed: decision?.reviewed, card: !!decision, skillId })
               : { text: "" };
           return {
             type: "skill_created",
@@ -493,7 +507,7 @@ export const createSkillAuthorTools = (agent: ExuluAgent, deps: SkillToolDeps = 
           if (newActions) {
             const { defs, descriptions } = requestDefsOf(newActions.content);
             if (Object.keys(defs).length > 0) {
-              review = await reviewRequests(db, { skillId: skill.id, defs, descriptions, user, reviewed: decision?.reviewed, approvals: skill.request_approvals });
+              review = await reviewRequests(db, { skillId: skill.id, defs, descriptions, user, reviewed: decision?.reviewed, card: !!decision, approvals: skill.request_approvals });
             } else if (hadApprovals) {
               review = await clearRequestApprovals(db, skill.id, user);
             }
@@ -503,7 +517,7 @@ export const createSkillAuthorTools = (agent: ExuluAgent, deps: SkillToolDeps = 
             try {
               const { defs, descriptions } = requestDefsOf(await io.read(gp + currentPrefix + ACTIONS_FILE, exuluConfig));
               if (Object.keys(defs).length > 0) {
-                review = await evaluateRequests(db, { defs, descriptions, user, approvals: skill.request_approvals });
+                review = await evaluateRequests(db, { defs, descriptions, user, approvals: skill.request_approvals, askedOn: decision ? skill.id : undefined });
               }
             } catch (e) {
               console.error("[SKILLS] Could not read the stored actions.yaml:", e instanceof Error ? e.message : String(e));
