@@ -133,7 +133,11 @@ export const caseInputs = (question: string): unknown[] => [
   },
 ];
 
-/** The question of a stored single-turn case, or undefined for any other conversation. */
+/**
+ * The question of a stored single-turn case (one user message with one text
+ * part, plus at most the editor's placeholder), or undefined for any other
+ * conversation: several turns, a file part, a real assistant turn.
+ */
 const questionOf = (inputs: unknown): string | undefined => {
   let list = inputs;
   if (typeof list === "string") {
@@ -165,14 +169,25 @@ const inputSchema = z.object({
       z.object({
         id: z.string().min(1).optional().describe("The id of an existing case in this set, to change it. Leave out to add a case."),
         name: text("name").describe("A short name for the case."),
-        question: text("question", 8000).describe("The message sent to the agent."),
+        question: text("question", 8000)
+          .optional()
+          .describe(
+            "The message sent to the agent. Required for a new case. For an existing case, leave it out to keep its conversation; giving it replaces the conversation only when the case is a single question, and is refused for a case with several turns or attachments (edit those on the Evals screen).",
+          ),
         expected: text("expected", 8000).describe("What a good answer says; the judge compares the agent's answer with this."),
         description: z.string().optional(),
+      })
+      .superRefine((c, ctx) => {
+        if (!c.id && c.question === undefined) {
+          ctx.addIssue({ code: "custom", path: ["question"], message: `case "${c.name}" is new (no id), so it needs a question` });
+        }
       }),
     )
     .min(1)
     .max(20)
-    .describe("1 to 20 test cases. Saving an existing case replaces its conversation with this single question when the question differs."),
+    .describe(
+      "1 to 20 test cases. A case with an id changes that case: only the fields given and different are written, and its conversation only when a question is given and the case is a single question.",
+    ),
 });
 
 type Input = z.infer<typeof inputSchema>;
@@ -189,7 +204,7 @@ const sameText = (a: unknown, b: unknown) => (a ?? "") === (b ?? "");
 const newCaseData = (c: CaseInput, evalSetId: string) => ({
   name: c.name,
   description: c.description?.trim() || null,
-  inputs: caseInputs(c.question),
+  inputs: caseInputs(c.question!),
   expected_output: c.expected,
   // What the case editor sends for a case whose expectations were not touched.
   expected_tools: null,
@@ -203,7 +218,8 @@ const caseChanges = (c: CaseInput, stored: Record<string, any>): Record<string, 
   const data: Record<string, unknown> = {};
   if (c.name !== stored.name) data.name = c.name;
   if (c.description !== undefined && !sameText(c.description.trim() || null, stored.description)) data.description = c.description.trim() || null;
-  if (questionOf(stored.inputs) !== c.question) data.inputs = caseInputs(c.question);
+  // Only for a single-turn case; any other conversation is refused before writing.
+  if (c.question !== undefined && questionOf(stored.inputs) !== c.question) data.inputs = caseInputs(c.question);
   if (c.expected !== stored.expected_output) data.expected_output = c.expected;
   return data;
 };
@@ -228,7 +244,16 @@ const readSetAndCases = async (
 };
 
 export const createSidekickEvalSetTool = (deps: { run?: Run } = {}): ExuluTool => {
-  const run = deps.run ?? runGraphqlAs;
+  const runner = deps.run ?? runGraphqlAs;
+  // runGraphqlAs awaits a database client and can reject; a rejection becomes
+  // an error like any other, so a partial save is still reported as one.
+  const run: Run = async (...args) => {
+    try {
+      return await runner(...args);
+    } catch (e) {
+      return { errors: [{ message: e instanceof Error ? e.message : String(e) }] };
+    }
+  };
 
   return new ExuluTool({
     id: "sidekick_eval_set_save",
@@ -239,7 +264,7 @@ export const createSidekickEvalSetTool = (deps: { run?: Run } = {}): ExuluTool =
     needsApproval: true,
     alwaysAskWhen: () => true,
     description:
-      "Create an eval set with test cases, or change an existing set, as the current user after their approval. Each case is one question to the agent and the answer expected. With evalSetId, the set's name and description change only where they differ, cases with an id are changed and cases without one are added; no case is deleted.",
+      "Create an eval set with test cases, or change an existing set, as the current user after their approval. Each case is one question to the agent and the answer expected. With evalSetId, the set's name and description change only where they differ, cases with an id are changed (only the fields that differ) and cases without one are added; no case is deleted. Leave out question on an existing case to keep its conversation; a question replaces it only for a single-question case, and is refused for a case with several turns or attachments, which can only be edited on the Evals screen.",
     inputSchema,
     execute: async (params: any): Promise<SidekickOpOutput> => {
       const { user } = params;
@@ -252,6 +277,13 @@ export const createSidekickEvalSetTool = (deps: { run?: Run } = {}): ExuluTool =
       });
       if (!parsed.success) return opError(zodMessage(parsed.error));
       const { evalSetId, name, description, cases } = parsed.data;
+      const seen = new Set<string>();
+      for (const c of cases) {
+        if (!c.id) continue;
+        const key = c.id.toLowerCase();
+        if (seen.has(key)) return opError(`Case ${c.id} appears more than once. Nothing was changed; send each case once.`);
+        seen.add(key);
+      }
 
       let setId: string;
       let action: "created" | "updated";
@@ -269,6 +301,12 @@ export const createSidekickEvalSetTool = (deps: { run?: Run } = {}): ExuluTool =
         if (foreign.length) {
           return opError(
             `Not a case of eval set ${evalSetId}: ${foreign.join(", ")}. Nothing was changed; leave out the id to add a new case.`,
+          );
+        }
+        const multiTurn = cases.filter((c) => c.id && c.question !== undefined && questionOf(stored.get(c.id)!.inputs) === undefined);
+        if (multiTurn.length) {
+          return opError(
+            `Case${multiTurn.length > 1 ? "s" : ""} ${multiTurn.map((c) => `"${c.name}" (${c.id})`).join(", ")} ${multiTurn.length > 1 ? "have" : "has"} several turns or attachments; such a conversation can only be edited on the Evals screen. Nothing was changed. Retry without question for ${multiTurn.length > 1 ? "these cases" : "this case"} to change the name, description or expected answer.`,
           );
         }
         setId = evalSetId;
@@ -296,7 +334,7 @@ export const createSidekickEvalSetTool = (deps: { run?: Run } = {}): ExuluTool =
 
       let createdCases = 0;
       let updatedCases = 0;
-      for (const [index, c] of cases.entries()) {
+      for (const c of cases) {
         const outcome = c.id
           ? await (async () => {
               const data = caseChanges(c, stored.get(c.id!)!);
@@ -308,7 +346,7 @@ export const createSidekickEvalSetTool = (deps: { run?: Run } = {}): ExuluTool =
           if (!wrote) return fromGraphqlErrors(outcome.errors);
           const verb = action === "created" ? "was created" : "was changed";
           return opError(
-            `Eval set "${name}" ${verb} (id ${setId}), but only ${index} of ${cases.length} cases were saved; case "${c.name}" failed: ${outcome.errors[0]?.message ?? "the write failed."}`,
+            `Eval set "${name}" ${verb} (id ${setId}), but saving case "${c.name}" failed: ${outcome.errors[0]?.message ?? "the write failed."} Before the failure ${plural(createdCases, "case")} ${createdCases === 1 ? "was" : "were"} created and ${updatedCases} updated; the cases after it were not saved.`,
           );
         }
         if (!outcome) continue;

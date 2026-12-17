@@ -129,12 +129,12 @@ describe("sidekick_eval_set_save", () => {
     });
   });
 
-  it("a failing second case names the set and how many were saved", async () => {
+  it("a failing second case names the set and how many cases were created and updated", async () => {
     const stub = stubRun({ caseCreate: (n) => (n === 2 ? { data: null, errors: [{ message: "Validation failed" }] } : undefined) });
     const out = await exec(createSidekickEvalSetTool({ run: stub.run }), { name: "Support", cases: twoCases });
     expect(out.type).toBe("sidekick_error");
     expect(out.result).toContain("set1");
-    expect(out.result).toContain("1 of 2");
+    expect(out.result).toContain("1 case was created and 0 updated");
     expect(out.result).toContain("Validation failed");
   });
 
@@ -145,6 +145,39 @@ describe("sidekick_eval_set_save", () => {
     const out = await exec(createSidekickEvalSetTool({ run: stub.run }), { name: "Support", cases: twoCases });
     expect(out.type).toBe("sidekick_no_access");
     expect(stub.mutations()).toHaveLength(1);
+  });
+
+  it("a rejecting run gives sidekick_error, not a thrown error", async () => {
+    const run = jest.fn(async () => {
+      throw new Error("connect ECONNREFUSED");
+    });
+    const out = await exec(createSidekickEvalSetTool({ run: run as any }), { name: "Support", cases: twoCases });
+    expect(out).toEqual({ type: "sidekick_error", result: "connect ECONNREFUSED" });
+  });
+
+  it("a rejection after the set was created is reported as a partial save", async () => {
+    const stub = stubRun({
+      caseCreate: (n) => {
+        if (n === 2) throw new Error("connection lost");
+        return undefined;
+      },
+    });
+    const out = await exec(createSidekickEvalSetTool({ run: stub.run }), { name: "Support", cases: twoCases });
+    expect(out.type).toBe("sidekick_error");
+    expect(out.result).toContain("set1");
+    expect(out.result).toContain("connection lost");
+  });
+
+  it("a new case without a question is refused by validation, naming it", async () => {
+    const stub = stubRun({});
+    const out = await exec(createSidekickEvalSetTool({ run: stub.run }), {
+      name: "Support",
+      cases: [{ name: "Hours", expected: "Weekdays 9 to 5" }],
+    });
+    expect(out.type).toBe("sidekick_error");
+    expect(out.result).toContain("Hours");
+    expect(out.result).toContain("question");
+    expect(stub.run).not.toHaveBeenCalled();
   });
 
   it("requires a signed-in user", async () => {
@@ -185,6 +218,88 @@ describe("sidekick_eval_set_save", () => {
       expect(out.type).toBe("sidekick_error");
       expect(out.result).toContain("other");
       expect(stub.mutations()).toHaveLength(0);
+    });
+
+    it("the same case id twice is refused before anything is read or written", async () => {
+      const stub = stubRun({ setRead: existingSet, cases: existingCases });
+      const out = await exec(createSidekickEvalSetTool({ run: stub.run }), {
+        evalSetId: "set1",
+        name: "Support",
+        cases: [
+          { id: "c1", name: "Greeting", expected: "A" },
+          { id: "c1", name: "Greeting", expected: "B" },
+        ],
+      });
+      expect(out.type).toBe("sidekick_error");
+      expect(out.result).toContain("c1");
+      expect(stub.run).not.toHaveBeenCalled();
+    });
+
+    describe("a case with several turns or attachments", () => {
+      const multiTurnCases = () => ({
+        data: {
+          test_casesPagination: {
+            items: [
+              ...existingCases().data.test_casesPagination.items,
+              {
+                id: "c2",
+                name: "Invoice",
+                description: null,
+                inputs: [
+                  { id: "msg-1", role: "user", parts: [{ type: "text", text: "Read this" }, { type: "file", url: "s3://x", mediaType: "application/pdf" }] },
+                  { id: "msg-2", role: "assistant", metadata: { type: "placeholder" }, parts: [{ type: "text", text: "…" }] },
+                  { id: "msg-3", role: "user", parts: [{ type: "text", text: "And the total?" }] },
+                  { id: "msg-4", role: "assistant", metadata: { type: "placeholder" }, parts: [{ type: "text", text: "…" }] },
+                ],
+                expected_output: "The total is 40",
+                eval_set_id: "set1",
+              },
+            ],
+          },
+        },
+      });
+
+      it("without a question, only the expected answer is written and the conversation is kept", async () => {
+        const stub = stubRun({ setRead: existingSet, cases: multiTurnCases });
+        const out = await exec(createSidekickEvalSetTool({ run: stub.run }), {
+          evalSetId: "set1",
+          name: "Support",
+          cases: [{ id: "c2", name: "Invoice", expected: "The total is 42" }],
+        });
+        const [mutation] = stub.mutations();
+        expect(stub.mutations()).toHaveLength(1);
+        expect(mutation?.variables).toEqual({ id: "c2", data: { expected_output: "The total is 42" } });
+        expect(mutation?.variables?.data).not.toHaveProperty("inputs");
+        expect(out).toMatchObject({ type: "sidekick_changed", changed: ["cases"] });
+      });
+
+      it("with a question, the whole call is refused and nothing is written, not even other valid cases", async () => {
+        const stub = stubRun({ setRead: existingSet, cases: multiTurnCases });
+        const out = await exec(createSidekickEvalSetTool({ run: stub.run }), {
+          evalSetId: "set1",
+          name: "Renamed",
+          cases: [
+            { id: "c1", name: "Greeting", question: "Hello", expected: "A friendly hello" },
+            { id: "c2", name: "Invoice", question: "What is the total?", expected: "The total is 42" },
+            { name: "Hours", question: "When are you open?", expected: "Weekdays 9 to 5" },
+          ],
+        });
+        expect(out.type).toBe("sidekick_error");
+        expect(out.result).toContain("c2");
+        expect(out.result).toContain("Evals screen");
+        expect(stub.mutations()).toHaveLength(0);
+      });
+    });
+
+    it("a single-turn case with the same question gets no inputs key", async () => {
+      const stub = stubRun({ setRead: existingSet, cases: existingCases });
+      await exec(createSidekickEvalSetTool({ run: stub.run }), {
+        evalSetId: "set1",
+        name: "Support",
+        cases: [{ id: "c1", name: "Greeting", question: "Hi", expected: "Hello!" }],
+      });
+      const [mutation] = stub.mutations();
+      expect(mutation?.variables).toEqual({ id: "c1", data: { expected_output: "Hello!" } });
     });
 
     it("reads the cases of this set only", async () => {
