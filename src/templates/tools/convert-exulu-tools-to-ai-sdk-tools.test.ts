@@ -931,6 +931,7 @@ describe("run_skill_action with request actions", () => {
   const loggerMock = getAuditLogger as unknown as jest.Mock;
   const REFUSED_HERE =
     "This action changes data in another system and cannot run here, because nobody can approve it.";
+  const STORAGE = { fileUploads: { s3Bucket: "b", s3prefix: "pre/" } };
 
   const SKILL = { id: "id-hub", name: "hub", version: 2, request_approvals: { actions: {} } };
   const reqAction = (method: "GET" | "POST", changesData: boolean, description: string) => ({
@@ -947,7 +948,7 @@ describe("run_skill_action with request actions", () => {
       actions: { find: reqAction("GET", false, "Find a contact."), create: reqAction("POST", true, "Create a contact.") },
     },
   };
-  const YAML = `version: 1
+  const yamlFor = (findPath = "/v1/contacts") => `version: 1
 actions:
   find:
     description: Find a contact.
@@ -955,8 +956,19 @@ actions:
       email: { type: text }
     request:
       method: GET
+      url: https://api.example.com${findPath}
+  create:
+    description: Create a contact.
+    inputs:
+      email: { type: text }
+    request:
+      method: POST
       url: https://api.example.com/v1/contacts
+      body:
+        email: "{{input:email}}"
 `;
+  let stored: { bytes: Buffer; etag: string };
+  let skillRow: Record<string, unknown> | undefined;
 
   const agentWith = (extra: Record<string, unknown> = {}) =>
     ({ id: "a1", name: "A", sandbox_enabled: false, tools: [], ...extra }) as never;
@@ -964,8 +976,9 @@ actions:
   const convert = (opts: {
     agent?: unknown;
     req?: unknown;
+    user?: unknown;
     requestActions?: LoadedRequestActions;
-    autoApproveTools?: boolean;
+    changingActions?: "ask" | "auto" | "refuse";
     inRoutineRun?: boolean;
     exuluConfig?: unknown;
     disabledTools?: string[];
@@ -978,8 +991,8 @@ actions:
       [],
       [] as never,
       [docsContext, otherContext] as never,
-      { id: 7 } as never,
-      (opts.exuluConfig ?? {}) as never,
+      ("user" in opts ? opts.user : { id: 7 }) as never,
+      (opts.exuluConfig ?? STORAGE) as never,
       "s1",
       opts.req as never,
       undefined,
@@ -997,7 +1010,7 @@ actions:
       opts.inRoutineRun,
       undefined,
       undefined,
-      opts.autoApproveTools,
+      opts.changingActions,
       opts.requestActions,
     ) as Promise<Record<string, any>>;
 
@@ -1016,8 +1029,12 @@ actions:
     (resolveSandboxProjectId as jest.Mock).mockReset().mockResolvedValue(null);
     createMock.mockClear();
     sendMock.mockReset().mockResolvedValue({ ok: true, status: 200, text: "{}", truncated: false });
-    headMock.mockReset();
-    getMock.mockReset();
+    stored = { bytes: Buffer.from(yamlFor()), etag: '"e1"' };
+    skillRow = { id: "id-hub", name: "hub", current_version: 2, request_approvals: { actions: { find: "fresh" } } };
+    headMock.mockReset().mockImplementation(async () => ({ etag: stored.etag }));
+    getMock.mockReset().mockImplementation(async () => stored);
+    const builder: any = { where: () => builder, select: () => builder, first: async () => skillRow };
+    (postgresClient as jest.Mock).mockResolvedValue({ db: { from: () => builder } });
     loggerMock.mockReset().mockReturnValue({ shouldAuditTool: () => true, failClosed: false, record: jest.fn() });
   });
 
@@ -1032,7 +1049,7 @@ actions:
 
   it("no tool when no attached skill has request actions and there is no sandbox", async () => {
     expect((await convert({ requestActions: {} })).run_skill_action).toBeUndefined();
-    expect((await convert()).run_skill_action).toBeUndefined();
+    expect((await convert({ exuluConfig: {} })).run_skill_action).toBeUndefined();
   });
 
   it("the tool exists when the sandbox is required but cannot be created", async () => {
@@ -1045,46 +1062,63 @@ actions:
   });
 
   it("is absent when disabled for the turn, and storage is then not read", async () => {
-    const tools = await convert({
-      disabledTools: ["run_skill_action"],
-      exuluConfig: { fileUploads: { s3Bucket: "b" } },
-    });
+    const tools = await convert({ disabledTools: ["run_skill_action"] });
     expect(tools.run_skill_action).toBeUndefined();
     expect(headMock).not.toHaveBeenCalled();
   });
 
   it("reads the declarations from storage itself when the caller passes none", async () => {
-    headMock.mockResolvedValue({ etag: '"e1"' });
-    getMock.mockResolvedValue({ bytes: Buffer.from(YAML), etag: '"e1"' });
-    const tools = await convert({ exuluConfig: { fileUploads: { s3Bucket: "b", s3prefix: "pre/" } } });
+    const tools = await convert();
     expect(headMock.mock.calls[0][0]).toBe("pre/skills/id-hub/v2/actions.yaml");
     expect(tools.run_skill_action.description).toContain("hub / find — Find a contact.");
   });
 
-  it("in a chat a changing action always asks, even when the tool is allowed for this chat; a read-only one never does", async () => {
-    const tools = await convert({ requestActions: REQUEST_ACTIONS, approvedTools: ["tool-run_skill_action"] });
-    expect(await ask(tools.run_skill_action, CREATE)).toBe(true);
-    expect(await ask(tools.run_skill_action, FIND)).toBe(false);
-  });
-
-  it("on a public surface or channel turn a changing action is not asked, refused, and sends nothing", async () => {
-    const req = { headers: { "x-public-surface": "1" } };
-    const tools = await convert({ requestActions: REQUEST_ACTIONS, req });
+  it("nothing passed (eval runs, the non-stream API, channels, agent-as-tool): a changing action is refused and sends nothing", async () => {
+    const tools = await convert({ requestActions: REQUEST_ACTIONS });
     expect(await ask(tools.run_skill_action, CREATE)).toBe(false);
-    const out = await drain(tools.run_skill_action, CREATE);
-    expect(out).toEqual({ type: "skill_request_refused", reason: "no_approver", result: REFUSED_HERE });
+    expect(await drain(tools.run_skill_action, CREATE)).toEqual({
+      type: "skill_request_refused",
+      reason: "no_approver",
+      result: REFUSED_HERE,
+    });
     expect(sendMock).not.toHaveBeenCalled();
     expect((await drain(tools.run_skill_action, FIND)).type).toBe("skill_request_result");
   });
 
-  it("in a routine with auto_approve_tools a changing action runs without waiting; in one that respects approvals the approval is requested", async () => {
-    const auto = await convert({ requestActions: REQUEST_ACTIONS, inRoutineRun: true, autoApproveTools: true });
+  it("in a chat ('ask') a changing action always asks, even when the tool is allowed for this chat; a read-only one never does", async () => {
+    const tools = await convert({ requestActions: REQUEST_ACTIONS, changingActions: "ask", approvedTools: ["tool-run_skill_action"] });
+    expect(await ask(tools.run_skill_action, CREATE)).toBe(true);
+    expect(await ask(tools.run_skill_action, FIND)).toBe(false);
+  });
+
+  it("'ask' on a guest request or without a user still refuses: nobody there can approve", async () => {
+    for (const opts of [{ req: { headers: { "x-public-surface": "1" } } }, { user: undefined }]) {
+      const tools = await convert({ requestActions: REQUEST_ACTIONS, changingActions: "ask", ...opts });
+      expect(await ask(tools.run_skill_action, CREATE)).toBe(false);
+      expect((await drain(tools.run_skill_action, CREATE)).type).toBe("skill_request_refused");
+    }
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  it("in a routine with auto_approve_tools ('auto') a changing action runs without waiting; in one that respects approvals ('ask') the approval is requested", async () => {
+    const auto = await convert({ requestActions: REQUEST_ACTIONS, inRoutineRun: true, changingActions: "auto" });
     expect(await ask(auto.run_skill_action, CREATE)).toBe(false);
     expect((await drain(auto.run_skill_action, CREATE)).type).toBe("skill_request_result");
     expect(sendMock).toHaveBeenCalledTimes(1);
 
-    const respecting = await convert({ requestActions: REQUEST_ACTIONS, inRoutineRun: true, autoApproveTools: false });
+    const respecting = await convert({ requestActions: REQUEST_ACTIONS, inRoutineRun: true, changingActions: "ask" });
     expect(await ask(respecting.run_skill_action, CREATE)).toBe(true);
+  });
+
+  it("each send uses the skill row and the definition as they are at that moment, not the turn's snapshot", async () => {
+    const tools = await convert({ requestActions: REQUEST_ACTIONS, changingActions: "auto" });
+    await drain(tools.run_skill_action, FIND);
+    expect(sendMock.mock.calls[0][0].skill).toEqual({ id: "id-hub", name: "hub", version: 2, request_approvals: { actions: { find: "fresh" } } });
+    stored = { bytes: Buffer.from(yamlFor("/v2/contacts")), etag: '"e2"' };
+    skillRow = { ...skillRow, request_approvals: { actions: {} } };
+    await drain(tools.run_skill_action, FIND);
+    expect(sendMock.mock.calls[1][0].skill.request_approvals).toEqual({ actions: {} });
+    expect(sendMock.mock.calls[1][0].action.request.url).toBe("https://api.example.com/v2/contacts");
   });
 
   it("sends with the database, the agent and an audit sink that records a skill request event", async () => {

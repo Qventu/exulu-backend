@@ -2394,6 +2394,9 @@ type EmbeddingModelOption {
                 // the step goes on, instead of failing the step and re-running
                 // what it had already done (eval-case-session.ts).
                 tolerateToolCallErrors: true,
+                // A skill action that changes data runs unasked only when the routine's own
+                // setting says so; otherwise it is refused, since no worker resumes this run.
+                changingActions: workflow.auto_approve_tools === true ? "auto" : "refuse",
               });
               resolve(messages);
               break;

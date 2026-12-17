@@ -38,6 +38,7 @@ import type { EvalRunEvalFunction } from "@EXULU_TYPES/models/eval-run";
 import type { ExuluWorkflow } from "@EXULU_TYPES/workflow.ts";
 import type { STATISTICS_LABELS } from "@EXULU_TYPES/statistics.ts";
 import { sanitizeToolName } from "@SRC/utils/sanitize-tool-name.ts";
+import { changingActionsForRoutine, type ChangingActions } from "@EE/invoke-skills/skill-actions/tool";
 import { createToolCallErrorTolerance, withEvalCaseSession } from "@SRC/exulu/evals/eval-case-session";
 import { disposeSessionSandbox } from "@EE/invoke-skills/create-sandbox";
 import type { ExuluConfig } from "@SRC/exulu/app/index.ts";
@@ -635,6 +636,11 @@ export const createWorkers = async (
                           // Approval-gated tools pause unless the routine opted
                           // back into blanket pre-approval (spec §5.2).
                           respectToolApprovals: workflow.auto_approve_tools !== true,
+                          // Queued: a run that respects approvals has the waiting state.
+                          changingActions: changingActionsForRoutine({
+                            autoApproveTools: workflow.auto_approve_tools === true,
+                            canWaitForApproval: true,
+                          }),
                           // A tool call the model gets wrong is reported back to it and
                           // the step goes on, instead of failing the step and re-running
                           // what it had already done (eval-case-session.ts).
@@ -1761,6 +1767,7 @@ export const processUiMessagesFlow = async ({
   resumeFromIndex,
   respectToolApprovals,
   tolerateToolCallErrors,
+  changingActions,
 }: {
   agent: ExuluAgent;
   inputMessages: UIMessage[];
@@ -1798,6 +1805,12 @@ export const processUiMessagesFlow = async ({
    * all legacy callers keep the blanket pre-approval (spec §5.2).
    */
   respectToolApprovals?: boolean;
+  /**
+   * Who may let a skill request action that changes data run (ChangingActions in
+   * skill-actions/tool.ts). Not derived from respectToolApprovals: only a routine whose
+   * own setting approves its tools passes "auto"; nothing passed is "refuse".
+   */
+  changingActions?: ChangingActions;
   /**
    * When true, a tool call the model got wrong (unknown tool, invalid input)
    * does not fail the step: the SDK reports it back to the model and the turn
@@ -1984,9 +1997,9 @@ export const processUiMessagesFlow = async ({
               approvedTools: respectToolApprovals
                 ? undefined
                 : tools.map((tool) => "tool-" + sanitizeToolName(tool.name)),
-              // The same decision for tools that ask through their own approval function
-              // (run_skill_action's changing request actions), which approvedTools does not reach.
-              autoApproveTools: !respectToolApprovals,
+              // Who may let a skill request action that changes data run: chosen by the
+              // caller of this flow, "refuse" when it chose nothing (eval runs).
+              changingActions: changingActions ?? "refuse",
               instructions: agent.instructions,
               session: sessionId,
               previousMessages: messageHistory.messages,

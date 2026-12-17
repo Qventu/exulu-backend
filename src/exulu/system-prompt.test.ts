@@ -1,4 +1,4 @@
-import { buildSkillsBlock, buildSystemPrompt, skillsBlockFor, APPROVAL_GUARDRAIL, type SystemPromptParts } from "./system-prompt";
+import { agentHasFileTools, buildSkillsBlock, buildSystemPrompt, skillsBlockFor, APPROVAL_GUARDRAIL, type SystemPromptParts } from "./system-prompt";
 import type { LoadedRequestActions } from "@EE/invoke-skills/skill-actions/load";
 
 const parts: SystemPromptParts = {
@@ -106,5 +106,28 @@ describe("skillsBlockFor", () => {
     expect(skillsBlockFor({ skills, hasFileTools: false, requestActions })).toBe(
       skillsBlockFor({ skills: [...skills], hasFileTools: false, requestActions: { ...requestActions } }),
     );
+  });
+});
+
+describe("skill actions that could not be loaded", () => {
+  const skills = [{ name: "hub", description: "Contacts in the CRM." }];
+  const UNAVAILABLE = "The actions of your skills could not be loaded for this turn.";
+
+  test("the prompt says so in one sentence, with or without file tools, and the block is otherwise unchanged", () => {
+    for (const hasFileTools of [true, false]) {
+      const block = skillsBlockFor({ skills, hasFileTools, requestActions: {}, actionsUnavailable: true })!;
+      expect(block).toContain(UNAVAILABLE);
+      expect(block.startsWith(buildSkillsBlock(skills))).toBe(true);
+    }
+    expect(skillsBlockFor({ skills, hasFileTools: false, requestActions: {} })).not.toContain(UNAVAILABLE);
+  });
+});
+
+describe("agentHasFileTools", () => {
+  test("readFile or bash counts as file tools; neither does not", () => {
+    expect(agentHasFileTools({ readFile: {}, writeFile: {}, bash: {} })).toBe(true);
+    expect(agentHasFileTools({ bash: {} })).toBe(true);
+    expect(agentHasFileTools({ readFile: {} })).toBe(true);
+    expect(agentHasFileTools({ writeFile: {}, run_skill_action: {} })).toBe(false);
   });
 });

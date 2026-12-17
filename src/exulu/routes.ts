@@ -113,6 +113,7 @@ import { recalledMemoriesMetadata } from "./memory/recalled-metadata.ts";
 import { claimCheckStreamMetadata } from "./claim-check/finish-metadata.ts";
 import { isPublicSurface,
   treatAsGuest } from "./public-surface.ts";
+import { changingActionsForChat } from "@EE/invoke-skills/skill-actions/tool";
 import { recordMemoryUsage } from "./memory/usage.ts";
 import { transcribeAudio,
   TranscriptionError } from "./transcribe.ts";
@@ -1084,6 +1085,9 @@ export const createExpressRoutes = async (
             contextWindow,
             disabledTools,
             sidekickContext,
+            // A signed-in person on the app can approve a skill action that changes data;
+            // a guest or a public-surface request cannot, so it is refused there.
+            changingActions: changingActionsForChat(req, user),
             // A Claude model behind a neutral name gets cache markers too (cache-markers.ts).
             modelProvider: catalogEntry?.provider ?? undefined,
             modelUpstream: catalogEntry?.upstream_model ?? undefined,

@@ -146,6 +146,24 @@ const declarationCache = new Map<string, { etag: string; declaration: ActionsDec
 
 export const __clearRequestDeclarationCache = (): void => declarationCache.clear();
 
+/** Storage has no request timeout of its own here: one skill's read gets this long. */
+export const DECLARATION_READ_TIMEOUT_MS = 5000;
+
+const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> =>
+  new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no answer from storage within ${ms} ms`)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+
 const readDeclaration = async (store: SkillFileStore, skillId: string, version: number): Promise<ActionsDeclaration> => {
   const key = `skills/${skillId}/v${version}/${ACTIONS_FILE}`;
   const cacheKey = `${skillId}:${version}`;
@@ -173,6 +191,11 @@ const readDeclaration = async (store: SkillFileStore, skillId: string, version: 
 export const loadRequestActions = async (
   skills: Array<{ id: string; name: string; current_version?: number | null; request_approvals?: unknown }>,
   store: SkillFileStore,
+  opts: {
+    timeoutMs?: number;
+    /** Receives the name of every skill whose file could not be read (error or no answer in time). */
+    unreadable?: string[];
+  } = {},
 ): Promise<LoadedRequestActions> => {
   const out: LoadedRequestActions = {};
   for (const skill of skills) {
@@ -180,8 +203,12 @@ export const loadRequestActions = async (
     const version = skill.current_version || 1;
     let declaration: ActionsDeclaration;
     try {
-      declaration = await readDeclaration(store, skill.id, version);
+      declaration = await withTimeout(
+        readDeclaration(store, skill.id, version),
+        opts.timeoutMs ?? DECLARATION_READ_TIMEOUT_MS,
+      );
     } catch (err) {
+      opts.unreadable?.push(skill.name);
       console.error(
         `[SKILLS] Could not read ${ACTIONS_FILE} of skill "${skill.name}" v${version}:`,
         err instanceof Error ? err.message : String(err),
@@ -207,19 +234,64 @@ export const loadRequestActions = async (
 };
 
 /**
+ * One request action as it stands now: the skill row re-selected by id (its name,
+ * current version and approvals) and that version's declaration re-read (ETag-checked),
+ * so an approval revoked or a definition changed during a long run applies to the next
+ * call, not only to the next turn.
+ */
+export const reloadRequestAction = async (
+  db: any,
+  store: SkillFileStore,
+  skillId: string,
+  actionName: string,
+  timeoutMs = DECLARATION_READ_TIMEOUT_MS,
+): Promise<{ ok: true; skill: RequestSkillRef; action: RequestAction } | { ok: false; message: string }> => {
+  const row = await db
+    .from("skills")
+    .where({ id: skillId })
+    .select("id", "name", "current_version", "request_approvals")
+    .first();
+  if (!row) return { ok: false, message: "This skill no longer exists." };
+  const version = row.current_version || 1;
+  let declaration: ActionsDeclaration;
+  try {
+    declaration = await withTimeout(readDeclaration(store, row.id, version), timeoutMs);
+  } catch {
+    return { ok: false, message: "The skill's actions could not be read just now; try again later." };
+  }
+  const action =
+    declaration.kind === "ok" && Object.hasOwn(declaration.actions, actionName)
+      ? declaration.actions[actionName]
+      : undefined;
+  if (!action || action.kind !== "request") {
+    return { ok: false, message: `The action "${actionName}" is no longer part of the skill's current version.` };
+  }
+  return {
+    ok: true,
+    skill: { id: row.id, name: row.name, version, request_approvals: row.request_approvals },
+    action,
+  };
+};
+
+/** One turn's request actions, and the skills whose file could not be read this turn. */
+export type TurnRequestActions = { actions: LoadedRequestActions; unreadable: string[] };
+
+/**
  * One turn's request actions, or none: no skills, the tool switched off for the
- * turn, or no file storage configured. Never throws.
+ * turn, or no file storage configured. Never throws; what could not be read is
+ * named in `unreadable`, so the prompt can say so.
  */
 export const loadTurnRequestActions = async (
   skills: Array<{ id: string; name: string; current_version?: number | null; request_approvals?: unknown }> | undefined,
   config: ExuluConfig | undefined,
   toolDisabled: boolean,
-): Promise<LoadedRequestActions> => {
-  if (!skills?.length || toolDisabled || !config?.fileUploads) return {};
+): Promise<TurnRequestActions> => {
+  if (!skills?.length || toolDisabled || !config?.fileUploads) return { actions: {}, unreadable: [] };
+  const unreadable: string[] = [];
   try {
-    return await loadRequestActions(skills, s3SkillFileStore(config));
+    return { actions: await loadRequestActions(skills, s3SkillFileStore(config), { unreadable }), unreadable };
   } catch (err) {
     console.error("[SKILLS] Could not load request actions:", err instanceof Error ? err.message : String(err));
-    return {};
+    return { actions: {}, unreadable: skills.map((s) => s.name) };
   }
 };

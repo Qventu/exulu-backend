@@ -33,12 +33,19 @@ import { collectSkillAuthorTools } from "./skill-author-tools";
 import { collectSidekickTools } from "@EE/sidekick/agent";
 import type { SidekickContext } from "@EE/sidekick/agent-changes";
 import { parseKbEditorConfig } from "./kb-editor-config";
-import { loadSkillActions, loadTurnRequestActions, type LoadedRequestActions } from "@EE/invoke-skills/skill-actions/load";
-import { sendRequestAction, type SkillRequestAuditEvent } from "@EE/invoke-skills/skill-actions/request-sender";
-import { buildSkillRequestEvent } from "@SRC/exulu/audit/emitters/skill-request";
-import { isPublicSurface } from "@SRC/exulu/public-surface";
 import {
+  loadSkillActions,
+  loadTurnRequestActions,
+  s3SkillFileStore,
+  type LoadedRequestActions,
+} from "@EE/invoke-skills/skill-actions/load";
+import type { SkillRequestAuditEvent } from "@EE/invoke-skills/skill-actions/request-sender";
+import { buildSkillRequestEvent } from "@SRC/exulu/audit/emitters/skill-request";
+import { treatAsGuest } from "@SRC/exulu/public-surface";
+import {
+  createFreshRequestSender,
   createRunSkillActionTool,
+  type ChangingActions,
   deriveConnectedContextIds,
   RUN_SKILL_ACTION_TOOL_ID,
 } from "@EE/invoke-skills/skill-actions/tool";
@@ -244,12 +251,11 @@ export const convertExuluToolsToAiSdkTools = async (
   /** Sidekick turns only: where the user is in the app (ee/sidekick/context.ts). */
   sidekickContext?: SidekickContext,
   /**
-   * A routine run that approves its tools automatically (auto_approve_tools, and the
-   * legacy blanket pre-approval). Read by tools with their own approval function,
-   * which `approvedTools` does not reach: a changing skill request action then runs
-   * without asking.
+   * Who may let a skill request action that changes data run this turn, chosen by the
+   * caller (ChangingActions in skill-actions/tool.ts); absent = "refuse". "ask" from a
+   * guest request or without a user is still "refuse": nobody there can approve.
    */
-  autoApproveTools?: boolean,
+  changingActions?: ChangingActions,
   /**
    * The turn's skill request actions, when the caller already loaded them (generate-stream
    * also lists them in the prompt). Omit to have them loaded here.
@@ -549,7 +555,7 @@ export const convertExuluToolsToAiSdkTools = async (
       ? loadSkillActions(sharedSessionSandbox.sessionDir, currentSkills ?? [], sharedSessionSandbox.skillActions)
       : { bySkill: {}, problems: [] };
     const turnRequestActions =
-      requestActions ?? (await loadTurnRequestActions(currentSkills, exuluConfig, false));
+      requestActions ?? (await loadTurnRequestActions(currentSkills, exuluConfig, false)).actions;
     const hasScriptActions = Object.values(loadedActions.bySkill).some((s) =>
       Object.values(s.actions).some((a) => a.kind === "run"),
     );
@@ -567,15 +573,15 @@ export const convertExuluToolsToAiSdkTools = async (
           handle: sharedSessionSandbox,
           loaded: loadedActions,
           requestActions: turnRequestActions,
-          sendRequest: async (args) =>
-            sendRequestAction({
-              ...args,
-              db: (await postgresClient()).db,
-              agent: agent ? { id: agent.id, name: agent.name } : undefined,
-              audit,
-            }),
-          publicSurface: isPublicSurface(req as any),
-          autoApproveTools: autoApproveTools === true,
+          // Re-reads the skill row and its declaration right before each send.
+          sendRequest: createFreshRequestSender({
+            getDb: async () => (await postgresClient()).db,
+            store: exuluConfig?.fileUploads ? s3SkillFileStore(exuluConfig) : undefined,
+            agent: agent ? { id: agent.id, name: agent.name } : undefined,
+            audit,
+          }),
+          changingActions:
+            changingActions === "ask" && treatAsGuest(req as any, user) ? "refuse" : (changingActions ?? "refuse"),
           contexts,
           connectedContextIds: deriveConnectedContextIds({
             contextIds,

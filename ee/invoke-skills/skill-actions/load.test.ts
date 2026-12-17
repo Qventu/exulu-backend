@@ -209,6 +209,20 @@ actions:
     expect(await loadRequestActions([row("hub", 2)], store)).toEqual({});
   });
 
+  it("a read that does not answer in time counts as unreadable; the skills that could not be read are reported", async () => {
+    put("skills/id-ok/v1/actions.yaml", MIXED(), '"e"');
+    const hanging: SkillFileStore = {
+      head: (key) => (key.includes("id-slow") ? new Promise(() => undefined) : store.head(key)),
+      get: store.get,
+    };
+    const error = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    const unreadable: string[] = [];
+    const loaded = await loadRequestActions([row("slow", 1), row("ok", 1)], hanging, { timeoutMs: 20, unreadable });
+    error.mockRestore();
+    expect(Object.keys(loaded)).toEqual(["ok"]);
+    expect(unreadable).toEqual(["slow"]);
+  });
+
   it("storage that gives no ETag is read every time", async () => {
     const key = "skills/id-hub/v1/actions.yaml";
     put(key, MIXED(), null);

@@ -6,7 +6,14 @@ import { deriveContextBudget } from "@SRC/exulu/context-budget";
 import { guardToolOutput } from "@SRC/exulu/tool-output-offload";
 import { truncateToolOutput } from "@SRC/utils/truncate-tool-output";
 import { appendArtifactsBlock } from "../artifact-filter";
-import { createRunSkillActionTool, deriveConnectedContextIds, RUN_SKILL_ACTION_TOOL_ID } from "./tool";
+import {
+  changingActionsForChat,
+  changingActionsForRoutine,
+  createFreshRequestSender,
+  createRunSkillActionTool,
+  deriveConnectedContextIds,
+  RUN_SKILL_ACTION_TOOL_ID,
+} from "./tool";
 import { __clearRequestDeclarationCache, loadRequestActions, type LoadedRequestActions, type LoadedSkillActions } from "./load";
 import type { RequestDefinition, SkillAction } from "./schema";
 import { sendRequestAction } from "./request-sender";
@@ -519,6 +526,7 @@ describe("request actions", () => {
       loaded: { bySkill: {}, problems: [] },
       requestActions,
       sendRequest: send,
+      changingActions: "ask",
       contexts,
       connectedContextIds: new Set(),
       truncate,
@@ -632,13 +640,29 @@ describe("request actions", () => {
     expect(await ask(chat, { skill: "a", action: "note", inputs: { note: "x" } })).toBe(false);
     expect(await ask(chat, { skill: "nope", action: "create" })).toBe(false);
     expect(await ask(chat, undefined)).toBe(false);
-    const guest = make({ publicSurface: true });
+    const guest = make({ changingActions: "refuse" });
     expect(await ask(guest, { skill: "hub", action: "create", inputs: { email: "a" } })).toBe(false);
   });
 
-  test("needsApprovalFn: a routine that approves its tools automatically does not ask; one that respects approvals does", async () => {
-    expect(await ask(make({ autoApproveTools: true }), { skill: "hub", action: "create", inputs: { email: "a" } })).toBe(false);
-    expect(await ask(make({ autoApproveTools: false }), { skill: "hub", action: "create", inputs: { email: "a" } })).toBe(true);
+  test("needsApprovalFn: only 'ask' asks; 'auto' and 'refuse' never do", async () => {
+    const create = { skill: "hub", action: "create", inputs: { email: "a" } };
+    expect(await ask(make({ changingActions: "ask" }), create)).toBe(true);
+    expect(await ask(make({ changingActions: "auto" }), create)).toBe(false);
+    expect(await ask(make({ changingActions: "refuse" }), create)).toBe(false);
+  });
+
+  test("nothing chosen means refuse: a changing action is refused and sends nothing", async () => {
+    const t = make({ changingActions: undefined });
+    expect(await ask(t, { skill: "hub", action: "create", inputs: { email: "a" } })).toBe(false);
+    const r = await exec(t, { skill: "hub", action: "create", inputs: { email: "a" } });
+    expect(r).toEqual({ type: "skill_request_refused", reason: "no_approver", result: REFUSED_HERE });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  test("'auto' runs a changing action without asking", async () => {
+    const r = await exec(make({ changingActions: "auto" }), { skill: "hub", action: "create", inputs: { email: "a" } });
+    expect(r.type).toBe("skill_request_result");
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   test("the same answer when the call is re-validated after the approval", async () => {
@@ -654,13 +678,14 @@ describe("request actions", () => {
     const readOnly = { skill: "hub", action: "find", inputs: { email: "a" } };
     expect(await ask(t, readOnly, "c8")).toBe(false);
     expect(await ask(t, readOnly, "c8", [])).toBe(false);
-    // An answered call keeps needing approval in a run that now approves automatically,
-    // so the SDK honours the answer instead of reading `false` as a denial.
-    expect(await ask(make({ autoApproveTools: true }), input, "c9", answered)).toBe(true);
+    // An answered call keeps needing approval whatever the mode, so the SDK honours
+    // the answer instead of reading `false` as a denial.
+    expect(await ask(make({ changingActions: "auto" }), input, "c9", answered)).toBe(true);
+    expect(await ask(make({ changingActions: "refuse" }), input, "c9", answered)).toBe(true);
   });
 
   test("a changing action on a public surface or channel turn is refused and sends nothing", async () => {
-    const t = make({ publicSurface: true });
+    const t = make({ changingActions: "refuse" });
     const r = await exec(t, { skill: "hub", action: "create", inputs: { email: "a" } });
     expect(r).toEqual({ type: "skill_request_refused", reason: "no_approver", result: REFUSED_HERE });
     expect(send).not.toHaveBeenCalled();
@@ -729,5 +754,133 @@ actions:
     const r = await turn();
     expect(r).toEqual({ type: "skill_request_refused", reason: "waiting", result: "This action was changed and needs a new review." });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("who may change data: the mode each caller passes", () => {
+  test("a chat asks a signed-in person on the app; a guest page, a channel turn or a request without a user refuses", () => {
+    expect(changingActionsForChat({ headers: {} }, { id: 7 })).toBe("ask");
+    expect(changingActionsForChat({ headers: { "x-public-surface": "1" } }, { id: 7 })).toBe("refuse");
+    expect(changingActionsForChat({ headers: {} }, undefined)).toBe("refuse");
+    expect(changingActionsForChat(undefined, { id: 7 })).toBe("ask");
+  });
+
+  test("a routine runs unasked only when its own setting says so; it asks only where the run can wait", () => {
+    expect(changingActionsForRoutine({ autoApproveTools: true, canWaitForApproval: true })).toBe("auto");
+    expect(changingActionsForRoutine({ autoApproveTools: true, canWaitForApproval: false })).toBe("auto");
+    expect(changingActionsForRoutine({ autoApproveTools: false, canWaitForApproval: true })).toBe("ask");
+    expect(changingActionsForRoutine({ autoApproveTools: false, canWaitForApproval: false })).toBe("refuse");
+  });
+});
+
+describe("createFreshRequestSender: the skill row and the definition are read again at each call", () => {
+  const yaml = (path: string) => `version: 1
+actions:
+  find:
+    description: Find a contact.
+    inputs:
+      email: { type: text }
+    request:
+      method: GET
+      url: https://api.example.com${path}
+      query:
+        email: "{{input:email}}"
+`;
+  const KEY = "skills/id-hub/v3/actions.yaml";
+  let stored: { bytes: Buffer; etag: string | null } | undefined;
+  let skillRow: Record<string, unknown> | undefined;
+  let fetchImpl: jest.Mock;
+  const store = {
+    head: async (k: string) => (k === KEY && stored ? { etag: stored.etag } : null),
+    get: async (k: string) => (k === KEY && stored ? stored : Promise.reject(new Error("no"))),
+  };
+  const db = {
+    from: (table: string) => {
+      const b: any = {
+        where: () => b,
+        select: () => b,
+        first: async () =>
+          table === "platform_configurations"
+            ? { config_key: REQUEST_HOSTS_KEY, config_value: JSON.stringify({ hosts: [{ host: "api.example.com", by: "1", at: "x" }] }) }
+            : table === "skills"
+              ? skillRow
+              : undefined,
+      };
+      return b;
+    },
+  };
+  const approve = async () => {
+    const def = (await loadRequestActions([{ id: "id-hub", name: "hub", current_version: 3 }], store)).hub!.actions.find!.request;
+    return { actions: { find: { fingerprint: fingerprintRequest(def), approved: { by: "1", at: "2026-12-17T10:00:00.000Z" }, keys: {} } } };
+  };
+  const sender = () =>
+    createFreshRequestSender({
+      getDb: async () => db,
+      store,
+      send: (a) => sendRequestAction({ ...a, fetchImpl: fetchImpl as any }),
+    });
+  // What the turn loaded at its start: the tool hands this stale snapshot to the sender.
+  const snapshot = async () =>
+    (await loadRequestActions([{ id: "id-hub", name: "hub", current_version: 3, request_approvals: skillRow!.request_approvals }], store)).hub!;
+  const call = async (snap: Awaited<ReturnType<typeof snapshot>>) =>
+    sender()({ skill: snap.skill, actionName: "find", action: snap.actions.find!, inputs: { email: "a@b.example" }, user: { id: 1 } as any });
+
+  beforeEach(() => {
+    __clearRequestDeclarationCache();
+    stored = { bytes: Buffer.from(yaml("/v1/contacts")), etag: '"e1"' };
+    fetchImpl = jest.fn(async (url: string) => ({
+      finalUrl: url,
+      status: 200,
+      contentType: "application/json",
+      body: Buffer.from('{"ok":true}'),
+      truncated: false,
+    }));
+  });
+
+  test("an approval removed between two calls in the same flow makes the second call wait", async () => {
+    skillRow = { id: "id-hub", name: "hub", current_version: 3, request_approvals: await approve() };
+    const snap = await snapshot();
+    expect((await call(snap)).ok).toBe(true);
+    skillRow = { ...skillRow, request_approvals: { actions: {} } }; // revoked mid-run
+    const second = await call(snap);
+    expect(second).toEqual({ ok: false, reason: "waiting", message: "This action has not been reviewed yet." });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  test("a definition changed in storage between two calls is what the second call evaluates", async () => {
+    skillRow = { id: "id-hub", name: "hub", current_version: 3, request_approvals: await approve() };
+    const snap = await snapshot();
+    expect((await call(snap)).ok).toBe(true);
+    stored = { bytes: Buffer.from(yaml("/v1/contacts/delete-all")), etag: '"e2"' };
+    const second = await call(snap);
+    expect(second).toEqual({ ok: false, reason: "waiting", message: "This action was changed and needs a new review." });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  test("a skill or action that is gone is refused in plain words and nothing is sent", async () => {
+    skillRow = { id: "id-hub", name: "hub", current_version: 3, request_approvals: await approve() };
+    const snap = await snapshot();
+    skillRow = undefined;
+    expect(await call(snap)).toEqual({ ok: false, reason: "failed", message: "This skill no longer exists." });
+    skillRow = { id: "id-hub", name: "hub", current_version: 3, request_approvals: await approve() };
+    stored = undefined;
+    expect(await call(snap)).toEqual({
+      ok: false,
+      reason: "failed",
+      message: 'The action "find" is no longer part of the skill\'s current version.',
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  test("without file storage nothing is sent", async () => {
+    const send = jest.fn();
+    const r = await createFreshRequestSender({ getDb: async () => db, store: undefined, send })({
+      skill: { id: "id-hub", name: "hub", version: 3 },
+      actionName: "find",
+      action: {} as any,
+      inputs: {},
+    });
+    expect(r).toEqual({ ok: false, reason: "failed", message: "The skill's actions could not be read just now; try again later." });
+    expect(send).not.toHaveBeenCalled();
   });
 });

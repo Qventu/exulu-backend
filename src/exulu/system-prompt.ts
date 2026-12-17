@@ -90,10 +90,22 @@ export function skillsBlockFor(p: {
     skills: Pick<ExuluSkill, "name" | "description">[];
     hasFileTools: boolean;
     requestActions: LoadedRequestActions;
+    /** Some skill's actions.yaml could not be read from storage this turn. */
+    actionsUnavailable?: boolean;
 }): string | undefined {
     if (!p.skills.length) return undefined;
-    if (p.hasFileTools || Object.keys(p.requestActions).length === 0) return buildSkillsBlock(p.skills);
-    return buildRequestActionsSkillsBlock(p.skills, p.requestActions);
+    const block =
+        p.hasFileTools || Object.keys(p.requestActions).length === 0
+            ? buildSkillsBlock(p.skills)
+            : buildRequestActionsSkillsBlock(p.skills, p.requestActions);
+    return p.actionsUnavailable ? `${block}\n        ${SKILL_ACTIONS_UNAVAILABLE}\n      ` : block;
+}
+
+export const SKILL_ACTIONS_UNAVAILABLE = "The actions of your skills could not be loaded for this turn.";
+
+/** The agent can work with files: it has the sandbox's readFile or bash. */
+export function agentHasFileTools(tools: Record<string, unknown>): boolean {
+    return "readFile" in tools || "bash" in tools;
 }
 
 function buildRequestActionsSkillsBlock(

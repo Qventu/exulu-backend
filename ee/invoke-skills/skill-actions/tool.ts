@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { ExuluAgentToolConfig } from "@EXULU_TYPES/models/exulu-agent-tool-config";
 import type { User } from "@EXULU_TYPES/models/user";
 import { answeredApprovalToolCallIds } from "@SRC/exulu/approval-revalidation";
+import { treatAsGuest } from "@SRC/exulu/public-surface";
 import type { ExuluContext } from "@SRC/exulu/context";
 import { ExuluTool } from "@SRC/exulu/tool";
 import { findContextItems, readContextItem } from "@SRC/templates/tools/context-read-tools";
@@ -18,8 +19,10 @@ import {
   type LoadedSkillActions,
   type RequestAction,
   type RequestSkillRef,
+  reloadRequestAction,
+  type SkillFileStore,
 } from "./load";
-import type { RequestOutcome } from "./request-sender";
+import { sendRequestAction, type RequestOutcome, type SkillRequestAuditEvent } from "./request-sender";
 import type { ActionInput, SkillAction } from "./schema";
 
 export const RUN_SKILL_ACTION_TOOL_ID = "run_skill_action";
@@ -38,6 +41,31 @@ const listOrNone = (names: string[]) => (names.length ? names.join(", ") : "(non
 export const NO_APPROVER_MESSAGE =
   "This action changes data in another system and cannot run here, because nobody can approve it.";
 
+/**
+ * Who may let a request action that changes data in another system run, decided by
+ * the caller of the turn (never derived from other settings):
+ *  - "ask": a person can answer an approval request and the flow can wait for it
+ *    (the app's streaming chat for a signed-in person; a queued routine run that
+ *    respects approvals, which has the waiting state),
+ *  - "auto": the routine's own setting approves its tools automatically,
+ *  - "refuse": nobody can answer (the default for every caller that passes nothing:
+ *    eval runs, a direct routine run, the non-stream API, channels, guest pages,
+ *    agent-as-tool). The action is refused, so nothing is left waiting.
+ */
+export type ChangingActions = "ask" | "auto" | "refuse";
+
+/** The streaming chat: a signed-in person on the app can answer; a guest page or a request without a user cannot. */
+export const changingActionsForChat = (
+  req: { headers?: Record<string, unknown> } | undefined,
+  user: { id?: unknown } | null | undefined,
+): ChangingActions => (treatAsGuest(req, user) ? "refuse" : "ask");
+
+/** A routine run: unattended changes only by its own setting; asking only where the run can wait for the answer. */
+export const changingActionsForRoutine = (p: {
+  autoApproveTools: boolean;
+  canWaitForApproval: boolean;
+}): ChangingActions => (p.autoApproveTools ? "auto" : p.canWaitForApproval ? "ask" : "refuse");
+
 /** Sends one request action; the caller binds the database, the agent and the audit sink. */
 export type SendSkillRequest = (args: {
   skill: RequestSkillRef;
@@ -46,6 +74,39 @@ export type SendSkillRequest = (args: {
   inputs: Record<string, string>;
   user?: User;
 }) => Promise<RequestOutcome>;
+
+/**
+ * The sender the converter hands the tool. The turn's snapshot (skill row and
+ * declaration loaded when the turn started, or when a routine flow started) is not
+ * trusted for sending: right before each call the skill row is re-selected and its
+ * current version's declaration re-read, and the request is evaluated and sent with
+ * those, so a revoked approval or key grant, or a changed definition, applies at once.
+ */
+export const createFreshRequestSender = (deps: {
+  getDb: () => Promise<any>;
+  /** Absent without file storage: nothing can be re-read, so nothing is sent. */
+  store: SkillFileStore | undefined;
+  agent?: { id: string; name?: string };
+  audit?: (event: SkillRequestAuditEvent) => void;
+  send?: typeof sendRequestAction;
+}): SendSkillRequest => async (args) => {
+  if (!deps.store) {
+    return { ok: false, reason: "failed", message: "The skill's actions could not be read just now; try again later." };
+  }
+  const db = await deps.getDb();
+  const fresh = await reloadRequestAction(db, deps.store, args.skill.id, args.actionName);
+  if (!fresh.ok) return { ok: false, reason: "failed", message: fresh.message };
+  return (deps.send ?? sendRequestAction)({
+    db,
+    skill: fresh.skill,
+    actionName: args.actionName,
+    action: fresh.action,
+    inputs: args.inputs,
+    user: args.user,
+    agent: deps.agent,
+    audit: deps.audit,
+  });
+};
 
 /**
  * The actions the tool offers, by skill: script actions from the sandbox's pinned
@@ -92,10 +153,8 @@ export const createRunSkillActionTool = (deps: {
   requestActions?: LoadedRequestActions;
   /** Required when `requestActions` has any. */
   sendRequest?: SendSkillRequest;
-  /** A channel turn or a guest page: nobody can approve, so a changing request action is refused. */
-  publicSurface?: boolean;
-  /** A routine run that approves its tools automatically: a changing request action runs without asking. */
-  autoApproveTools?: boolean;
+  /** Who may let a changing request action run this turn; absent = "refuse". */
+  changingActions?: ChangingActions;
   contexts: ExuluContext[];
   connectedContextIds: Set<string>;
   /** Cuts `text` to about `charLimit` characters (plus a truncation marker). */
@@ -107,6 +166,7 @@ export const createRunSkillActionTool = (deps: {
   resultCharLimit: number;
 }): ExuluTool => {
   const { handle, contexts, connectedContextIds, truncate, resultCharLimit } = deps;
+  const changingActions: ChangingActions = deps.changingActions ?? "refuse";
   const requestActions = deps.requestActions ?? {};
   const hasRequestActions = Object.keys(requestActions).length > 0;
   // A request action in the pinned copy is never used: only the stored one is.
@@ -156,14 +216,14 @@ export const createRunSkillActionTool = (deps: {
     }),
     config: [],
     needsApproval: false,
-    // Asks exactly for a request action that changes data, where a person can answer.
-    // The answer depends only on the input, the surface and the routine's setting, all
-    // fixed for the turn, so the SDK's re-validation of an answered call gets the same
-    // answer; an answered call keeps needing approval even if the file changed since
-    // (approval-revalidation.ts). "Allow for this chat" never applies to a function form.
+    // Asks exactly for a request action that changes data, and only in mode "ask".
+    // The answer depends only on the input and the turn's mode, so the SDK's
+    // re-validation of an answered call gets the same answer; an answered call keeps
+    // needing approval whatever happened since (approval-revalidation.ts).
+    // "Allow for this chat" never applies to a function form.
     needsApprovalFn: async (input, { toolCallId, messages }) => {
       if (answeredApprovalToolCallIds(messages as any).has(toolCallId)) return true;
-      if (deps.publicSurface || deps.autoApproveTools) return false;
+      if (changingActions !== "ask") return false;
       return requestActionOf(input)?.request.changesData === true;
     },
     execute: async (params: any) => {
@@ -185,7 +245,7 @@ export const createRunSkillActionTool = (deps: {
       }
       const action = skill.actions[actionName]!;
       const label = `${skillName} / ${actionName}`;
-      if (action.kind === "request" && action.request.changesData && deps.publicSurface) {
+      if (action.kind === "request" && action.request.changesData && changingActions === "refuse") {
         return { type: "skill_request_refused", reason: "no_approver", result: NO_APPROVER_MESSAGE };
       }
       if (action.kind === "run" && !handle) {
