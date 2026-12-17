@@ -23,7 +23,8 @@ const findMock = findContextItems as jest.Mock;
 const NOT_FOUND = 'Item not found in "Pitches", or you do not have access to it.';
 const ROWS = [{ id: "r1" }, { id: "r2" }, { id: "r3" }];
 
-const action = (a: Partial<SkillAction>): SkillAction => ({
+const action = (a: Partial<Extract<SkillAction, { kind: "run" }>>): SkillAction => ({
+  kind: "run",
   description: "d",
   run: "true",
   timeoutSeconds: 60,

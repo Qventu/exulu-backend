@@ -99,6 +99,7 @@ export const createRunSkillActionTool = (deps: {
       }
       const action = skill.actions[actionName]!;
       const label = `${skillName} / ${actionName}`;
+      if (action.kind === "request") return refuse(`${label} is a request action, which is not available yet.`);
       const declaredNames = Object.keys(action.inputs);
       const inputList = `Inputs of ${label}: ${listOrNone(declaredNames)}.`;
 
