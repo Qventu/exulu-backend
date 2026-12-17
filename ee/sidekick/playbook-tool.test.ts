@@ -97,11 +97,29 @@ describe("playbook content", () => {
     expect(after).not.toMatch(/by hand[^.]*(routine|eval|test)/i);
   });
 
+  it("method point 6: a person without the right gets no card, and stored keys are not promised to skills", () => {
+    const point = methodPoint(6);
+    expect(point).not.toContain("the card is refused");
+    expect(point).toMatch(/get no card/);
+    expect(point).toMatch(/cannot store keys/);
+    expect(point).not.toContain("made available to that one skill or action");
+    expect(point).toMatch(/tool settings such as web search/);
+    expect(point).toMatch(/keys for skills (and actions )?come later/);
+  });
+
   /** The "Out of reach" section of agent-settings. */
   const outOfReach = () => {
     const body = PLAYBOOKS["agent-settings"].body;
     return body.slice(body.indexOf("## Out of reach"));
   };
+
+  it("agent-settings keeps the secure key card out of the out-of-reach list but still says never in the chat", () => {
+    expect(outOfReach()).not.toContain("sidekick_request_secret");
+    const body = PLAYBOOKS["agent-settings"].body;
+    const keys = body.slice(body.indexOf("## Keys and variables"), body.indexOf("## Out of reach"));
+    expect(keys).toContain("sidekick_request_secret");
+    expect(keys).toContain("Never ask for a key in the chat");
+  });
 
   it("agent-settings names what is out of reach, and routines and evals are no longer among it", () => {
     const section = outOfReach();
