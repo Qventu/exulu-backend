@@ -20,6 +20,7 @@ import { createSidekickPlaybookTool } from "./playbook-tool";
 import { createSidekickReadTool } from "./read-tool";
 import { createSidekickRoutineTools } from "./routine-tools";
 import { createSidekickSecretTool } from "./secret-tool";
+import { createSidekickSettingsTools } from "./settings-tool";
 import { codeWebSearch, type ResolvedSidekickSettings, type SidekickWebSearch } from "./settings";
 
 export const SIDEKICK_PROMPT = `You are the Sidekick, the assistant built into this platform. You help people plan and build agents for their work.
@@ -128,7 +129,7 @@ export const buildSidekickAgent = (config: ExuluConfig, settings?: ResolvedSidek
 /** The Sidekick's own tools for this turn; [] for every other agent. */
 export const collectSidekickTools = (
   agent: ExuluAgent | undefined,
-  deps: { approvedTools?: string[]; context?: SidekickContext; user?: User },
+  deps: { approvedTools?: string[]; context?: SidekickContext; user?: User; config?: ExuluConfig },
 ): ExuluTool[] => {
   if (!isSidekickAgentId(agent?.id)) return [];
   return [
@@ -139,5 +140,6 @@ export const collectSidekickTools = (
     createSidekickEvalRunTool(),
     ...createSidekickRoutineTools(),
     createSidekickSecretTool({ user: deps.user }),
+    ...createSidekickSettingsTools({ user: deps.user, config: deps.config }),
   ];
 };

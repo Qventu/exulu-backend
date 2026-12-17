@@ -371,7 +371,7 @@ export const convertExuluToolsToAiSdkTools = async (
     }
   }
   // The Sidekick's own tools (read, playbook, agent create/update); none for any other agent.
-  for (const sidekickTool of collectSidekickTools(agent, { approvedTools, context: sidekickContext, user })) {
+  for (const sidekickTool of collectSidekickTools(agent, { approvedTools, context: sidekickContext, user, config: exuluConfig })) {
     if (!disabled.has(sidekickTool.id)) {
       currentTools.push(sidekickTool);
     }
