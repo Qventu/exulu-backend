@@ -7,12 +7,15 @@ import {
   parseApprovals,
   removeHost,
   REQUEST_HOSTS_KEY,
+  ReviewChangedError,
   reviewDefinitions,
   revokeKeyGrant,
   saveReview,
   storedKeyNames,
   type SkillRequestApprovals,
 } from "./approvals";
+import { PROTECTED_CONFIG_KEYS } from "@SRC/exulu/protected-config-keys";
+
 import { fingerprintRequest } from "./request";
 import type { RequestDefinition } from "./schema";
 
@@ -137,15 +140,15 @@ describe("reviewDefinitions", () => {
 
   it.each([
     ["the URL", { url: "https://api.example.com/v2/items" }],
-    ["the method", { method: "POST" as const, changesData: false }],
+    ["the method", { method: "PUT" as const, changesData: true }],
     ["a header", { headers: { Authorization: "Bearer {{key:EXAMPLE_TOKEN}}", "X-A": "1" } }],
     ["a query entry", { query: { q: "{{input:term}}", limit: "5" } }],
-    ["changes_data", { changesData: true }],
-    ["the body", { body: { a: "{{input:term}}" } }],
-  ])("changing %s makes the action wait again and drops its key grants", (_label, change) => {
-    const first = reviewDefinitions(EMPTY, { list: def() }, [HOST], superAdmin, NOW).approvals;
+    ["changes_data", { method: "POST" as const, changesData: false }, { method: "POST" as const, changesData: true }],
+    ["the body", { method: "POST" as const, body: { a: "{{input:term}}" } }, { method: "POST" as const }],
+  ])("changing %s makes the action wait again and drops its key grants", (_label, change, base = {}) => {
+    const first = reviewDefinitions(EMPTY, { list: def(base as Partial<RequestDefinition>) }, [HOST], superAdmin, NOW).approvals;
     const changed = def(change as Partial<RequestDefinition>);
-    expect(fingerprintRequest(changed)).not.toBe(fingerprintRequest(def()));
+    expect(fingerprintRequest(changed)).not.toBe(fingerprintRequest(def(base as Partial<RequestDefinition>)));
     // evaluated against the old approvals: waits
     expect(evaluateAction("list", changed, first, [HOST], ["EXAMPLE_TOKEN"])).toMatchObject({
       definitionApproved: false,
@@ -209,20 +212,35 @@ type Tables = { skills: any[]; variables: any[]; platform_configurations: any[] 
 
 const makeDb = (tables: Tables) => {
   const locks: { table: string }[] = [];
-  let queue: Promise<unknown> = Promise.resolve();
   const tick = () => new Promise((r) => setImmediate(r));
-  const make = (inTrx: boolean) => {
+  // Row locks: a `forUpdate()` read waits until the transaction holding the same lock
+  // ends. Transactions otherwise interleave, so a missing lock loses an update.
+  const queues = new Map<string, Promise<void>>();
+  const acquire = async (key: string, held: Map<string, () => void>) => {
+    if (held.has(key)) return;
+    const prev = queues.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const mine = new Promise<void>((r) => (release = r));
+    queues.set(key, prev.then(() => mine));
+    await prev;
+    held.set(key, release);
+  };
+  const make = (held: Map<string, () => void>) => {
     const from = (table: keyof Tables) => {
       let crit: Record<string, unknown> = {};
       let inList: [string, unknown[]] | undefined;
       let conflict: "ignore" | "merge" | undefined;
       let mergePatch: any;
+      let lock = false;
       const rows = () => tables[table];
       const matches = () =>
         rows().filter(
           (r) =>
             Object.entries(crit).every(([k, v]) => r[k] === v) && (!inList || inList[1].includes(r[inList[0]])),
         );
+      const lockIfAsked = async () => {
+        if (lock) await acquire(`${table}:${JSON.stringify(crit)}`, held);
+      };
       const b: any = {
         where(c: Record<string, unknown>) {
           crit = c;
@@ -234,10 +252,12 @@ const makeDb = (tables: Tables) => {
         },
         forUpdate() {
           locks.push({ table });
+          lock = true;
           return b;
         },
         select: () => b,
         first: async () => {
+          await lockIfAsked();
           await tick();
           const r = matches()[0];
           return r && JSON.parse(JSON.stringify(r));
@@ -268,18 +288,19 @@ const makeDb = (tables: Tables) => {
           for (const r of matches()) Object.assign(r, patch);
         },
       };
-      void inTrx;
       return b;
     };
     return from;
   };
   const db: any = {
-    from: make(false),
-    // a real row lock serialises concurrent transactions on the same rows; a queue models that
-    transaction: (cb: any) => {
-      const run = queue.then(() => cb({ from: make(true) }));
-      queue = run.catch(() => undefined);
-      return run;
+    from: make(new Map()),
+    transaction: async (cb: any) => {
+      const held = new Map<string, () => void>();
+      try {
+        return await cb({ from: make(held) });
+      } finally {
+        for (const release of held.values()) release();
+      }
     },
   };
   return { db, locks };
@@ -323,17 +344,13 @@ describe("saveReview", () => {
     const t = seed();
     const { db } = makeDb(t);
     const defs = { list: def() };
-    const [a, b] = await Promise.all([
+    // One person grants the keys while another, without the right, only approves the definition.
+    await Promise.all([
       saveReview(db, { skillId: "s1", defs, user: keyManager }),
-      saveReview(db, { skillId: "s1", defs, user: superAdmin }),
+      saveReview(db, { skillId: "s1", defs, user: nobody }),
     ]);
-    void a;
-    void b;
     const stored = parseApprovals(t.skills[0].request_approvals);
     expect(stored.actions.list!.keys.EXAMPLE_TOKEN).toBeDefined();
-    expect((await loadApprovedHosts(db)).map((h) => h.host)).toEqual([HOST]);
-    const final = await saveReview(db, { skillId: "s1", defs, user: nobody });
-    expect(final[0]!.ready).toBe(true);
   });
 
   it("two concurrent reviews on different skills both add their host", async () => {
@@ -388,5 +405,52 @@ describe("storedKeyNames", () => {
     const { db } = makeDb(seed({ variables: [{ name: "A" }, { name: "B" }] }));
     expect((await storedKeyNames(db, ["A", "C"])).sort()).toEqual(["A"]);
     expect(await storedKeyNames(db, [])).toEqual([]);
+  });
+});
+
+describe("saveReview with expected fingerprints", () => {
+  const expectedOf = (defs: Record<string, RequestDefinition>) =>
+    Object.fromEntries(Object.entries(defs).map(([n, d]) => [n, fingerprintRequest(d)]));
+  const MESSAGE = "This skill changed while you were looking at it. Review it again.";
+
+  it("approves when the definitions are the ones shown", async () => {
+    const t = seed();
+    const { db } = makeDb(t);
+    const defs = { list: def(), ping: keyless() };
+    const states = await saveReview(db, { skillId: "s1", defs, user: superAdmin, expected: expectedOf(defs) });
+    expect(states.every((s) => s.ready)).toBe(true);
+  });
+
+  it.each([
+    ["a definition changed", (d: any) => ({ ...d, list: def({ url: "https://api.example.com/other" }) })],
+    ["an action was added", (d: any) => ({ ...d, extra: keyless() })],
+    ["an action was removed", (d: any) => ({ list: d.list })],
+  ])("refuses and writes nothing when %s after the reviewer looked", async (_label, change) => {
+    const t = seed();
+    const { db } = makeDb(t);
+    const shown = { list: def(), ping: keyless() };
+    const expected = expectedOf(shown);
+    const err = await saveReview(db, { skillId: "s1", defs: change(shown), user: superAdmin, expected }).catch((e) => e);
+    expect(err).toBeInstanceOf(ReviewChangedError);
+    expect(err.message).toBe(MESSAGE);
+    expect(t.skills[0].request_approvals).toBeNull();
+    expect(t.platform_configurations).toEqual([]);
+  });
+
+  it("is optional: without it the review applies as before", async () => {
+    const { db } = makeDb(seed());
+    await expect(saveReview(db, { skillId: "s1", defs: { list: def() }, user: superAdmin })).resolves.toHaveLength(1);
+  });
+});
+
+describe("protected config keys", () => {
+  it("includes the approved hosts row", () => {
+    expect(PROTECTED_CONFIG_KEYS).toContain(REQUEST_HOSTS_KEY);
+  });
+  it("creates the hosts row private", async () => {
+    const t = seed();
+    const { db } = makeDb(t);
+    await saveReview(db, { skillId: "s1", defs: { list: def() }, user: superAdmin });
+    expect(t.platform_configurations[0].rights_mode).toBe("private");
   });
 });

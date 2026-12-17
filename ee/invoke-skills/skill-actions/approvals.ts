@@ -181,6 +181,7 @@ const lockHosts = async (trx: any): Promise<ApprovedHost[]> => {
       config_key: REQUEST_HOSTS_KEY,
       config_value: JSON.stringify({ hosts: [] }),
       description: "Hosts that skill request actions may call",
+      rights_mode: "private",
     })
     .onConflict("config_key")
     .ignore();
@@ -188,16 +189,9 @@ const lockHosts = async (trx: any): Promise<ApprovedHost[]> => {
   return parseHosts(row?.config_value);
 };
 
+/** The row exists: lockHosts created it. */
 const writeHosts = (trx: any, hosts: ApprovedHost[]) =>
-  trx
-    .from("platform_configurations")
-    .insert({
-      config_key: REQUEST_HOSTS_KEY,
-      config_value: JSON.stringify({ hosts }),
-      description: "Hosts that skill request actions may call",
-    })
-    .onConflict("config_key")
-    .merge({ config_value: JSON.stringify({ hosts }) });
+  hostsRow(trx).update({ config_value: JSON.stringify({ hosts }) });
 
 const lockSkill = async (trx: any, skillId: string) => {
   const skill = await trx.from("skills").where({ id: skillId }).forUpdate().first();
@@ -208,12 +202,39 @@ const lockSkill = async (trx: any, skillId: string) => {
 const writeApprovals = (trx: any, skillId: string, approvals: SkillRequestApprovals) =>
   trx.from("skills").where({ id: skillId }).update({ request_approvals: JSON.stringify(approvals) });
 
-/** Applies one person's review of a skill's request actions and returns the resulting states. */
+/** The skill's definitions are not the ones the reviewer was shown. Nothing was written. */
+export class ReviewChangedError extends Error {
+  constructor() {
+    super("This skill changed while you were looking at it. Review it again.");
+    this.name = "ReviewChangedError";
+  }
+}
+
+const matchesExpected = (defs: Record<string, RequestDefinition>, expected: Record<string, string>): boolean => {
+  const names = Object.keys(defs);
+  const shown = Object.keys(expected);
+  return (
+    names.length === shown.length &&
+    names.every((n) => Object.hasOwn(expected, n) && expected[n] === fingerprintRequest(defs[n]!))
+  );
+};
+
+/**
+ * Applies one person's review of a skill's request actions and returns the resulting states.
+ * With `expected` (action to fingerprint, as the reviewer saw it) the review is refused with
+ * ReviewChangedError unless `defs` is exactly that set.
+ */
 export const saveReview = async (
   db: any,
-  input: { skillId: string; defs: Record<string, RequestDefinition>; user: User },
-): Promise<ActionState[]> =>
-  db.transaction(async (trx: any) => {
+  input: {
+    skillId: string;
+    defs: Record<string, RequestDefinition>;
+    user: User;
+    expected?: Record<string, string>;
+  },
+): Promise<ActionState[]> => {
+  if (input.expected && !matchesExpected(input.defs, input.expected)) throw new ReviewChangedError();
+  return db.transaction(async (trx: any) => {
     const skill = await lockSkill(trx, input.skillId);
     const now = new Date().toISOString();
     const rights = approverRights(input.user);
@@ -237,6 +258,7 @@ export const saveReview = async (
       evaluateAction(name, def, approvals, hosts.map((h) => h.host), stored),
     );
   });
+};
 
 /** Super admin only. True when the host was approved and is now removed. */
 export const removeHost = async (db: any, host: string, user: User): Promise<boolean> => {

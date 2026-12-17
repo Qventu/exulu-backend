@@ -1,4 +1,5 @@
 import type { ExuluTableDefinition } from "@EXULU_TYPES/exulu-table-definition";
+import { isProtectedConfigKey, SERVER_OWNED_FIELDS } from "@SRC/exulu/protected-config-keys";
 import type { ExuluContext } from "@SRC/exulu/context";
 import { getChunksTableName, getTableName } from "@SRC/exulu/context";
 import { deleteChunks } from "@SRC/exulu/chunk-writes";
@@ -610,6 +611,9 @@ export function createMutations(
       // A session naming the Sidekick needs someone who may use it (ee/sidekick/gates.ts).
       const sidekickRefusal = sidekickSessionWriteRefusal({ table: tableNamePlural, agent: item.agent, user: context.user });
       if (sidekickRefusal) throw new Error(sidekickRefusal);
+
+      // A copy starts without server-owned columns (skills.request_approvals): it must be reviewed afresh.
+      for (const field of SERVER_OWNED_FIELDS[tableNamePlural] ?? []) delete item[field];
 
       // For copied records we set the rights
       // mode to private and the created_by to
@@ -2082,6 +2086,67 @@ export function createMutations(
       (mutations as Record<string, any>)[key] = async (parent: any, args: any, context: any, info: any) => {
         if (context?.user?.super_admin !== true) {
           throw new Error(`${table.name.plural} rows may only be changed by super admins through this API.`);
+        }
+        return inner(parent, args, context, info);
+      };
+    }
+  }
+
+  // Server-owned columns (skills.request_approvals) are written by the review code only:
+  // whatever a client sends for them is dropped before the generated resolver runs.
+  const serverOwned = SERVER_OWNED_FIELDS[tableNamePlural] ?? [];
+  if (serverOwned.length > 0) {
+    for (const key of [`${tableNamePlural}CreateOne`, `${tableNamePlural}UpdateOne`, `${tableNamePlural}UpdateOneById`]) {
+      const inner = (mutations as Record<string, any>)[key];
+      if (!inner) continue;
+      (mutations as Record<string, any>)[key] = async (parent: any, args: any, context: any, info: any) => {
+        const input = args?.input && typeof args.input === "object" ? { ...args.input } : args?.input;
+        if (input) for (const field of serverOwned) delete input[field];
+        return inner(parent, { ...args, input }, context, info);
+      };
+    }
+  }
+
+  // platform_configurations rows under a protected key (PROTECTED_CONFIG_KEYS) change only
+  // by a super admin. Judged on the row as stored AND on the key the write would leave,
+  // so a rename can neither leave a protected key nor move another row into one.
+  if (tableNamePlural === "platform_configurations") {
+    const refuse = () => {
+      throw new Error("This setting can only be changed by super admins.");
+    };
+    const rowKey = async (context: any, args: any): Promise<unknown> => {
+      const { db } = context;
+      let row: any;
+      if (args?.id !== undefined && args?.id !== null) {
+        row = await db.from(tableNamePlural).where({ id: args.id }).first();
+      } else if (args?.where) {
+        row = await applyFilters(db.from(tableNamePlural), args.where, table).first();
+      }
+      return row?.config_key;
+    };
+    for (const key of [
+      `${tableNamePlural}CreateOne`,
+      `${tableNamePlural}CopyOneById`,
+      `${tableNamePlural}UpdateOne`,
+      `${tableNamePlural}UpdateOneById`,
+      `${tableNamePlural}RemoveOneById`,
+      `${tableNamePlural}RemoveOne`,
+    ]) {
+      const inner = (mutations as Record<string, any>)[key];
+      if (!inner) continue;
+      (mutations as Record<string, any>)[key] = async (parent: any, args: any, context: any, info: any) => {
+        if (context?.user?.super_admin !== true) {
+          if (isProtectedConfigKey(args?.input?.config_key)) refuse();
+          if (isProtectedConfigKey(await rowKey(context, args))) refuse();
+          // An upsert lands on the row named by id or by key.
+          if (key.endsWith("CreateOne") && args?.upsert) {
+            const { db } = context;
+            const byId = args.input?.id ? await db.from(tableNamePlural).where({ id: args.input.id }).first() : undefined;
+            const byKey = args.input?.config_key
+              ? await db.from(tableNamePlural).where({ config_key: args.input.config_key }).first()
+              : undefined;
+            if (isProtectedConfigKey(byId?.config_key) || isProtectedConfigKey(byKey?.config_key)) refuse();
+          }
         }
         return inner(parent, args, context, info);
       };

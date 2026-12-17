@@ -1,6 +1,12 @@
 import type { ExuluConfig } from "@SRC/exulu/app/index";
 
-import { parseSidekickSettings, resolveSidekickSettings } from "./settings";
+import { PROTECTED_CONFIG_KEYS } from "@SRC/exulu/protected-config-keys";
+
+import { parseSidekickSettings, resolveSidekickSettings, SIDEKICK_SETTINGS_KEY } from "./settings";
+
+test("the Sidekick settings row is a protected config key", () => {
+  expect(PROTECTED_CONFIG_KEYS).toContain(SIDEKICK_SETTINGS_KEY);
+});
 
 const config = (sidekick?: { internetSearchVariable?: string; recommendedModel?: string }) =>
   ({ sidekick }) as unknown as ExuluConfig;

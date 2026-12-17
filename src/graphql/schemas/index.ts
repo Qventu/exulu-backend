@@ -1,4 +1,5 @@
 import { managedContextId } from "@SRC/exulu/managed-contexts";
+import { SERVER_OWNED_FIELDS } from "@SRC/exulu/protected-config-keys";
 import { knowledgeAgentsResolver, knowledgeAgentType } from "../resolvers/knowledge-search";
 import { knowledgeHealth } from "../resolvers/knowledge-health";
 import { fileKnowledgeBase } from "@SRC/postgres/knowledge-folders";
@@ -215,7 +216,12 @@ export function createExuluContextsTypeDefs(table: ExuluTableDefinition): string
   // payloads (graphqlFields above). The sole name-based exclusion here is
   // guest_password_hash: clients must never set it directly; they use the
   // guest_password input field instead (the resolver derives the hash).
-  const inputFields = table.fields.filter((f) => f.name !== "guest_password_hash");
+  // Server-owned columns (SERVER_OWNED_FIELDS, e.g. skills.request_approvals) are readable
+  // but never accepted from a client.
+  const serverOwned = SERVER_OWNED_FIELDS[table.name.plural] ?? [];
+  const inputFields = table.fields.filter(
+    (f) => f.name !== "guest_password_hash" && !serverOwned.includes(f.name),
+  );
   const inputExtra =
     table.name.singular === "agent" ? "  guest_password: String" : "";
   const inputDef = `
