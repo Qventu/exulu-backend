@@ -4,7 +4,7 @@ import { guardedFetch, GuardedFetchError } from "@SRC/exulu/net/guarded-fetch";
 import { BlockedAddressError } from "@SRC/exulu/net/public-address";
 import type { AuditSkillRequestInput } from "@SRC/exulu/audit/event";
 import { evaluateAction, loadApprovedHosts, parseApprovals, storedKeyNames } from "./approvals";
-import { renderRequest, requestKeyNames, RequestTemplateError } from "./request";
+import { renderRequest, requestHost, requestKeyNames, RequestTemplateError } from "./request";
 import type { ResultRules, SkillAction } from "./schema";
 
 export type SkillRequestAuditEvent = AuditSkillRequestInput;
@@ -33,7 +33,10 @@ const formsOf = (secret: string): string[] => {
     b64url + "=".repeat((4 - (b64url.length % 4)) % 4),
     encodeURIComponent(secret),
     JSON.stringify(secret).slice(1, -1),
+    new URLSearchParams({ k: secret }).toString().slice(2),
   ]);
+  // Percent-encoded forms also appear with lower-case hex digits.
+  for (const f of [...forms]) forms.add(f.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()));
   return [...forms].filter((f) => f.length > 0);
 };
 
@@ -50,11 +53,7 @@ const baseType = (contentType: string): string => contentType.split(";")[0]!.tri
 const isReadable = (contentType: string): boolean => {
   const type = baseType(contentType);
   return (
-    type.startsWith("text/") ||
-    type === "application/json" ||
-    type.endsWith("+json") ||
-    type === "application/xml" ||
-    type.endsWith("+xml")
+    type.startsWith("text/") || type === "application/json" || type.endsWith("+json")
   );
 };
 const isJson = (contentType: string): boolean => {
@@ -113,18 +112,22 @@ export const shapeAnswer = (
   bodyTruncated = false,
 ): { text: string; truncated: boolean } => {
   let text = body.toString("utf8");
-  if (rules.fields?.length && isJson(contentType)) {
+  const looksJson = isJson(contentType) || /^\s*[{[]/.test(text);
+  if (looksJson) {
     try {
-      const parsed = JSON.parse(text);
-      let kept: unknown = undefined;
-      for (const path of rules.fields) {
-        const part = pick(parsed, path.split("."));
-        if (part !== undefined) kept = kept === undefined ? part : merge(kept, part);
+      let value: unknown = JSON.parse(text);
+      if (rules.fields?.length && isJson(contentType)) {
+        let kept: unknown = undefined;
+        for (const path of rules.fields) {
+          const part = pick(value, path.split("."));
+          if (part !== undefined) kept = kept === undefined ? part : merge(kept, part);
+        }
+        value = kept ?? {};
       }
-      // Scrub the decoded strings too, so an escaped form (\/ or \uXXXX) in the raw text cannot hide a key.
-      text = JSON.stringify(mapStrings(kept ?? {}, (s) => scrub(s, secrets)));
+      // Scrub the decoded keys and strings, so a JSON escape (\/, \uXXXX) in the raw text cannot hide a key.
+      text = JSON.stringify(mapStrings(value, (s) => scrub(s, secrets)));
     } catch {
-      // not parsable: the text goes on as it is
+      // not parsable: the raw text is scrubbed below
     }
   }
   text = scrub(text, secrets);
@@ -192,98 +195,117 @@ export const sendRequestAction = async (input: {
   const def = action.request;
   const secrets: string[] = [];
   const safe = (text: string) => scrub(text, secrets);
-
+  const started = Date.now();
+  // What the audit event may say; filled in as the call gets further. The path starts as the
+  // template's literal path (placeholders unrendered), so a refusal never carries an input value.
+  const meta: { host: string; method: string; path: string; httpStatus?: number } = {
+    host: "",
+    method: def.method,
+    path: (/^https:\/\/[^/?#]*([^?#]*)/.exec(def.url)?.[1] || "/"),
+  };
   try {
-    // 1. Approvals
-    const approvals = parseApprovals(skill.request_approvals);
-    let state: ReturnType<typeof evaluateAction>;
-    try {
-      const hosts = (await loadApprovedHosts(db)).map((h) => h.host);
-      const stored = await storedKeyNames(db, requestKeyNames(def));
-      state = evaluateAction(actionName, def, approvals, hosts, stored);
-    } catch (e) {
-      if (e instanceof RequestTemplateError) return fail("failed", e.message);
-      throw e;
-    }
-    if (!state.ready) {
-      return fail("waiting", waitingMessage(state, Object.hasOwn(approvals.actions, actionName)));
-    }
-
-    // 2. Keys, at the last moment
-    const keys: Record<string, string> = {};
-    for (const name of requestKeyNames(def)) {
-      const value = await loadKey(db, name);
-      if (value === undefined) return fail("missing_key", `The key ${name} could not be read.`);
-      keys[name] = value;
-      secrets.push(value);
-    }
-
-    // 3. Render
-    const optional = Object.entries(action.inputs)
-      .filter(([, i]) => i.type === "text" && i.required === false)
-      .map(([n]) => n);
-    let rendered;
-    try {
-      rendered = renderRequest(def, input.inputs, keys, optional);
-    } catch (e) {
-      if (e instanceof RequestTemplateError) return fail("bad_input", safe(e.message));
-      throw e;
-    }
-
-    // 4. Send
-    const started = Date.now();
-    const path = new URL(rendered.url).pathname;
-    const emit = (httpStatus?: number) => {
-      if (!input.audit) return;
-      try {
-        input.audit({
-          skill: { id: skill.id, name: skill.name, version: skill.version },
-          action: actionName,
-          method: rendered.method,
-          host: state.host,
-          path,
-          httpStatus,
-          durationMs: Date.now() - started,
-          userId: input.user?.id,
-          agentId: input.agent?.id,
-        });
-      } catch {
-        // an audit sink must never fail the call
-      }
-    };
-    let response;
-    try {
-      response = await (input.fetchImpl ?? guardedFetch)(rendered.url, {
-        method: rendered.method,
-        headers: rendered.headers,
-        body: rendered.body,
-        followRedirects: false,
-        timeoutMs: action.timeoutSeconds * 1000,
-        maxBytes: READ_LIMIT_BYTES,
-      });
-    } catch (e) {
-      emit(undefined);
-      if (e instanceof BlockedAddressError) return fail("blocked", safe(e.message));
-      if (e instanceof GuardedFetchError) return fail("failed", safe(e.message));
-      return fail("failed", "The request could not be sent.");
-    }
-    emit(response.status);
-
-    // 5. Shape
-    if (response.redirectedTo !== undefined) {
-      return fail("blocked", "The service answered with a redirect, which is not followed.");
-    }
-    if (response.body.length > 0 && !isReadable(response.contentType)) {
-      const type = safe(baseType(response.contentType).slice(0, 100)) || "unknown";
-      return fail(
-        "failed",
-        `The service answered with content of type ${type}, which cannot be read; only JSON and text are supported.`,
-      );
-    }
-    const shaped = shapeAnswer(response.body, response.contentType, action.result, secrets, response.truncated);
-    return { ok: true, status: response.status, text: shaped.text, truncated: shaped.truncated };
+    meta.host = requestHost(def);
   } catch {
-    // An unexpected error may carry anything: report none of it.
-    return fail("failed", "The request could not be completed.");
+    // a broken definition is reported below
   }
+
+  const attempt = async (): Promise<RequestOutcome> => {
+    try {
+      // 1. Approvals
+      const approvals = parseApprovals(skill.request_approvals);
+      let state: ReturnType<typeof evaluateAction>;
+      try {
+        const hosts = (await loadApprovedHosts(db)).map((h) => h.host);
+        const stored = await storedKeyNames(db, requestKeyNames(def));
+        state = evaluateAction(actionName, def, approvals, hosts, stored);
+      } catch (e) {
+        if (e instanceof RequestTemplateError) return fail("failed", e.message);
+        throw e;
+      }
+      if (!state.ready) {
+        return fail("waiting", waitingMessage(state, Object.hasOwn(approvals.actions, actionName)));
+      }
+
+      // 2. Keys, at the last moment
+      const keys: Record<string, string> = {};
+      for (const name of requestKeyNames(def)) {
+        const value = await loadKey(db, name);
+        if (value === undefined) return fail("missing_key", `The key ${name} could not be read.`);
+        keys[name] = value;
+        secrets.push(value);
+      }
+
+      // 3. Render
+      const optional = Object.entries(action.inputs)
+        .filter(([, i]) => i.type === "text" && i.required === false)
+        .map(([n]) => n);
+      let rendered;
+      try {
+        rendered = renderRequest(def, input.inputs, keys, optional);
+      } catch (e) {
+        if (e instanceof RequestTemplateError) return fail("bad_input", safe(e.message));
+        throw e;
+      }
+
+      // 4. Send
+      meta.method = rendered.method;
+      meta.path = new URL(rendered.url).pathname;
+      let response;
+      try {
+        response = await (input.fetchImpl ?? guardedFetch)(rendered.url, {
+          method: rendered.method,
+          headers: rendered.headers,
+          body: rendered.body,
+          followRedirects: false,
+          timeoutMs: action.timeoutSeconds * 1000,
+          maxBytes: READ_LIMIT_BYTES,
+        });
+      } catch (e) {
+        if (e instanceof BlockedAddressError) return fail("blocked", safe(e.message));
+        if (e instanceof GuardedFetchError) return fail("failed", safe(e.message));
+        return fail("failed", "The request could not be sent.");
+      }
+      meta.httpStatus = response.status;
+
+      // 5. Shape
+      if (response.redirectedTo !== undefined) {
+        return fail("blocked", "The service answered with a redirect, which is not followed.");
+      }
+      if (response.body.length > 0 && !isReadable(response.contentType)) {
+        // Scrub the whole, unmodified header first; name the type only when what is left is a plain media type.
+        const media = safe(response.contentType).split(";")[0]!.trim();
+        const type = /^[a-z0-9!#$&^_.+-]{1,64}\/[a-z0-9!#$&^_.+-]{1,64}$/i.test(media) ? media : "an unsupported type";
+        return fail(
+          "failed",
+          `The service answered with content of ${type === "an unsupported type" ? type : `type ${type}`}, which cannot be read; only JSON and text are supported.`,
+        );
+      }
+      const shaped = shapeAnswer(response.body, response.contentType, action.result, secrets, response.truncated);
+      return { ok: true, status: response.status, text: shaped.text, truncated: shaped.truncated };
+    } catch {
+      // An unexpected error may carry anything: report none of it.
+      return fail("failed", "The request could not be completed.");
+    }
+  };
+
+  const outcome = await attempt();
+  if (input.audit) {
+    try {
+      input.audit({
+        skill: { id: skill.id, name: skill.name, version: skill.version },
+        action: actionName,
+        method: meta.method,
+        host: meta.host,
+        path: meta.path,
+        httpStatus: meta.httpStatus,
+        ...(outcome.ok ? {} : { reason: outcome.reason }),
+        durationMs: Date.now() - started,
+        userId: input.user?.id,
+        agentId: input.agent?.id,
+      });
+    } catch {
+      // an audit sink must never fail the call
+    }
+  }
+  return outcome;
 };

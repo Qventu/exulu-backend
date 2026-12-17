@@ -91,6 +91,8 @@ export type AuditSkillRequestInput = {
   path: string;
   /** The HTTP status the service answered; absent when the call did not get an answer. */
   httpStatus?: number;
+  /** Set when the call was refused or failed; the reason code only, never message text. */
+  reason?: "waiting" | "missing_key" | "blocked" | "bad_input" | "failed";
   durationMs: number;
   userId?: unknown;
   agentId?: string;

@@ -17,8 +17,9 @@ test("the event has exactly the allowed fields and no query string", () => {
   expect(e.type).toBe("skill.request.sent");
   expect(Object.keys(e).sort()).toEqual(["actor", "context", "data", "durationMs", "status", "ts", "type", "v"]);
   expect(Object.keys(e.data ?? {}).sort()).toEqual([
-    "action", "host", "httpStatus", "method", "path", "skillId", "skillName", "skillVersion",
+    "action", "host", "httpStatus", "method", "path", "reason", "skillId", "skillName", "skillVersion",
   ]);
+  expect(e.status).toBe("ok");
   expect(e.data?.path).toBe("/v1/items");
   expect(e.actor.userId).toBe("7");
   expect(e.context?.agentId).toBe("ag-1");
@@ -31,4 +32,17 @@ test("a call without an answer is an error event without a status", () => {
   const e = buildSkillRequestEvent({ ...ctx, httpStatus: undefined });
   expect(e.status).toBe("error");
   expect(e.data?.httpStatus).toBeUndefined();
+});
+
+test("a refusal carries its reason, no status, and is an error event", () => {
+  const e = buildSkillRequestEvent({ ...ctx, httpStatus: undefined, reason: "waiting" });
+  expect(e.status).toBe("error");
+  expect(e.data?.reason).toBe("waiting");
+  expect(e.data?.httpStatus).toBeUndefined();
+});
+
+test("a refusal after an answer (a redirect) keeps the status and is an error event", () => {
+  const e = buildSkillRequestEvent({ ...ctx, httpStatus: 302, reason: "blocked" });
+  expect(e.status).toBe("error");
+  expect(e.data?.httpStatus).toBe(302);
 });

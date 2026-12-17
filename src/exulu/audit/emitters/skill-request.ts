@@ -21,7 +21,7 @@ export const buildSkillRequestEvent = (
       userId: ctx.userId === undefined || ctx.userId === null ? undefined : String(ctx.userId),
     },
     context: { agentId: ctx.agentId },
-    status: ctx.httpStatus === undefined ? "error" : "ok",
+    status: ctx.reason !== undefined || ctx.httpStatus === undefined ? "error" : "ok",
     durationMs: ctx.durationMs,
     data: {
       skillId: ctx.skill.id,
@@ -32,6 +32,7 @@ export const buildSkillRequestEvent = (
       host: ctx.host,
       path: ctx.path.split(/[?#]/)[0],
       httpStatus: ctx.httpStatus,
+      reason: ctx.reason,
     },
   };
 };

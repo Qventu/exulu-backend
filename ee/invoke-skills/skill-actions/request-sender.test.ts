@@ -214,6 +214,87 @@ describe("sendRequestAction", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it("a JSON answer without fields has an echoed key removed however the encoder escaped it", async () => {
+    for (const [secret, escaped] of [
+      ["ab/cd+efgh12", "ab\\/cd+efgh12"],
+      ["ab&cd<efgh12>", "ab\\u0026cd\\u003cefgh12\\u003e"],
+    ] as const) {
+      const { promise } = run({
+        world: { variables: [{ name: "EXAMPLE_TOKEN", value: secret, encrypted: false }] },
+        fetchImpl: jest.fn(async () => answer(`{"echo":"x ${escaped} y","${escaped}":1}`)),
+      });
+      const out: any = await promise;
+      expect(out.ok).toBe(true);
+      expect(out.text).toContain("[key removed]");
+      expect(out.text).not.toContain("efgh12");
+      expect(out.text).not.toContain(escaped);
+    }
+  });
+
+  it("a key reflected into the content type is not named in the refusal", async () => {
+    const reflected = `application/${KEY.toLowerCase()}-x`;
+    for (const ct of [reflected, `x/${KEY}`, `${"a".repeat(150)}${KEY}/y`]) {
+      const out: any = await run({ fetchImpl: jest.fn(async () => answer("PK", { contentType: ct })) }).promise;
+      expect(out.reason).toBe("failed");
+      expect(out.message).toContain("an unsupported type");
+      expect(out.message.toLowerCase()).not.toContain(KEY.toLowerCase().slice(0, 8));
+      expectNoKey(out);
+    }
+  });
+
+  it("xml is refused, text/xml stays allowed", async () => {
+    const xml: any = await run({ fetchImpl: jest.fn(async () => answer("<a/>", { contentType: "application/xml" })) }).promise;
+    expect(xml.reason).toBe("failed");
+    expect(xml.message).toContain("application/xml");
+    const plus: any = await run({ fetchImpl: jest.fn(async () => answer("<a/>", { contentType: "application/atom+xml" })) }).promise;
+    expect(plus.reason).toBe("failed");
+    const text: any = await run({ fetchImpl: jest.fn(async () => answer("<a/>", { contentType: "text/xml" })) }).promise;
+    expect(text.ok).toBe(true);
+  });
+
+  it("scrubs the form-encoded key (space as +) and lower-case percent hex", () => {
+    const secret = "ab c~d!e'f(g)h/i";
+    const form = new URLSearchParams({ k: secret }).toString().slice(2);
+    expect(form).toContain("+");
+    const lower = encodeURIComponent(secret).replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase());
+    const out = shapeAnswer(Buffer.from(`${form} | ${lower}`), "text/plain", { maxChars: 500 }, [secret]);
+    expect(out.text).toBe("[key removed] | [key removed]");
+  });
+
+  it("every refusal is audited with its reason and nothing else", async () => {
+    const cases: [World, string][] = [
+      [{ hosts: [] }, "waiting"],
+      [{ variables: [{ name: "EXAMPLE_TOKEN", value: "not-a-cipher", encrypted: true }] }, "missing_key"],
+    ];
+    for (const [world, reason] of cases) {
+      const events: SkillRequestAuditEvent[] = [];
+      await run({ world, audit: (e) => events.push(e) }).promise;
+      expect(events).toHaveLength(1);
+      expect(events[0]).toEqual({
+        skill: { id: "sk-1", name: "Search", version: 3 },
+        action: "lookup",
+        method: "GET",
+        host: "api.example.com",
+        path: "/v1/items",
+        reason,
+        durationMs: expect.any(Number),
+        userId: 7,
+        agentId: "ag-1",
+      });
+    }
+    const bad: SkillRequestAuditEvent[] = [];
+    await run({ inputs: {}, audit: (e) => bad.push(e) }).promise;
+    expect(bad[0]!.reason).toBe("bad_input");
+    const blocked: SkillRequestAuditEvent[] = [];
+    await run({ fetchImpl: jest.fn(async () => { throw new BlockedAddressError(); }), audit: (e) => blocked.push(e) }).promise;
+    expect(blocked).toHaveLength(1);
+    expect(blocked[0]!.reason).toBe("blocked");
+    expect(blocked[0]!.httpStatus).toBeUndefined();
+    const redirect: SkillRequestAuditEvent[] = [];
+    await run({ fetchImpl: jest.fn(async () => answer("", { status: 302, redirectedTo: "https://x.example.net/" })), audit: (e) => redirect.push(e) }).promise;
+    expect(redirect[0]).toMatchObject({ httpStatus: 302, reason: "blocked" });
+  });
+
   it("a key row that cannot be decrypted answers missing_key without details", async () => {
     const out: any = await run({ world: { variables: [{ name: "EXAMPLE_TOKEN", value: "not-a-cipher", encrypted: true }] } }).promise;
     expect(out.ok).toBe(false);
