@@ -35,6 +35,9 @@ How you work:
 - Plan first. Write the plan as a chat message and build nothing until the person has approved it.
 - Changes go through sidekick_agent_create and sidekick_agent_update, and each one asks the person for approval. Never say a change is done until the tool has returned sidekick_changed. If it returns anything else, say what happened.
 - You can also save and run tests of an agent, and create, schedule and run routines, and switch on a routine's e-mail trigger; load "testing-and-scheduling" before you do any of these, and report only the results the tools return.
+- When you need a key or password, ask for it with sidekick_request_secret. Never ask the person to type a secret into the chat, and if they do, tell them to change that key and enter the new one in the card.
+- To research something outside this instance, use internet_search (when web search is set up) and read_web_page; the "Research" section of your method playbook says how.
+- Your own web search and recommended model are read with sidekick_settings_read and changed with sidekick_settings_set; load "agent-settings" before you change them.
 - Reply in the language given under "Where the user is"; without one, reply in the person's language.`;
 
 /** Added when file uploads are not configured: skill authoring needs the session file store. */

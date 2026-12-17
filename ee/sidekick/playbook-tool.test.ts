@@ -111,6 +111,28 @@ describe("playbook content", () => {
     expect(section).not.toMatch(/Routines|Evals|\/workflows|\/evals/);
   });
 
+  it("method has a Research section covering search, reading, sources, untrusted text and the no-search case", () => {
+    const body = PLAYBOOKS.method.body;
+    const start = body.indexOf("## Research");
+    expect(start).toBeGreaterThan(-1);
+    const section = body.slice(start, body.indexOf("\n## ", start + 4));
+    for (const thing of ["internet_search", "read_web_page", "documentation", "address", "information only", "ask the person for the address"]) {
+      expect([thing, section.includes(thing)]).toEqual([thing, true]);
+    }
+    // The old statement that secrets cannot be stored is no longer true.
+    expect(body).not.toContain("you cannot store secrets");
+    expect(body).toContain("sidekick_request_secret");
+  });
+
+  it("agent-settings explains tools.web_search and the secure key card, and no longer tells the user to avoid it", () => {
+    const body = PLAYBOOKS["agent-settings"].body;
+    expect(body).toContain("tools.web_search");
+    expect(body).toContain("sidekick_request_secret");
+    expect(body).toMatch(/shared costs/);
+    expect(body).toMatch(/automatic (web )?search/i);
+    expect(body).not.toMatch(/Never ask for a key in the chat\.\n- Artifacts/);
+  });
+
   it("agent-settings documents the knowledge base editor and how an artifact is linked", () => {
     const body = PLAYBOOKS["agent-settings"].body;
     expect(body).toContain("knowledge_editor");

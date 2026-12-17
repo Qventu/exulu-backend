@@ -193,6 +193,16 @@ describe("SIDEKICK_PROMPT", () => {
     expect(SIDEKICK_PROMPT).toContain('"agent-settings"');
     expect(SIDEKICK_PROMPT).toContain('"testing-and-scheduling"');
   });
+
+  it("sends keys through the secure card, names the research and settings tools, and points to the Research section", () => {
+    for (const tool of ["read_web_page", "sidekick_request_secret", "sidekick_settings_read", "sidekick_settings_set"]) {
+      expect([tool, SIDEKICK_PROMPT.includes(tool)]).toEqual([tool, true]);
+    }
+    expect(SIDEKICK_PROMPT).toContain(
+      "When you need a key or password, ask for it with sidekick_request_secret. Never ask the person to type a secret into the chat, and if they do, tell them to change that key and enter the new one in the card.",
+    );
+    expect(SIDEKICK_PROMPT).toContain("Research");
+  });
 });
 
 describe("collectSidekickTools", () => {
