@@ -4,6 +4,7 @@ import z from "zod";
 import { ExuluTool } from "@SRC/exulu/tool";
 import { guardedFetch, GuardedFetchError } from "@SRC/exulu/net/guarded-fetch";
 import { BlockedAddressError } from "@SRC/exulu/net/public-address";
+import { isKnownAddress } from "./read-web-page-known";
 
 export const READ_WEB_PAGE_TOOL_ID = "read_web_page";
 
@@ -68,10 +69,18 @@ export const createReadWebPageTool = (deps: { fetchPage?: typeof guardedFetch } 
     name: "Read Web Page",
     category: "internet_search",
     type: "function",
-    needsApproval: false,
+    // Asks only for an address that is new to the conversation: one the person
+    // did not write and no web search returned (read-web-page-known.ts says why).
+    needsApproval: true,
+    needsApprovalOnlyWhen: (input, { messages }) => {
+      const url = (input as { url?: unknown } | undefined)?.url;
+      // No address: execute answers with an error and fetches nothing.
+      if (typeof url !== "string" || !url.trim()) return false;
+      return !isKnownAddress(url, messages);
+    },
     config: [],
     description:
-      "Read one public web page and return its text as markdown. Use it to open a page found by a search or given by the user. Only HTML and plain text pages can be read, not PDFs or pages behind a login.",
+      "Read one public web page and return its text as markdown. Use it to open a page found by a search or given by the user; such an address is read at once. For any other address the person is asked to allow it first, so use the address exactly as it was written or found. Only HTML and plain text pages can be read, not PDFs or pages behind a login.",
     inputSchema: z.object({
       url: z.string().describe("The full address of the page, starting with http:// or https://."),
       max_chars: z

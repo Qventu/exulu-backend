@@ -53,6 +53,7 @@ import { resolveRetrievalCallBudget, finalAnswerGuard, resolveTurnStepBudget, re
 import { resolveProviderOptions } from "./resolve-reasoning-effort";
 import { onChatStreamError } from "./stream-error";
 import { sanitizeToolName } from "@SRC/utils/sanitize-tool-name";
+import { refuseNewAddressesWithoutAsking } from "@SRC/templates/tools/read-web-page-unattended";
 import { imageAttachmentGuard } from "./tool-image-attachments";
 import type { ExuluStatisticParams } from "@EXULU_TYPES/statistics.ts";
 import { updateStatistic } from "./statistics.ts";
@@ -467,7 +468,9 @@ export const generateSync = async ({
     // Convert BEFORE deciding citation instructions: convert injects tools
     // (project-scoped agentic search, memory, session items) into currentTools,
     // and the citation gate must see them (design spec §7.1).
-    const tools = await convertExuluToolsToAiSdkTools(
+    // Nobody can answer an approval card in this path (channel message, non-streaming API,
+    // agent called as a tool): the page reader refuses a new address in words instead.
+    const tools = refuseNewAddressesWithoutAsking(await convertExuluToolsToAiSdkTools(
         currentTools,
         currentSkills,
         approvedTools,
@@ -493,7 +496,7 @@ export const generateSync = async ({
         undefined,
         undefined,
         sidekickContext,
-    );
+    ));
 
     // The retrieval budget matches tool calls by their REGISTERED key
     // (sanitized name of the post-conversion entry) — resolve after convert.

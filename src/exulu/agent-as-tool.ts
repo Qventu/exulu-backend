@@ -11,6 +11,7 @@ import { STATISTICS_TYPE_ENUM, type STATISTICS_TYPE } from "@EXULU_TYPES/enums/s
 import type { ExuluContext } from "./context";
 import { generateSync } from "./generate-stream";
 import { withGlossary } from "../utils/agent-glossary";
+import { SUB_AGENT_PROMPT_PREFIX } from "@SRC/templates/tools/read-web-page-known";
 
 export const createAgentTool = async (
     instance: string,
@@ -99,7 +100,7 @@ export const createAgentTool = async (
           contexts: contexts,
           instructions: withGlossary(agent.instructions, agent.tools),
           prompt:
-            "The user has asked the following question: " +
+            SUB_AGENT_PROMPT_PREFIX +
             prompt +
             " and the following information is available: " +
             information,

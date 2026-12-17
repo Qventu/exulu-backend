@@ -12,7 +12,7 @@ import type { LanguageModel, Tool } from "ai";
 import type { ExuluAgent } from "@EXULU_TYPES/models/agent";
 import { createSessionItemsRetrievalTool } from "./session-items-retrieval-tool";
 import { automaticWebSearch } from "./web-search-policy";
-import { needsApprovalForCall } from "@SRC/exulu/approval-revalidation";
+import { answeredApprovalToolCallIds, needsApprovalForCall } from "@SRC/exulu/approval-revalidation";
 import { createAgenticRetrievalTool } from "@EE/agentic-retrieval/pipeline/index";
 import {
   buildProjectKbProfileDefaults,
@@ -208,6 +208,25 @@ export const hydrateVariables = async (tool: ExuluAgentToolConfig): Promise<Exul
     return toolConfig;
   });
   return { ...tool, config: await Promise.all(promises) };
+};
+
+/**
+ * Whether an approval tool's rule covers this call. A tool with
+ * `needsApprovalOnlyWhen` asks only for the calls that check names; a call whose
+ * approval was already answered always counts, because the SDK asks again
+ * before it runs an approved call and reads "no approval needed" as a denial
+ * (approval-revalidation.ts). The conversation may have grown in between (a
+ * search in the same step can make the address known), so the check alone
+ * could change its answer.
+ */
+export const approvalApplies = async (
+  tool: Pick<ExuluTool, "needsApprovalOnlyWhen">,
+  input: unknown,
+  opts: { toolCallId: string; messages: unknown[] },
+): Promise<boolean> => {
+  if (!tool.needsApprovalOnlyWhen) return true;
+  if (answeredApprovalToolCallIds(opts.messages as any).has(opts.toolCallId)) return true;
+  return (await tool.needsApprovalOnlyWhen(input, opts)) === true;
 };
 
 export const convertExuluToolsToAiSdkTools = async (
@@ -724,14 +743,14 @@ export const convertExuluToolsToAiSdkTools = async (
             ? (input: unknown, opts: { toolCallId: string; messages: unknown[] }) => cur.needsApprovalFn!(input, opts)
             : isMemoryToolId(cur.id)
               ? true
-              : (input: unknown, opts: { toolCallId: string; messages: unknown[] }) =>
+              : async (input: unknown, opts: { toolCallId: string; messages: unknown[] }) =>
                   needsApprovalForCall({
                     toolCallId: opts.toolCallId,
                     messages: opts.messages,
                     // alwaysAskWhen only removes the "allowed for this chat" shortcut for
                     // that call; an answered approval still reads as true, so no denial loop.
                     approvedForSession: approvedForSession && !cur.alwaysAskWhen?.(input),
-                    requiresApproval: !!cur.needsApproval,
+                    requiresApproval: !!cur.needsApproval && (await approvalApplies(cur, input, opts)),
                   }),
           // Auth-wrapped tools: the model sees scrub text instead of the
           // credentialRequest/oauth payload; the UI stream keeps the raw

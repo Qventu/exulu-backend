@@ -66,6 +66,16 @@ export class ExuluTool {
    * Ignored for tools that set `needsApprovalFn` (that check decides every call on its own).
    */
   public alwaysAskWhen?: (input: unknown) => boolean;
+  /**
+   * Narrows `needsApproval: true` to some calls (read_web_page: only an address that is new
+   * to the conversation). A call it answers `false` for runs unasked; every other call is
+   * treated like any approval tool, so "allowed for this chat" and a run that approves
+   * tools automatically still apply. Ignored for tools that set `needsApprovalFn`.
+   */
+  public needsApprovalOnlyWhen?: (
+    input: unknown,
+    options: { toolCallId: string; messages: unknown[] },
+  ) => boolean | Promise<boolean>;
   public authentication?: ExuluAuthConfig;
   /** Always set; `{ enabled: false }` unless the tool opted in. See ExuluToolApiConfig. */
   public api: ExuluToolApiConfig;
@@ -88,6 +98,7 @@ export class ExuluTool {
     needsApproval,
     needsApprovalFn,
     alwaysAskWhen,
+    needsApprovalOnlyWhen,
     authentication,
     api,
   }: {
@@ -109,6 +120,11 @@ export class ExuluTool {
     // needsApprovalFn property doc above.
     needsApprovalFn?: (input: unknown, options: { toolCallId: string; messages: unknown[] }) => Promise<boolean>;
     alwaysAskWhen?: (input: unknown) => boolean;
+    // See the needsApprovalOnlyWhen property doc above.
+    needsApprovalOnlyWhen?: (
+      input: unknown,
+      options: { toolCallId: string; messages: unknown[] },
+    ) => boolean | Promise<boolean>;
     // When set, Exulu wraps execute with the appropriate authentication flow:
     // - oauth: 3-legged OAuth 2.0 (execute runs with a valid access token
     //   for the calling (toolId, userId); short-circuits with an authorization
@@ -181,6 +197,7 @@ export class ExuluTool {
     this.needsApproval = needsApproval ?? true;
     this.needsApprovalFn = needsApprovalFn;
     this.alwaysAskWhen = alwaysAskWhen;
+    this.needsApprovalOnlyWhen = needsApprovalOnlyWhen;
     this.category = category || "default";
     this.name = name;
     this.description = description;
