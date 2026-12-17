@@ -1215,7 +1215,7 @@ type PageInfo {
 
   // The approval card's preview of a skill's request actions (host and key states).
   typeDefs += `
-    skillRequestReview(skillId: ID, actionsYaml: String): JSON
+    skillRequestReview(skillId: ID, skillName: String, actionsYaml: String): JSON
     `;
 
   typeDefs += `
@@ -1682,14 +1682,23 @@ type EmbeddingModelOption {
   // skillRequestReview: what the person reviewing a skill's request actions will approve, and
   // what still waits for whom. Names and states only, never a key value. Null without request
   // actions; an `actionsYaml` that is not valid is an error. `actionsYaml` is a file not saved yet; without it the saved skill's file is read.
+  // The skill is named by `skillId` or by `skillName` (exact name; the card before a changing
+  // run_skill_action call knows only the name). Given both, they must name the same skill.
   resolvers.Query["skillRequestReview"] = async (_, args, context) => {
     if (!context.user) throw new Error("Authentication required to review a skill's request actions.");
-    if (args.skillId) {
-      const skill = await context.db.from("skills").where({ id: args.skillId }).first();
+    const byName = typeof args.skillName === "string";
+    let skillId: string | undefined;
+    if (args.skillId || byName) {
+      const skill = await context.db
+        .from("skills")
+        .where(args.skillId ? { id: args.skillId } : { name: args.skillName })
+        .first();
       // Unknown and unreadable look the same: the query must not reveal that a skill exists.
       if (!skill) return null;
+      if (byName && skill.name !== args.skillName) return null;
       const { canAccessSkill } = await import("@SRC/skills/skill-access");
       if (!(await canAccessSkill(context.db, skill, "read", context.user))) return null;
+      skillId = skill.id;
     }
     const { buildRequestReview } = await import("@EE/invoke-skills/skill-actions/review-summary");
     if (typeof args.actionsYaml === "string") {
@@ -1700,7 +1709,7 @@ type EmbeddingModelOption {
     }
     const { s3SkillFileStore } = await import("@EE/invoke-skills/skill-actions/load");
     return buildRequestReview(context.db, {
-      skillId: args.skillId ?? undefined,
+      skillId,
       actionsYaml: args.actionsYaml ?? undefined,
       user: context.user,
       store: config?.fileUploads ? s3SkillFileStore(config) : undefined,

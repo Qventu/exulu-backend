@@ -84,6 +84,33 @@ describe("skillRequestReview", () => {
     expect(await resolver()(null, { skillId: "nope", actionsYaml: YAML }, ctx)).toBeNull();
   });
 
+  it("with a skillName resolves the skill by its exact name, with the same read check; unknown, unreadable or a near name give null", async () => {
+    const ctx = { db: makeDb(rows()), user: { id: 7 } };
+    (canAccessSkill as jest.Mock).mockResolvedValue(true);
+    const byName = await resolver()(null, { skillName: "Lookup", actionsYaml: YAML }, ctx);
+    expect(byName.actions).toHaveLength(1);
+    expect(canAccessSkill).toHaveBeenCalledWith(ctx.db, expect.objectContaining({ id: "s1", name: "Lookup" }), "read", ctx.user);
+    expect(await resolver()(null, { skillName: "lookup", actionsYaml: YAML }, ctx)).toBeNull();
+    expect(await resolver()(null, { skillName: "Nope", actionsYaml: YAML }, ctx)).toBeNull();
+    // given both, they must name the same skill
+    expect((await resolver()(null, { skillId: "s1", skillName: "Lookup", actionsYaml: YAML }, ctx)).actions).toHaveLength(1);
+    expect(await resolver()(null, { skillId: "s1", skillName: "Other", actionsYaml: YAML }, ctx)).toBeNull();
+    (canAccessSkill as jest.Mock).mockResolvedValue(false);
+    expect(await resolver()(null, { skillName: "Lookup", actionsYaml: YAML }, ctx)).toBeNull();
+  });
+
+  it("evaluates against the named skill's stored approvals: an approved action shows as approved", async () => {
+    const { parseActionsYaml } = jest.requireActual("@EE/invoke-skills/skill-actions/schema");
+    const { fingerprintRequest } = jest.requireActual("@EE/invoke-skills/skill-actions/request");
+    const def = parseActionsYaml(YAML).actions.lookup.request;
+    const stamp = { by: "1", at: "2026-12-17T10:00:00.000Z" };
+    const r = rows();
+    r.skills[0]!.request_approvals = { actions: { lookup: { fingerprint: fingerprintRequest(def), approved: stamp, keys: {} } } } as any;
+    (canAccessSkill as jest.Mock).mockResolvedValue(true);
+    const out = await resolver()(null, { skillName: "Lookup", actionsYaml: YAML }, { db: makeDb(r), user: { id: 7 } });
+    expect(out.actions[0].definitionApproved).toBe(true);
+  });
+
   it("answers an invalid actions.yaml with an error that carries the parser's message", async () => {
     const ctx = { db: makeDb(rows()), user: { id: 7 } };
     const { parseActionsYaml } = jest.requireActual("@EE/invoke-skills/skill-actions/schema");
