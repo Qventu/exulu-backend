@@ -60,7 +60,6 @@ export const createSidekickSecretTool = (deps: { user?: User; readReceipt?: type
     // (approval-revalidation.ts). With needsApprovalFn the converter never
     // applies "Allow for this chat".
     needsApprovalFn: async (input) => mayAnswerCard(deps.user, input),
-    alwaysAskWhen: () => true,
     description:
       "Ask the person for an API key on a secure card. The person types the key into the card, never into the chat, and it is stored as an encrypted variable; you only learn the variable's name. Never ask for a key in a chat message and never repeat one. Use it when a key is needed, for example to set up web search.",
     inputSchema,

@@ -162,7 +162,6 @@ export const createSidekickSettingsTools = (deps: SidekickSettingsDeps): ExuluTo
     // gets none. The answer cannot change between the request and the
     // re-validation of the answered call (approval-revalidation.ts).
     needsApprovalFn: async () => isSuperAdmin(user),
-    alwaysAskWhen: () => true,
     description:
       "Change how web search and the recommended model are set up for the Sidekick. Only a super admin may do this, and every change is confirmed on a card. For web search give the provider and the NAME of an existing variable that holds the key (ask for the key first with sidekick_request_secret); never write a key yourself. A null value resets that part to the instance default. Leave a field out to keep it as it is.",
     inputSchema,

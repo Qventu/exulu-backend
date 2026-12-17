@@ -110,7 +110,18 @@ describe("sidekick_settings_set", () => {
       { role: "tool", content: [{ type: "tool-approval-response", approvalId: "a", approved: true }] },
     ];
     expect(await set.needsApprovalFn!(input, { toolCallId: "call-1", messages: answered })).toBe(true);
-    expect(set.alwaysAskWhen!(input)).toBe(true);
+    expect(set.alwaysAskWhen).toBeUndefined();
+  });
+
+  it("set web search answers sidekick_error when the key lookup throws", async () => {
+    const run = jest.fn(async () => {
+      throw new Error("db down: SECRET-DETAIL");
+    });
+    const { set, save } = build({ run });
+    const out: any = await exec(set, input);
+    expect(out).toEqual({ type: "sidekick_error", result: "The stored keys could not be checked. Try again." });
+    expect(JSON.stringify(out)).not.toContain("SECRET-DETAIL");
+    expect(save).not.toHaveBeenCalled();
   });
 
   it("set web search refuses a variable that does not exist", async () => {

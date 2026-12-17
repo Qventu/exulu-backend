@@ -512,6 +512,20 @@ describe("tools.web_search", () => {
     ]);
   });
 
+  it("a key lookup that throws answers sidekick_error and nothing is sent", async () => {
+    const stub = stubRun({ read: agent, catalog: searchCatalog });
+    stub.run.mockImplementation(async (_u: unknown, source: string) => {
+      if (source.includes("variablesPagination")) throw new Error("db down: SECRET-DETAIL");
+      if (source.includes("agentById")) return agent() as any;
+      if (source.includes("tools(")) return searchCatalog() as any;
+      return { data: null } as any;
+    });
+    const { update } = tools({ run: stub.run });
+    const out = await exec(update, { agentId: "a1", user: reader, changes });
+    expect(out).toEqual({ type: "sidekick_error", result: "The stored keys could not be checked. Try again." });
+    expect(stub.mutations()).toHaveLength(0);
+  });
+
   it("a variable that does not exist is refused and nothing is sent", async () => {
     const stub = stubRun({ read: agent, catalog: searchCatalog });
     const { update } = tools({ run: stub.run });

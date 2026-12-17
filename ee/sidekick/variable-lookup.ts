@@ -17,8 +17,16 @@ const VARIABLE_BY_NAME = `
 
 export type VariableLookup = { exists: boolean } | { errors: Array<{ message: string }> };
 
+export const STORED_KEYS_UNCHECKED = "The stored keys could not be checked. Try again.";
+
+/** A lookup that throws becomes an error entry (never the thrown message), so the tool answers `sidekick_error`. */
 export const lookupVariableByName = async (run: typeof runGraphqlAs, user: User, name: string): Promise<VariableLookup> => {
-  const out = await run(user, VARIABLE_BY_NAME, { filters: [{ name: { eq: name } }] });
+  let out: Awaited<ReturnType<typeof runGraphqlAs>>;
+  try {
+    out = await run(user, VARIABLE_BY_NAME, { filters: [{ name: { eq: name } }] });
+  } catch {
+    return { errors: [{ message: STORED_KEYS_UNCHECKED }] };
+  }
   if (out.errors?.length) return { errors: out.errors as Array<{ message: string }> };
   const items = (out.data?.variablesPagination as { items?: Array<{ name?: string }> } | undefined)?.items ?? [];
   return { exists: items.some((item) => item.name === name) };
