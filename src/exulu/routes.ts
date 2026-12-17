@@ -228,6 +228,7 @@ import { refreshSessionSkills } from "@EE/invoke-skills/create-sandbox";
 import type { ExuluSkill } from "@EXULU_TYPES/skill.ts";
 import { handleOauthCallback } from "./auth/callback-handler.ts";
 import { handleCredentialSubmit } from "./auth/submit-handler.ts";
+import { handleSidekickSecret } from "@EE/sidekick/secret-store";
 import { handleCredentialList,
   handleCredentialDelete } from "./auth/manage-handlers.ts";
 import { OAUTH_CALLBACK_PATH } from "./auth/flow.ts";
@@ -528,6 +529,10 @@ export const createExpressRoutes = async (
   // Submits user_credentials for a user_credentials-enabled ExuluTool. Requires
   // an authenticated session; the handler cross-checks session userId vs nonce userId.
   app.post("/credentials/submit", handleCredentialSubmit);
+
+  // Stores an API key typed into the Sidekick's secure card (sidekick_request_secret).
+  // The key never passes through the model; the handler logs nothing from the body.
+  app.post("/sidekick/secret", handleSidekickSecret);
 
   // Lists the caller's stored tool credentials — metadata only, values are
   // never returned. Backs the /settings Connections section.

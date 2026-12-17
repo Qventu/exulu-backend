@@ -342,7 +342,7 @@ describe("wiring: other entry points", () => {
   it("convert collects the Sidekick tools beside the skill author tools, honouring disabled", () => {
     const convert = read("src/templates/tools/convert-exulu-tools-to-ai-sdk-tools.ts");
     expect(convert).toMatch(
-      /for \(const sidekickTool of collectSidekickTools\(agent, \{ approvedTools, context: sidekickContext \}\)\) \{\s*if \(!disabled\.has\(sidekickTool\.id\)\) \{/,
+      /for \(const sidekickTool of collectSidekickTools\(agent, \{ approvedTools, context: sidekickContext, user \}\)\) \{\s*if \(!disabled\.has\(sidekickTool\.id\)\) \{/,
     );
   });
 
