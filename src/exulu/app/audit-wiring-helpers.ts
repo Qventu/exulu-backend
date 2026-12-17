@@ -4,6 +4,7 @@ export const computeBuiltinToolIds = (builtins: {
   todoTools: ExuluTool[];
   questionTools: ExuluTool[];
   perplexityTools: ExuluTool[];
+  readWebPageTools: ExuluTool[];
   emailTool: ExuluTool;
   imageGenerationTools: ExuluTool[];
 }): Set<string> =>
@@ -12,6 +13,7 @@ export const computeBuiltinToolIds = (builtins: {
       ...builtins.todoTools,
       ...builtins.questionTools,
       ...builtins.perplexityTools,
+      ...builtins.readWebPageTools,
       builtins.emailTool,
       ...builtins.imageGenerationTools,
     ]

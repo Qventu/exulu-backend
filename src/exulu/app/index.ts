@@ -18,6 +18,7 @@ import { registerChannelQueue } from "@SRC/exulu/channels/queue";
 import { todoTools } from "@SRC/templates/tools/todo/todo.ts";
 import { questionTools } from "@SRC/templates/tools/question/question.ts";
 import { perplexityTools } from "@SRC/templates/tools/perplexity.ts";
+import { readWebPageTools } from "@SRC/templates/tools/read-web-page.ts";
 import { emailTool } from "@SRC/templates/tools/email.ts";
 import { createImageGenerationWidgetTool } from "@SRC/templates/tools/image-generation.ts";
 import { parseImageGenerationModels } from "@SRC/exulu/litellm/parse-image-models.ts";
@@ -282,6 +283,7 @@ export class ExuluApp {
       ...todoTools,
       ...questionTools,
       ...perplexityTools,
+      ...readWebPageTools,
       emailTool,
       ...imageGenerationTools,
       // Because agents are stored in the database, we add those as tools
@@ -295,6 +297,7 @@ export class ExuluApp {
         todoTools,
         questionTools,
         perplexityTools,
+        readWebPageTools,
         emailTool,
         imageGenerationTools,
       }),

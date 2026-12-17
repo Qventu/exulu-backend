@@ -6,6 +6,7 @@ describe("computeBuiltinToolIds", () => {
       todoTools: [{ id: "todo_a" }],
       questionTools: [{ id: "ask" }],
       perplexityTools: [],
+      readWebPageTools: [{ id: "read_web_page" }],
       emailTool: { id: "email" },
       imageGenerationTools: [{ id: "img" }],
     } as any);
@@ -13,6 +14,7 @@ describe("computeBuiltinToolIds", () => {
     expect(ids.has("ask")).toBe(true);
     expect(ids.has("email")).toBe(true);
     expect(ids.has("img")).toBe(true);
-    expect(ids.size).toBe(4);
+    expect(ids.has("read_web_page")).toBe(true);
+    expect(ids.size).toBe(5);
   });
 });
