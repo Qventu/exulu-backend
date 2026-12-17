@@ -87,6 +87,8 @@ const UNREADABLE = "The actions of this skill could not be read right now. Try a
 const NOT_FROM_CARD =
   "This approval did not come from the review card, so nothing was approved. Ask again and approve on the card.";
 const UUID = /^[0-9a-f-]{36}$/i;
+/** The list reads at most this many skills' action files at a time. */
+const LIST_READ_BATCH = 8;
 
 /** Server-side trace of a failed tool: the tool and the kind of error only, never a message or payload. */
 const logFailure = (tool: string, e: unknown): void => {
@@ -159,7 +161,10 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
         const all: any[] = await db("skills").select("*");
         const readable = await filterReadableSkills(db, all, user);
         const unreadable: string[] = [];
-        const loaded = await loadRequestActions(readable, store, { unreadable });
+        const loaded: Awaited<ReturnType<typeof loadRequestActions>> = {};
+        for (let i = 0; i < readable.length; i += LIST_READ_BATCH) {
+          Object.assign(loaded, await loadRequestActions(readable.slice(i, i + LIST_READ_BATCH), store, { unreadable }));
+        }
         const rights = approverRights(user);
         const skills: Array<Extract<SidekickIntegrationOutput, { type: "sidekick_integration_requests" }>["skills"][number]> = [];
         for (const row of readable) {

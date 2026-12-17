@@ -154,6 +154,25 @@ describe("sidekick_integration_requests", () => {
     expect(out.skills.find((s: any) => s.skill.name === "ready-one")?.asked).toBeUndefined();
   });
 
+  it("reads the skills' files at most 8 at a time", async () => {
+    const many = Array.from({ length: 20 }, (_, i) => ({ id: `id-${i}`, name: `s${i}`, current_version: 1, request_approvals: null }));
+    let inFlight = 0;
+    let peak = 0;
+    (loadRequestActions as jest.Mock).mockImplementation(async (skills: any[]) => {
+      inFlight += skills.length;
+      peak = Math.max(peak, inFlight);
+      await new Promise((r) => setImmediate(r));
+      inFlight -= skills.length;
+      return Object.fromEntries(skills.map((sk) => [sk.name, loaded(sk, { ping: request() })]));
+    });
+    const db: any = (_t: string) => ({ select: async () => many });
+    const [list] = createSidekickIntegrationTools({ user: superAdmin, getDb: async () => db, store: {} as any });
+    const out: any = await exec(list);
+    expect(peak).toBeLessThanOrEqual(8);
+    expect(out.skills).toHaveLength(20);
+    expect(out.skills.map((x: any) => x.skill.name)).toEqual(many.map((m) => m.name));
+  });
+
   it("answers an error when file storage is not set up", async () => {
     const { list } = build(superAdmin, { store: undefined, config: {} });
     const out: any = await exec(list);
