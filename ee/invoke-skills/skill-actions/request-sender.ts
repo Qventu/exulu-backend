@@ -141,6 +141,18 @@ const mapStrings = (v: unknown, f: (s: string) => string): unknown => {
 };
 
 /**
+ * JSON.parse reviver (Node 22: the reviver gets each number's source text): a number that
+ * would not be written back with the same digits (an integer beyond 2^53, or text such as
+ * `1.0`) is kept as its exact source text, a JSON string once re-serialised. Without this
+ * an id such as 12345678901234567890 comes back as 12345678901234567000.
+ */
+const exactNumbers = (_key: string, value: unknown, context?: { source?: string }): unknown => {
+  if (typeof value !== "number" || typeof context?.source !== "string") return value;
+  const unsafeInteger = Number.isInteger(value) && !Number.isSafeInteger(value);
+  return unsafeInteger || String(value) !== context.source ? context.source : value;
+};
+
+/**
  * What the model reads. `fields` narrows a JSON answer (an unparsable or non-JSON
  * answer is returned whole). Keys are scrubbed BEFORE the cut, so the cut cannot
  * leave half of one.
@@ -156,7 +168,7 @@ export const shapeAnswer = (
   const looksJson = isJson(contentType) || /^\s*[{[]/.test(text);
   if (looksJson) {
     try {
-      let value: unknown = JSON.parse(text);
+      let value: unknown = JSON.parse(text, exactNumbers);
       const narrowed = !!rules.fields?.length && isJson(contentType);
       if (narrowed) {
         let kept: unknown = undefined;
@@ -167,8 +179,8 @@ export const shapeAnswer = (
         value = kept ?? {};
       }
       // Scrub the decoded keys and strings, so a JSON escape (\/, \uXXXX) in the raw text cannot hide a key.
-      // Without `fields` the original text stays unless something was removed (re-serialising would alter
-      // big integers, `1.0` and duplicate keys).
+      // Without `fields` the original text stays unless something was removed (re-serialising would merge
+      // duplicate keys); numbers whose text would change are kept exact as strings (exactNumbers).
       let changed = false;
       const clean = mapStrings(value, (s) => {
         const c = scrub(s, secrets);

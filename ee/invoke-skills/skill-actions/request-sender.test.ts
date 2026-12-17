@@ -383,6 +383,21 @@ describe("sendRequestAction", () => {
 });
 
 describe("shapeAnswer", () => {
+  it("fields keeps a 20-digit id (and any number whose text would change) exactly, as a JSON string", () => {
+    const body = Buffer.from('{"items":[{"id":12345678901234567890,"n":9007199254740993,"price":1.0,"small":42,"f":0.5,"name":"x"}],"total":2}');
+    const out = shapeAnswer(body, "application/json", { maxChars: 1000, fields: ["items.id", "items.n", "items.price", "items.small", "items.f"] }, []);
+    expect(JSON.parse(out.text)).toEqual({ items: [{ id: "12345678901234567890", n: "9007199254740993", price: "1.0", small: 42, f: 0.5 }] });
+    expect(out.text).toContain('"12345678901234567890"');
+  });
+
+  it("the re-serialisation after a scrub keeps big ids exact too", () => {
+    const secret = "ab/cd+efgh12";
+    const body = Buffer.from('{"id":12345678901234567890,"e":"ab\\/cd+efgh12","k":3}');
+    const out = shapeAnswer(body, "application/json", { maxChars: 1000 }, [secret]);
+    expect(out.text).toContain("[key removed]");
+    expect(JSON.parse(out.text)).toEqual({ id: "12345678901234567890", e: "[key removed]", k: 3 });
+  });
+
   const json = (o: unknown) => Buffer.from(JSON.stringify(o));
   it("fields keeps only the listed paths", () => {
     const body = json({ a: { b: 1, c: 2 }, d: 3, list: [{ id: 1, x: 9 }, { id: 2, x: 8 }] });
