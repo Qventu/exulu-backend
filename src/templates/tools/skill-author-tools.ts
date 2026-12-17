@@ -19,7 +19,7 @@ import { SKILL_AUTHORING_GUIDE } from "@SRC/skills/authoring-guide";
 import { ACTIONS_FILE, parseActionsYaml, type RequestDefinition } from "@EE/invoke-skills/skill-actions/schema";
 import { parseApprovals, saveReview } from "@EE/invoke-skills/skill-actions/approvals";
 import { fingerprintRequest } from "@EE/invoke-skills/skill-actions/request";
-import { requestDefinitions, reviewSentences, summarizeReview, type RequestReview } from "@EE/invoke-skills/skill-actions/review-summary";
+import { evaluateDefinitions, requestDefinitions, reviewSentences, summarizeReview, type RequestReview } from "@EE/invoke-skills/skill-actions/review-summary";
 import type { User } from "@EXULU_TYPES/models/user";
 import { copyS3Object, deleteS3Object, getS3ObjectContent, listS3ObjectsByPrefix, uploadFile } from "@SRC/uppy/index";
 import { handleRBACUpdate } from "@EE/rbac-update.ts";
@@ -130,6 +130,7 @@ const normalizeFiles = (raw: unknown): { files: SkillFileInput[] } | { error: st
     const content = typeof (entry as any)?.content === "string" ? (entry as any).content : null;
     if (!path) return { error: `"${String((entry as any)?.path ?? "")}" is not a valid file path inside the skill (relative, no "..").` };
     if (content === null) return { error: `File "${path}" has no text content.` };
+    if (files.some((f) => f.path === path)) return { error: `File "${path}" is given more than once.` };
     if (Buffer.byteLength(content, "utf8") > MAX_FILE_BYTES) return { error: `File "${path}" is larger than ${MAX_FILE_BYTES / 1024} KB.` };
     files.push({ path, content });
   }
@@ -154,18 +155,32 @@ const requestDefsOf = (text: string): Record<string, RequestDefinition> => {
 };
 
 /**
- * Approving the card is the review of the skill's request actions: applies it with the
- * approver's rights, for exactly the definitions the card showed, and says in plain words
- * what is ready and what waits for whom. The skill is already saved; a failed review
- * leaves it saved and unapproved.
+ * Approving the card is the review of the skill's request actions. `apply` is true only
+ * when a person approved the card in this request (a skill decision is present): then the
+ * review is applied with the approver's rights, for exactly the definitions the card
+ * showed. Otherwise nothing is approved; the states are only evaluated and reported. The
+ * skill is already saved; a failed review leaves it saved and unapproved.
  */
 const reviewRequests = async (
   db: any,
-  input: { skillId: string; defs: Record<string, RequestDefinition>; user: User },
+  input: { skillId?: string; defs: Record<string, RequestDefinition>; user: User; apply: boolean; approvals?: unknown },
 ): Promise<{ requests?: RequestReview; text: string }> => {
+  if (!input.apply) {
+    try {
+      const states = await evaluateDefinitions(db, input.defs, parseApprovals(input.approvals));
+      const requests = summarizeReview(states, input.user);
+      if (!requests) return { text: "" };
+      const unreviewed = requests.actions.some((a) => !a.definitionApproved);
+      const sentences = [...reviewSentences(requests), ...(unreviewed ? [NOT_REVIEWED] : [])];
+      return { requests, text: ["The skill was saved.", ...sentences].join(" ") };
+    } catch (e) {
+      console.error("[SKILLS] Could not read the state of request actions:", e instanceof Error ? e.message : String(e));
+      return { text: "The skill was saved. The state of its request actions could not be read." };
+    }
+  }
   try {
     const expected = Object.fromEntries(Object.entries(input.defs).map(([name, def]) => [name, fingerprintRequest(def)]));
-    const states = await saveReview(db, { skillId: input.skillId, defs: input.defs, user: input.user, expected });
+    const states = await saveReview(db, { skillId: input.skillId!, defs: input.defs, user: input.user, expected });
     const requests = summarizeReview(states, input.user);
     return requests ? { requests, text: ["The skill was saved.", ...reviewSentences(requests)].join(" ") } : { text: "" };
   } catch (e) {
@@ -173,6 +188,8 @@ const reviewRequests = async (
     return { text: "The skill was saved. The review could not be recorded; review the skill again." };
   }
 };
+
+const NOT_REVIEWED = "The skill's request actions have not been reviewed yet.";
 
 export const createSkillAuthorTools = (agent: ExuluAgent, deps: SkillToolDeps = {}): ExuluTool[] => {
   const config = parseSkillAuthorConfig(agent.tools as any);
@@ -339,7 +356,10 @@ export const createSkillAuthorTools = (agent: ExuluAgent, deps: SkillToolDeps = 
           const paths = files.map((f) => f.path);
           const actionsFile = files.find((f) => f.path === ACTIONS_FILE);
           const defs = actionsFile ? requestDefsOf(actionsFile.content) : {};
-          const review = Object.keys(defs).length > 0 ? await reviewRequests(db, { skillId, defs, user }) : { text: "" };
+          const review =
+            Object.keys(defs).length > 0
+              ? await reviewRequests(db, { defs, user, apply: !!decision, skillId })
+              : { text: "" };
           return {
             type: "skill_created",
             skillId,
@@ -432,16 +452,30 @@ export const createSkillAuthorTools = (agent: ExuluAgent, deps: SkillToolDeps = 
               history: JSON.stringify([...history, { version: newVersion, created_at: stamp, label }]),
             });
           const changed = changes.map((f) => f.path);
-          // The definitions the card showed: the new file, or the stored one that stays in force.
+          // Only an actions.yaml in the tool input was shown on the card. Without one nothing is
+          // reviewed: the stored definitions are only evaluated (approvals follow name and
+          // fingerprint, not the version). Deleting the file clears the skill's approvals.
           const newActions = changes.find((f) => f.path === ACTIONS_FILE);
-          let defs: Record<string, RequestDefinition> = {};
-          if (newActions) defs = requestDefsOf(newActions.content);
-          else if (!removedSet.has(ACTIONS_FILE) && existing.some((f) => f.key === gp + currentPrefix + ACTIONS_FILE)) {
-            defs = requestDefsOf(await io.read(gp + currentPrefix + ACTIONS_FILE, exuluConfig));
-          }
           const hadApprovals = Object.keys(parseApprovals(skill.request_approvals).actions).length > 0;
-          const review =
-            Object.keys(defs).length > 0 || hadApprovals ? await reviewRequests(db, { skillId: skill.id, defs, user }) : { text: "" };
+          let review: { requests?: RequestReview; text: string } = { text: "" };
+          if (newActions) {
+            const defs = requestDefsOf(newActions.content);
+            if (Object.keys(defs).length > 0 || (decision && hadApprovals)) {
+              review = await reviewRequests(db, { skillId: skill.id, defs, user, apply: !!decision, approvals: skill.request_approvals });
+            }
+          } else if (removedSet.has(ACTIONS_FILE)) {
+            if (hadApprovals) review = await reviewRequests(db, { skillId: skill.id, defs: {}, user, apply: true });
+          } else if (existing.some((f) => f.key === gp + currentPrefix + ACTIONS_FILE)) {
+            try {
+              const defs = requestDefsOf(await io.read(gp + currentPrefix + ACTIONS_FILE, exuluConfig));
+              if (Object.keys(defs).length > 0) {
+                review = await reviewRequests(db, { skillId: skill.id, defs, user, apply: false, approvals: skill.request_approvals });
+              }
+            } catch (e) {
+              console.error("[SKILLS] Could not read the stored actions.yaml:", e instanceof Error ? e.message : String(e));
+              review = { text: "The skill was saved. The state of its request actions could not be read." };
+            }
+          }
           return {
             type: "skill_updated",
             skillId: skill.id,

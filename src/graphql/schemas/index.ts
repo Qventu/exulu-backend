@@ -1686,11 +1686,10 @@ type EmbeddingModelOption {
     if (!context.user) throw new Error("Authentication required to review a skill's request actions.");
     if (args.skillId) {
       const skill = await context.db.from("skills").where({ id: args.skillId }).first();
+      // Unknown and unreadable look the same: the query must not reveal that a skill exists.
       if (!skill) return null;
       const { canAccessSkill } = await import("@SRC/skills/skill-access");
-      if (!(await canAccessSkill(context.db, skill, "read", context.user))) {
-        throw new Error("You do not have access to this skill.");
-      }
+      if (!(await canAccessSkill(context.db, skill, "read", context.user))) return null;
     }
     const { buildRequestReview } = await import("@EE/invoke-skills/skill-actions/review-summary");
     const { s3SkillFileStore } = await import("@EE/invoke-skills/skill-actions/load");

@@ -71,10 +71,10 @@ describe("skillRequestReview", () => {
     await expect(resolver()(null, { actionsYaml: YAML }, { db: makeDb(rows()), user: undefined })).rejects.toThrow(/signed in|Authentication/i);
   });
 
-  it("with a skillId needs read access to that skill; null when the skill does not exist", async () => {
+  it("with a skillId needs read access to that skill; unreadable and unknown both give null", async () => {
     const ctx = { db: makeDb(rows()), user: { id: 7 } };
     (canAccessSkill as jest.Mock).mockResolvedValue(false);
-    await expect(resolver()(null, { skillId: "s1", actionsYaml: YAML }, ctx)).rejects.toThrow(/access/i);
+    expect(await resolver()(null, { skillId: "s1", actionsYaml: YAML }, ctx)).toBeNull();
     expect(canAccessSkill).toHaveBeenCalledWith(ctx.db, expect.objectContaining({ id: "s1" }), "read", ctx.user);
     (canAccessSkill as jest.Mock).mockResolvedValue(true);
     expect((await resolver()(null, { skillId: "s1", actionsYaml: YAML }, ctx)).actions).toHaveLength(1);
