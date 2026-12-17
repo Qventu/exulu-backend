@@ -257,3 +257,38 @@ describe("protected platform_configurations rows are super-admin only", () => {
     expect(outcome).not.toMatch(refusal);
   });
 });
+
+describe("variablesCreateOne needs the variables right", () => {
+  const variablesTable: any = {
+    name: { singular: "variable", plural: "variables" },
+    type: "variables",
+    RBAC: true,
+    fields: [
+      { name: "name", type: "text" },
+      { name: "value", type: "text" },
+    ],
+  };
+  const mutations: any = createMutations(variablesTable, [], [], [], {} as any);
+  const refusal = /Access control error: no role found for current user or no access to entity type/;
+  const input = () => ({ name: "EXAMPLE_TOKEN", value: "v" });
+
+  it.each([
+    ["a role with variables read", { id: 3, super_admin: false, role: { id: "r", variables: "read" } }],
+    ["a role without the right", { id: 3, super_admin: false, role: { id: "r", agents: "write" } }],
+    ["no role", { id: 3, super_admin: false }],
+  ])("refuses %s, upsert included", async (_label, user) => {
+    for (const upsert of [false, true]) {
+      const { db, captured } = makeDb({});
+      await expect(mutations.variablesCreateOne(null, { upsert, input: input() }, ctx(db, user), {})).rejects.toThrow(refusal);
+      expect(captured.inserted).toHaveLength(0);
+    }
+  });
+
+  it("allows variables write and a super admin", async () => {
+    for (const user of [ordinary, superAdmin]) {
+      const { db, captured } = makeDb({});
+      await mutations.variablesCreateOne(null, { upsert: false, input: input() }, ctx(db, user), {});
+      expect(captured.inserted).toHaveLength(1);
+    }
+  });
+});

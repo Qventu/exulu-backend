@@ -1213,6 +1213,11 @@ type PageInfo {
     availableEmbeddingModels: [EmbeddingModelOption!]!
     `;
 
+  // The approval card's preview of a skill's request actions (host and key states).
+  typeDefs += `
+    skillRequestReview(skillId: ID, actionsYaml: String): JSON
+    `;
+
   typeDefs += `
     workflowSchedule(workflow: ID!): WorkflowScheduleResult
     `;
@@ -1672,6 +1677,29 @@ type EmbeddingModelOption {
       "@SRC/exulu/litellm/catalog"
     );
     return fetchLiteLLMCatalog();
+  };
+
+  // skillRequestReview: what the person reviewing a skill's request actions will approve, and
+  // what still waits for whom. Names and states only, never a key value. Null without request
+  // actions. `actionsYaml` is a file not saved yet; without it the saved skill's file is read.
+  resolvers.Query["skillRequestReview"] = async (_, args, context) => {
+    if (!context.user) throw new Error("Authentication required to review a skill's request actions.");
+    if (args.skillId) {
+      const skill = await context.db.from("skills").where({ id: args.skillId }).first();
+      if (!skill) return null;
+      const { canAccessSkill } = await import("@SRC/skills/skill-access");
+      if (!(await canAccessSkill(context.db, skill, "read", context.user))) {
+        throw new Error("You do not have access to this skill.");
+      }
+    }
+    const { buildRequestReview } = await import("@EE/invoke-skills/skill-actions/review-summary");
+    const { s3SkillFileStore } = await import("@EE/invoke-skills/skill-actions/load");
+    return buildRequestReview(context.db, {
+      skillId: args.skillId ?? undefined,
+      actionsYaml: args.actionsYaml ?? undefined,
+      user: context.user,
+      store: config?.fileUploads ? s3SkillFileStore(config) : undefined,
+    });
   };
 
   // availableEmbeddingModels: the embedding models declared in

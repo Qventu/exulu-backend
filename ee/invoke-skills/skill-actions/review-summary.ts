@@ -1,0 +1,100 @@
+/**
+ * What a person reviewing a skill's request actions sees: per action the host, the
+ * definition and each key's state, plus what still waits for whom. Shared by the
+ * approval card's preview (GraphQL) and by the skill author tools' results.
+ * Never carries a key value; only names and states.
+ */
+import type { User } from "@EXULU_TYPES/models/user";
+
+import {
+  approverRights,
+  evaluateAction,
+  loadApprovedHosts,
+  parseApprovals,
+  storedKeyNames,
+  type ActionState,
+  type SkillRequestApprovals,
+} from "./approvals";
+import { loadRequestActions, type SkillFileStore } from "./load";
+import { requestKeyNames } from "./request";
+import { parseActionsYaml, type RequestDefinition, type SkillAction } from "./schema";
+
+export type RequestReview = {
+  actions: ActionState[];
+  approver: { hosts: boolean; keys: boolean };
+  waiting: { hosts: string[]; keys: string[] };
+};
+
+const unique = (values: string[]): string[] => [...new Set(values)];
+
+/** The request definitions of a parsed actions.yaml, by action name. */
+export const requestDefinitions = (actions: Record<string, SkillAction>): Record<string, RequestDefinition> => {
+  const defs: Record<string, RequestDefinition> = {};
+  for (const [name, action] of Object.entries(actions)) if (action.kind === "request") defs[name] = action.request;
+  return defs;
+};
+
+/** Pure: the review for states already computed. Null when there are no request actions. */
+export const summarizeReview = (actions: ActionState[], user?: User): RequestReview | null => {
+  if (actions.length === 0) return null;
+  return {
+    actions,
+    approver: approverRights(user),
+    waiting: {
+      hosts: unique(actions.filter((a) => !a.hostApproved).map((a) => a.host)),
+      keys: unique(actions.flatMap((a) => a.keys.filter((k) => !k.granted).map((k) => k.name))),
+    },
+  };
+};
+
+/** Plain-word blocks for a tool result: what is ready and what waits for whom. */
+export const reviewSentences = (review: RequestReview): string[] => {
+  const out: string[] = [];
+  const ready = review.actions.filter((a) => a.ready).length;
+  if (ready === 1) out.push("1 action is ready to use.");
+  else if (ready > 1) out.push(`${ready} actions are ready to use.`);
+  for (const host of review.waiting.hosts) out.push(`The address ${host} still needs a super admin's approval.`);
+  for (const key of review.waiting.keys) out.push(`The key ${key} still needs to be granted by a person who may manage keys.`);
+  const notStored = unique(review.actions.flatMap((a) => a.keys.filter((k) => !k.stored).map((k) => k.name)));
+  for (const key of notStored) out.push(`The key ${key} has not been stored yet.`);
+  return out;
+};
+
+/** The states of `defs` against stored approvals, the approved hosts and the stored keys. */
+export const evaluateDefinitions = async (
+  db: any,
+  defs: Record<string, RequestDefinition>,
+  approvals: SkillRequestApprovals,
+): Promise<ActionState[]> => {
+  const names = Object.keys(defs);
+  if (names.length === 0) return [];
+  const hosts = (await loadApprovedHosts(db)).map((h) => h.host);
+  const stored = await storedKeyNames(db, unique(names.flatMap((n) => requestKeyNames(defs[n]!))));
+  return names.map((n) => evaluateAction(n, defs[n]!, approvals, hosts, stored));
+};
+
+/**
+ * The review a person would be asked to give. With `actionsYaml` (a file not saved
+ * yet) that text is evaluated against the skill's stored approvals (none without a
+ * skill); otherwise the current version's file is read from `store`. Null when there
+ * are no request actions or the file cannot be used.
+ */
+export const buildRequestReview = async (
+  db: any,
+  input: { skillId?: string; actionsYaml?: string; approvals?: unknown; user?: User; store?: SkillFileStore },
+): Promise<RequestReview | null> => {
+  const skill = input.skillId ? await db.from("skills").where({ id: input.skillId }).first() : undefined;
+  if (input.skillId && !skill) return null;
+  const approvals = parseApprovals(input.approvals ?? skill?.request_approvals);
+  let defs: Record<string, RequestDefinition> = {};
+  if (input.actionsYaml !== undefined) {
+    const parsed = parseActionsYaml(input.actionsYaml);
+    if (!parsed.ok) return null;
+    defs = requestDefinitions(parsed.actions);
+  } else if (skill && input.store) {
+    const loaded = await loadRequestActions([skill], input.store);
+    const entry = loaded[skill.name];
+    if (entry) defs = Object.fromEntries(Object.entries(entry.actions).map(([n, a]) => [n, a.request]));
+  }
+  return summarizeReview(await evaluateDefinitions(db, defs, approvals), input.user);
+};

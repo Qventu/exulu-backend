@@ -1,5 +1,6 @@
 import type { ExuluTableDefinition } from "@EXULU_TYPES/exulu-table-definition";
 import { isProtectedConfigKey, SERVER_OWNED_FIELDS } from "@SRC/exulu/protected-config-keys";
+import { canWriteVariables } from "@SRC/exulu/variable-rights";
 import type { ExuluContext } from "@SRC/exulu/context";
 import { getChunksTableName, getTableName } from "@SRC/exulu/context";
 import { deleteChunks } from "@SRC/exulu/chunk-writes";
@@ -696,6 +697,10 @@ export function createMutations(
       // A session naming the Sidekick needs someone who may use it (ee/sidekick/gates.ts).
       const sidekickRefusal = sidekickSessionWriteRefusal({ table: tableNamePlural, agent: input?.agent, user: context.user });
       if (sidekickRefusal) throw new Error(sidekickRefusal);
+      // Same gate as the update path (validateWriteAccess): creating a variable needs the right.
+      if (tableNamePlural === "variables" && !canWriteVariables(context.user)) {
+        throw new Error("Access control error: no role found for current user or no access to entity type.");
+      }
       if (tableNamePlural === "agents" && input.tools !== undefined) {
         if (!context.user?.super_admin && context.user?.role?.agents !== "write") {
           throw new Error("Agent write access required to configure tools.");

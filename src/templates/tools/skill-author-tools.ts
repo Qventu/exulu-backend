@@ -16,7 +16,11 @@ import { canAccessSkill, filterReadableSkills, resolveSkillByName } from "@SRC/s
 import { parseFrontmatter } from "@SRC/skills/frontmatter";
 import { MAX_FILE_BYTES, MAX_FILES } from "@SRC/skills/authoring-limits";
 import { SKILL_AUTHORING_GUIDE } from "@SRC/skills/authoring-guide";
-import { ACTIONS_FILE, parseActionsYaml } from "@EE/invoke-skills/skill-actions/schema";
+import { ACTIONS_FILE, parseActionsYaml, type RequestDefinition } from "@EE/invoke-skills/skill-actions/schema";
+import { parseApprovals, saveReview } from "@EE/invoke-skills/skill-actions/approvals";
+import { fingerprintRequest } from "@EE/invoke-skills/skill-actions/request";
+import { requestDefinitions, reviewSentences, summarizeReview, type RequestReview } from "@EE/invoke-skills/skill-actions/review-summary";
+import type { User } from "@EXULU_TYPES/models/user";
 import { copyS3Object, deleteS3Object, getS3ObjectContent, listS3ObjectsByPrefix, uploadFile } from "@SRC/uppy/index";
 import { handleRBACUpdate } from "@EE/rbac-update.ts";
 
@@ -30,12 +34,14 @@ const MAX_READ_BYTES = 60 * 1024;
 
 export type SkillFileInput = { path: string; content: string };
 
+type WithRequests = { requests?: RequestReview };
+
 export type SkillToolOutput =
   | { type: "skill_list"; skills: Array<{ id: string; name: string; description: string; version: number }>; result: string }
   | { type: "skill_read"; skillId: string; name: string; version: number; files: string[]; path: string; content: string; result: string }
   | { type: "skill_guide"; result: string }
-  | { type: "skill_created"; skillId: string; name: string; version: number; rights_mode: string; files: string[]; enableOnAgent: boolean; result: string }
-  | { type: "skill_updated"; skillId: string; name: string; version: number; rights_mode: string; changed: string[]; removed: string[]; enableOnAgent: boolean; result: string }
+  | { type: "skill_created"; skillId: string; name: string; version: number; rights_mode: string; files: string[]; enableOnAgent: boolean; result: string } & WithRequests
+  | { type: "skill_updated"; skillId: string; name: string; version: number; rights_mode: string; changed: string[]; removed: string[]; enableOnAgent: boolean; result: string } & WithRequests
   | { type: "skill_no_access"; skill: string; result: string }
   | { type: "skill_error"; result: string };
 
@@ -139,6 +145,33 @@ const actionsFileError = (files: SkillFileInput[]): SkillToolOutput | null => {
   if (!file) return null;
   const parsed = parseActionsYaml(file.content);
   return parsed.ok ? null : err(`${ACTIONS_FILE} is invalid: ${parsed.error}. Nothing was saved; fix the file and call the tool again (skill_guide describes the format).`);
+};
+
+/** The request definitions of an actions.yaml text (already validated, or stored: an unusable one has none). */
+const requestDefsOf = (text: string): Record<string, RequestDefinition> => {
+  const parsed = parseActionsYaml(text);
+  return parsed.ok ? requestDefinitions(parsed.actions) : {};
+};
+
+/**
+ * Approving the card is the review of the skill's request actions: applies it with the
+ * approver's rights, for exactly the definitions the card showed, and says in plain words
+ * what is ready and what waits for whom. The skill is already saved; a failed review
+ * leaves it saved and unapproved.
+ */
+const reviewRequests = async (
+  db: any,
+  input: { skillId: string; defs: Record<string, RequestDefinition>; user: User },
+): Promise<{ requests?: RequestReview; text: string }> => {
+  try {
+    const expected = Object.fromEntries(Object.entries(input.defs).map(([name, def]) => [name, fingerprintRequest(def)]));
+    const states = await saveReview(db, { skillId: input.skillId, defs: input.defs, user: input.user, expected });
+    const requests = summarizeReview(states, input.user);
+    return requests ? { requests, text: ["The skill was saved.", ...reviewSentences(requests)].join(" ") } : { text: "" };
+  } catch (e) {
+    console.error("[SKILLS] Could not record the review of request actions:", e instanceof Error ? e.message : String(e));
+    return { text: "The skill was saved. The review could not be recorded; review the skill again." };
+  }
 };
 
 export const createSkillAuthorTools = (agent: ExuluAgent, deps: SkillToolDeps = {}): ExuluTool[] => {
@@ -304,6 +337,9 @@ export const createSkillAuthorTools = (agent: ExuluAgent, deps: SkillToolDeps = 
             await handleRBACUpdate(db, "skill", skillId, decision.rbac, []);
           }
           const paths = files.map((f) => f.path);
+          const actionsFile = files.find((f) => f.path === ACTIONS_FILE);
+          const defs = actionsFile ? requestDefsOf(actionsFile.content) : {};
+          const review = Object.keys(defs).length > 0 ? await reviewRequests(db, { skillId, defs, user }) : { text: "" };
           return {
             type: "skill_created",
             skillId,
@@ -312,7 +348,8 @@ export const createSkillAuthorTools = (agent: ExuluAgent, deps: SkillToolDeps = 
             rights_mode,
             files: paths,
             enableOnAgent: decision?.enableOnAgent === true,
-            result: `Created skill "${name}" (v1, ${rights_mode}) with ${paths.length} file(s): ${paths.join(", ")}. It is in the skill library at /skills/${skillId}. An agent loads it once it is enabled on that agent and the next conversation turn starts.`,
+            result: `Created skill "${name}" (v1, ${rights_mode}) with ${paths.length} file(s): ${paths.join(", ")}. It is in the skill library at /skills/${skillId}. An agent loads it once it is enabled on that agent and the next conversation turn starts.${review.text ? ` ${review.text}` : ""}`,
+            ...(review.requests ? { requests: review.requests } : {}),
           };
         },
       }),
@@ -395,6 +432,16 @@ export const createSkillAuthorTools = (agent: ExuluAgent, deps: SkillToolDeps = 
               history: JSON.stringify([...history, { version: newVersion, created_at: stamp, label }]),
             });
           const changed = changes.map((f) => f.path);
+          // The definitions the card showed: the new file, or the stored one that stays in force.
+          const newActions = changes.find((f) => f.path === ACTIONS_FILE);
+          let defs: Record<string, RequestDefinition> = {};
+          if (newActions) defs = requestDefsOf(newActions.content);
+          else if (!removedSet.has(ACTIONS_FILE) && existing.some((f) => f.key === gp + currentPrefix + ACTIONS_FILE)) {
+            defs = requestDefsOf(await io.read(gp + currentPrefix + ACTIONS_FILE, exuluConfig));
+          }
+          const hadApprovals = Object.keys(parseApprovals(skill.request_approvals).actions).length > 0;
+          const review =
+            Object.keys(defs).length > 0 || hadApprovals ? await reviewRequests(db, { skillId: skill.id, defs, user }) : { text: "" };
           return {
             type: "skill_updated",
             skillId: skill.id,
@@ -404,7 +451,8 @@ export const createSkillAuthorTools = (agent: ExuluAgent, deps: SkillToolDeps = 
             changed,
             removed: removals,
             enableOnAgent: decision?.enableOnAgent === true,
-            result: `Published v${newVersion} of skill "${skill.name}": ${changed.length} file(s) changed${removals.length ? `, ${removals.length} removed` : ""}. Agents pick up the new version when their next conversation turn starts.`,
+            result: `Published v${newVersion} of skill "${skill.name}": ${changed.length} file(s) changed${removals.length ? `, ${removals.length} removed` : ""}. Agents pick up the new version when their next conversation turn starts.${review.text ? ` ${review.text}` : ""}`,
+            ...(review.requests ? { requests: review.requests } : {}),
           };
         },
       }),
