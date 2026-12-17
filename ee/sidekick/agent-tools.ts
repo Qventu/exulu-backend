@@ -26,6 +26,8 @@ import {
   type SidekickContext,
 } from "./agent-changes";
 import { isAccessRefusal, opError as fail } from "./op-output";
+import { canReadVariables } from "./secret-store";
+import { lookupVariableByName } from "./variable-lookup";
 
 export type SidekickChangeOutput =
   | {
@@ -298,6 +300,9 @@ const JSON_COLUMNS = new Set(["tools", "skills", "memory_config"]);
 
 const noAccess = (result: string): SidekickChangeOutput => ({ type: "sidekick_no_access", result });
 
+const NO_VARIABLES_ACCESS =
+  "You cannot use stored keys on this instance. A person whose role may see variables, or a super admin, can set up web search for this agent.";
+
 const fromErrors = (errors: Array<{ message: string }>, fallback: string): SidekickChangeOutput => {
   const message = errors[0]?.message ?? fallback;
   return isAccessRefusal(message) ? noAccess(message) : fail(message);
@@ -366,6 +371,13 @@ const resolveRefs = async (
 ): Promise<{ refs: AgentChangeRefs } | { output: SidekickChangeOutput }> => {
   const refs: AgentChangeRefs = {};
   const presentTools = idsOf(current.tools);
+
+  if (c.tools?.web_search) {
+    if (!canReadVariables(user as any)) return { output: noAccess(NO_VARIABLES_ACCESS) };
+    const found = await lookupVariableByName(run, user as any, c.tools.web_search.variable);
+    if ("errors" in found) return { output: fromErrors(found.errors, "Could not look up the variable.") };
+    refs.webSearchVariableExists = found.exists;
+  }
 
   const toAdd = (c.tools?.enable ?? []).filter((id) => !presentTools.has(id));
   const needsSearchEntry = !!c.knowledge && !presentTools.has(SEARCH_TOOL_ID);
@@ -461,7 +473,7 @@ export const HIDDEN_PARTS_MESSAGE =
   "This agent uses parts you cannot see, so its tools and knowledge cannot be changed here; nothing was changed. Ask an owner of the agent to make this change.";
 
 const CHANGES_DESCRIPTION =
-  "Only the fields to change. tools.enable/disable take shipped tool ids and agent ids (sub-agents). skills.attach/detach take skill ids. knowledge writes the agent's knowledge search: contexts (the knowledge bases to search), glossary (replaces it), settings (by row name). knowledge_editor sets which knowledge bases the agent may create or update items in.";
+  "Only the fields to change. tools.enable/disable take shipped tool ids and agent ids (sub-agents). skills.attach/detach take skill ids. knowledge writes the agent's knowledge search: contexts (the knowledge bases to search), glossary (replaces it), settings (by row name). knowledge_editor sets which knowledge bases the agent may create or update items in. tools.web_search ({ provider, variable }) names the stored variable that holds the search key; it is required when internet_search is switched on, and never switches on automatic web search.";
 
 export const createSidekickAgentTools = (
   deps: {

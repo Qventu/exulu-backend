@@ -452,3 +452,118 @@ describe("agentChangesSchema", () => {
     expect(agentChangesSchema.safeParse(c).success).toBe(true);
   });
 });
+
+describe("tools.web_search", () => {
+  const catalogEntry = (): AgentToolEntry => ({
+    id: "internet_search",
+    type: "web_search",
+    name: "Internet Search",
+    config: [
+      { name: "provider", variable: "", type: "string" },
+      { name: "api_key", variable: "", type: "variable" },
+      { name: "automatic_web_search", variable: "", type: "boolean" },
+      { name: "search_domain_filter", variable: "", type: "string" },
+    ],
+  });
+  const refs = (over: Partial<AgentChangeRefs> = {}): AgentChangeRefs => ({
+    tools: { internet_search: catalogEntry() },
+    webSearchVariableExists: true,
+    ...over,
+  });
+  const stored = (tools: unknown[]) => ({ id: "a1", name: "A", tools: JSON.stringify(tools) });
+  const toolsOf = (patch: Record<string, any>) => patch.tools as any[];
+
+  it("enabling internet_search with web_search stores provider and api_key rows", () => {
+    const out = applyAgentChanges(
+      stored([]),
+      { tools: { enable: ["internet_search"], web_search: { provider: "brave", variable: "search_key" } } },
+      refs(),
+    );
+    const entry = toolsOf(out.patch)[0];
+    expect(entry.config).toEqual([
+      { name: "provider", type: "string", variable: "brave" },
+      { name: "api_key", type: "variable", variable: "search_key" },
+      { name: "automatic_web_search", type: "boolean", variable: "" },
+      { name: "search_domain_filter", type: "string", variable: "" },
+    ]);
+    expect(out.changed).toEqual(["tools"]);
+  });
+
+  it("enabling internet_search without web_search is refused", () => {
+    expect(() => applyAgentChanges(stored([]), { tools: { enable: ["internet_search"] } }, refs())).toThrow(
+      "Web search needs a key. Ask for it with sidekick_request_secret, or name an existing variable in tools.web_search.",
+    );
+  });
+
+  it("enabling internet_search that is already on the agent needs no web_search", () => {
+    const out = applyAgentChanges(stored([catalogEntry()]), { tools: { enable: ["internet_search"] } }, refs());
+    expect(out.patch).toEqual({});
+  });
+
+  it("web_search on an agent that already has internet_search updates the two rows and keeps the other two", () => {
+    const entry = {
+      ...catalogEntry(),
+      config: [
+        { name: "provider", variable: "perplexity", type: "string" },
+        { name: "perplexity_api_key", variable: "old_key", type: "variable" },
+        { name: "automatic_web_search", variable: "true", type: "boolean" },
+        { name: "search_domain_filter", variable: "example.com", type: "string" },
+      ],
+    };
+    const out = applyAgentChanges(
+      stored([entry]),
+      { tools: { web_search: { provider: "tavily", variable: "new_key" } } },
+      refs({ tools: undefined }),
+    );
+    const rows = toolsOf(out.patch)[0].config;
+    expect(rows.find((r: any) => r.name === "perplexity_api_key")).toBeUndefined();
+    expect(rows.find((r: any) => r.name === "api_key")).toEqual({ name: "api_key", type: "variable", variable: "new_key" });
+    expect(rows.find((r: any) => r.name === "provider").variable).toBe("tavily");
+    expect(rows.find((r: any) => r.name === "automatic_web_search").variable).toBe("true");
+    expect(rows.find((r: any) => r.name === "search_domain_filter").variable).toBe("example.com");
+  });
+
+  it("web_search without internet_search on the agent and not in enable is refused", () => {
+    expect(() =>
+      applyAgentChanges(stored([]), { tools: { web_search: { variable: "k" } } }, refs()),
+    ).toThrow(/internet_search/);
+  });
+
+  it("a variable that does not exist is refused", () => {
+    expect(() =>
+      applyAgentChanges(
+        stored([]),
+        { tools: { enable: ["internet_search"], web_search: { variable: "nope" } } },
+        refs({ webSearchVariableExists: false }),
+      ),
+    ).toThrow('There is no variable named "nope".');
+  });
+
+  it("provider defaults to perplexity", () => {
+    const out = applyAgentChanges(
+      stored([]),
+      { tools: { enable: ["internet_search"], web_search: { variable: "k" } } },
+      refs(),
+    );
+    expect(row(toolsOf(out.patch)[0], "provider").variable).toBe("perplexity");
+  });
+
+  it("web_search never switches automatic_web_search on", () => {
+    const out = applyAgentChanges(
+      stored([]),
+      { tools: { enable: ["internet_search"], web_search: { provider: "brave", variable: "k" } } },
+      refs(),
+    );
+    expect(row(toolsOf(out.patch)[0], "automatic_web_search").variable).toBe("");
+  });
+
+  it("the same web_search again changes nothing", () => {
+    const first = applyAgentChanges(stored([]), { tools: { enable: ["internet_search"], web_search: { provider: "brave", variable: "k" } } }, refs());
+    const again = applyAgentChanges(
+      stored(toolsOf(first.patch)),
+      { tools: { web_search: { provider: "brave", variable: "k" } } },
+      refs({ tools: undefined }),
+    );
+    expect(again.patch).toEqual({});
+  });
+});

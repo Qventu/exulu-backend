@@ -7,6 +7,7 @@
 import { z } from "zod";
 
 import { KB_EDITOR_TOOL_ID } from "@SRC/templates/tools/kb-editor-config";
+import { WEB_SEARCH_PROVIDERS, type WebSearchProviderId } from "@SRC/templates/tools/web-search/types";
 
 /** Request body field sent with every Sidekick message (contract between the repos). */
 export type SidekickContext = {
@@ -27,7 +28,7 @@ export type AgentChanges = {
   model?: string;
   sandbox_enabled?: boolean;
   max_tool_steps?: number;
-  tools?: { enable?: string[]; disable?: string[] };
+  tools?: { enable?: string[]; disable?: string[]; web_search?: { provider?: WebSearchProviderId; variable: string } };
   skills?: { attach?: string[]; detach?: string[] };
   knowledge?: { contexts?: string[]; glossary?: Array<{ term: string; meaning: string }>; settings?: Record<string, unknown> };
   knowledge_editor?: { contexts: Record<string, { create: boolean; update: boolean }>; skip_approval?: boolean };
@@ -83,7 +84,17 @@ export const agentChangesObject = z.object({
   sandbox_enabled: z.boolean().optional(),
   max_tool_steps: z.number().int().min(0).max(50).optional(),
   tools: z
-    .object({ enable: idList.optional(), disable: idList.optional() })
+    .object({
+      enable: idList.optional(),
+      disable: idList.optional(),
+      web_search: z
+        .object({
+          provider: z.enum(WEB_SEARCH_PROVIDERS).optional().describe("The search service the key belongs to; perplexity when left out."),
+          variable: z.string().min(1).max(100).describe("The NAME of an existing stored variable that holds the key, never the key itself."),
+        })
+        .optional()
+        .describe("Sets the key and provider of the internet_search tool. Needed whenever internet_search is switched on."),
+    })
     .optional()
     .describe("Shipped tool ids and agent ids (sub-agents) to switch on or off."),
   skills: z.object({ attach: idList.optional(), detach: idList.optional() }).optional().describe("Skill ids."),
@@ -148,6 +159,7 @@ type ScalarKey = keyof typeof KNOWLEDGE_SEARCH_SCALAR_KEYS;
 type RowName = ScalarKey | (typeof KNOWLEDGE_SEARCH_JSON_KEYS)[number];
 
 export const SEARCH_TOOL_ID = "agentic_context_search";
+export const WEB_SEARCH_TOOL_ID = "internet_search";
 
 /** A change the agent cannot take; the message is meant for the model. */
 export class AgentChangeError extends Error {}
@@ -168,6 +180,8 @@ export type AgentChangeRefs = {
   skillNames?: Record<string, string>;
   /** Every knowledge base id the user can see; the ones not chosen are switched off. */
   contextIds?: string[];
+  /** Whether the variable named in tools.web_search exists for the user. */
+  webSearchVariableExists?: boolean;
 };
 
 export const touchesAccess = (c: AgentChanges): boolean => c?.access !== undefined || c?.guest_access !== undefined;
@@ -386,6 +400,47 @@ const sortedGrants = (list: Array<{ id: string; rights: string }>) =>
   [...list].sort((a, b) => `${a.id}:${a.rights}`.localeCompare(`${b.id}:${b.rights}`));
 
 /**
+ * Stores the provider and key rows of the internet_search entry. A saved agent
+ * may still hold the older `perplexity_api_key` row; it is replaced by
+ * `api_key`. The other rows (automatic_web_search, the domain filter) stay.
+ */
+const applyWebSearch = (
+  tools: AgentToolEntry[],
+  ws: { provider?: WebSearchProviderId; variable: string },
+  refs: AgentChangeRefs,
+): AgentToolEntry[] => {
+  const at = tools.findIndex((t) => t.id === WEB_SEARCH_TOOL_ID);
+  if (at < 0) {
+    throw new AgentChangeError(
+      `tools.web_search needs ${WEB_SEARCH_TOOL_ID} on the agent. Add it to tools.enable in the same change.`,
+    );
+  }
+  if (refs.webSearchVariableExists !== true) {
+    throw new AgentChangeError(
+      `There is no variable named "${ws.variable}". Ask the person for the key first with sidekick_request_secret, then name the variable it returns. Nothing was changed.`,
+    );
+  }
+  const current = tools[at]!;
+  const rows = (Array.isArray(current.config) ? current.config : []).map((row) => ({ ...row }));
+  const upsert = (name: string, variable: string, type: string) => {
+    const old = name === "api_key" ? rows.findIndex((r) => r.name === "perplexity_api_key") : -1;
+    const own = rows.findIndex((r) => r.name === name);
+    const index = own >= 0 ? own : old;
+    // A stale `value` would hide what is written here, so it is dropped.
+    if (index >= 0) {
+      const { value: _stale, ...rest } = rows[index]!;
+      rows[index] = { ...rest, name, variable, type };
+    } else rows.push({ name, variable, type });
+  };
+  upsert("provider", ws.provider ?? "perplexity", "string");
+  upsert("api_key", ws.variable, "variable");
+  const kept = rows.filter((r) => r.name !== "perplexity_api_key");
+  const next = [...tools];
+  next[at] = { ...current, config: kept };
+  return next;
+};
+
+/**
  * Applies `c` to `current` (the agent as read with the editor's fields query).
  * `patch` holds only the mutation variables whose value differs from now; json
  * columns (tools, skills, memory_config) are plain values here and serialized
@@ -418,6 +473,13 @@ export const applyAgentChanges = (
       if (!entry) throw new AgentChangeError(`Unknown tool id: ${id}.`);
       tools = [...tools, structuredClone(entry)];
     }
+    const enabledSearch = c.tools.enable?.includes(WEB_SEARCH_TOOL_ID) && !disable.has(WEB_SEARCH_TOOL_ID);
+    if (enabledSearch && !originalTools.some((t) => t.id === WEB_SEARCH_TOOL_ID) && !c.tools.web_search) {
+      throw new AgentChangeError(
+        "Web search needs a key. Ask for it with sidekick_request_secret, or name an existing variable in tools.web_search.",
+      );
+    }
+    if (c.tools.web_search) tools = applyWebSearch(tools, c.tools.web_search, refs);
     if (!same(tools, originalTools)) changed.add("tools");
   }
   if (c.knowledge) {

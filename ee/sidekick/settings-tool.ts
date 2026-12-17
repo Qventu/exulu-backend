@@ -21,6 +21,7 @@ import {
   type ResolvedSidekickSettings,
   type SidekickSettings,
 } from "./settings";
+import { lookupVariableByName } from "./variable-lookup";
 
 export type SidekickSettingsOutput =
   | {
@@ -46,14 +47,7 @@ const NO_ACCESS = "Only a super admin can change the Sidekick's settings. Ask a 
 const HIDDEN = "(hidden)";
 const MAX_LISTED_MODELS = 10;
 
-// Same documents the frontend sends: GetVariablesLite (with a name filter) and GetLiteLLMCatalog.
-const VARIABLE_BY_NAME = `
-  query SidekickVariableByName($filters: [FilterVariable]) {
-    variablesPagination(page: 1, limit: 1, filters: $filters) {
-      items { id name }
-    }
-  }
-`;
+// Same document the frontend sends: GetLiteLLMCatalog.
 const MODEL_CATALOG = `
   query SidekickModelCatalog {
     litellmCatalog { model_name active }
@@ -138,10 +132,9 @@ export const createSidekickSettingsTools = (deps: SidekickSettingsDeps): ExuluTo
 
   /** The variable exists for this user (looked up as them, by exact name). */
   const variableExists = async (name: string): Promise<boolean | SidekickSettingsOutput> => {
-    const out = await run(user as User, VARIABLE_BY_NAME, { filters: [{ name: { eq: name } }] });
-    if (out.errors?.length) return fromGraphqlErrors(out.errors) as SidekickSettingsOutput;
-    const items = (out.data?.variablesPagination as { items?: Array<{ name?: string }> } | undefined)?.items ?? [];
-    return items.some((item) => item.name === name);
+    const found = await lookupVariableByName(run, user as User, name);
+    if ("errors" in found) return fromGraphqlErrors(found.errors) as SidekickSettingsOutput;
+    return found.exists;
   };
 
   /** Valid model ids, or null when the instance has no model list to check against. */

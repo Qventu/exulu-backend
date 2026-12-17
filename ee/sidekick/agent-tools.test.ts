@@ -20,10 +20,12 @@ const stubRun = (handlers: {
   update?: () => unknown;
   catalog?: () => unknown;
   contexts?: () => unknown;
+  variable?: () => unknown;
 }) => {
   const calls: Call[] = [];
   const run = jest.fn(async (_user: unknown, source: string, variables?: Record<string, unknown>) => {
     calls.push({ source, variables });
+    if (source.includes("variablesPagination")) return (handlers.variable?.() ?? { data: { variablesPagination: { items: [] } } }) as any;
     if (source.includes("agentsCreateOne")) return (handlers.create?.() ?? { data: null }) as any;
     if (source.includes("agentsUpdateOneById")) return (handlers.update?.() ?? { data: { agentsUpdateOneById: { item: { id: "a1" } } } }) as any;
     if (source.includes("agentById")) return (handlers.read?.() ?? { data: { agentById: null } }) as any;
@@ -467,5 +469,87 @@ describe("documents and access mapping", () => {
     const out = await exec(update, { agentId: "a1", changes: { skills: { attach: ["s9"] } } });
     expect(out.type).toBe("sidekick_no_access");
     expect(stub.mutations()).toHaveLength(0);
+  });
+});
+
+describe("tools.web_search", () => {
+  const searchCatalog = () => ({
+    data: {
+      tools: {
+        items: [
+          {
+            id: "internet_search",
+            name: "Internet Search",
+            category: "internet_search",
+            type: "web_search",
+            config: [
+              { name: "provider", type: "string" },
+              { name: "api_key", type: "variable" },
+              { name: "automatic_web_search", type: "boolean" },
+              { name: "search_domain_filter", type: "string" },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  const reader = { ...user, role: { id: "r1", variables: "read" } };
+  const noRight = { ...user, role: { id: "r2", variables: undefined } };
+  const changes = { tools: { enable: ["internet_search"], web_search: { provider: "brave", variable: "search_key" } } };
+  const found = () => ({ data: { variablesPagination: { items: [{ id: "v1", name: "search_key" }] } } });
+  const agent = () => ({ data: { agentById: { id: "a1", name: "Helper", tools: [] } } });
+
+  it("looks the variable up as the acting user and sends the stored rows", async () => {
+    const stub = stubRun({ read: agent, catalog: searchCatalog, variable: found });
+    const { update } = tools({ run: stub.run, readStoredToolIds: async () => [] });
+    const out = await exec(update, { agentId: "a1", user: reader, changes });
+    expect(out.type).toBe("sidekick_changed");
+    expect(stub.run.mock.calls.find((c) => String(c[1]).includes("variablesPagination"))?.[0]).toBe(reader);
+    const sent = JSON.parse(String(stub.mutations()[0]?.variables?.tools));
+    expect(sent[0].config.slice(0, 2)).toEqual([
+      { name: "provider", type: "string", variable: "brave" },
+      { name: "api_key", type: "variable", variable: "search_key" },
+    ]);
+  });
+
+  it("a variable that does not exist is refused and nothing is sent", async () => {
+    const stub = stubRun({ read: agent, catalog: searchCatalog });
+    const { update } = tools({ run: stub.run });
+    const out = await exec(update, { agentId: "a1", user: reader, changes });
+    expect(out.type).toBe("sidekick_error");
+    expect(out.result).toContain('There is no variable named "search_key"');
+    expect(stub.mutations()).toHaveLength(0);
+  });
+
+  it("a user without the variables read right gets sidekick_no_access for the web_search part", async () => {
+    const stub = stubRun({ read: agent, catalog: searchCatalog, variable: found });
+    const { update } = tools({ run: stub.run });
+    const out = await exec(update, { agentId: "a1", user: noRight, changes });
+    expect(out).toEqual({
+      type: "sidekick_no_access",
+      result:
+        "You cannot use stored keys on this instance. A person whose role may see variables, or a super admin, can set up web search for this agent.",
+    });
+    expect(stub.mutations()).toHaveLength(0);
+  });
+
+  it("create checks the variable before creating anything", async () => {
+    const stub = stubRun({ catalog: searchCatalog });
+    const { create } = tools({ run: stub.run });
+    const out = await exec(create, { user: reader, changes: { name: "N", ...changes } });
+    expect(out.type).toBe("sidekick_error");
+    expect(stub.mutations()).toHaveLength(0);
+  });
+
+  it("the hidden-entries guard still applies", async () => {
+    const stub = stubRun({ read: agent, catalog: searchCatalog, variable: found });
+    const { update } = tools({ run: stub.run, readStoredToolIds: async () => ["secret_sub_agent"] });
+    const out = await exec(update, { agentId: "a1", user: reader, changes });
+    expect(out).toEqual({ type: "sidekick_error", result: HIDDEN_PARTS_MESSAGE });
+  });
+
+  it("web_search is not an unknown key and does not force an always-ask", () => {
+    const { update } = tools({ run: stubRun({}).run, approvedTools: ["tool-sidekick_agent_update:a1"] });
+    expect((update as any).alwaysAskWhen({ agentId: "a1", changes })).toBe(false);
   });
 });
