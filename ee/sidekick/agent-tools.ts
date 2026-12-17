@@ -25,6 +25,7 @@ import {
   type AgentToolEntry,
   type SidekickContext,
 } from "./agent-changes";
+import { isAccessRefusal, opError as fail } from "./op-output";
 
 export type SidekickChangeOutput =
   | {
@@ -292,18 +293,14 @@ const GET_SKILL_NAME = `query SidekickSkillName($id: ID!) { skillById(id: $id) {
 const GET_AGENT_READABLE = `query SidekickAgentReadable($id: ID!) { agentById(id: $id) { id } }`;
 const GET_CONTEXT_IDS = `query SidekickContextIds { contexts { items { id } } }`;
 
-/** Messages the write-access checks in src/graphql/mutations/index.ts throw. */
-const ACCESS_DENIED = /Insufficient (user |role |team )?permissions|Only the creator|Access control error|Only the owners/i;
-
 /** JSON columns the editor sends pre-stringified. */
 const JSON_COLUMNS = new Set(["tools", "skills", "memory_config"]);
 
-const fail = (result: string): SidekickChangeOutput => ({ type: "sidekick_error", result });
 const noAccess = (result: string): SidekickChangeOutput => ({ type: "sidekick_no_access", result });
 
 const fromErrors = (errors: Array<{ message: string }>, fallback: string): SidekickChangeOutput => {
   const message = errors[0]?.message ?? fallback;
-  return ACCESS_DENIED.test(message) ? noAccess(message) : fail(message);
+  return isAccessRefusal(message) ? noAccess(message) : fail(message);
 };
 
 const toVariables = (id: string, patch: Record<string, any>): Record<string, unknown> => {
