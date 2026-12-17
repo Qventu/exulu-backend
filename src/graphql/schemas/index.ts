@@ -2356,6 +2356,10 @@ type EmbeddingModelOption {
                 // Marks tool writes of the work status as the run's own
                 // (never overriding a person), not as a chat continuation.
                 jobResultId,
+                // A tool call the model gets wrong is reported back to it and
+                // the step goes on, instead of failing the step and re-running
+                // what it had already done (eval-case-session.ts).
+                tolerateToolCallErrors: true,
               });
               resolve(messages);
               break;

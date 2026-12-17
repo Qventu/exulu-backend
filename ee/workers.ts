@@ -38,7 +38,7 @@ import type { EvalRunEvalFunction } from "@EXULU_TYPES/models/eval-run";
 import type { ExuluWorkflow } from "@EXULU_TYPES/workflow.ts";
 import type { STATISTICS_LABELS } from "@EXULU_TYPES/statistics.ts";
 import { sanitizeToolName } from "@SRC/utils/sanitize-tool-name.ts";
-import { isRecoverableToolCallError, withEvalCaseSession } from "@SRC/exulu/evals/eval-case-session";
+import { createToolCallErrorTolerance, withEvalCaseSession } from "@SRC/exulu/evals/eval-case-session";
 import { disposeSessionSandbox } from "@EE/invoke-skills/create-sandbox";
 import type { ExuluConfig } from "@SRC/exulu/app/index.ts";
 import { updateStatistic } from "@SRC/exulu/statistics";
@@ -635,6 +635,10 @@ export const createWorkers = async (
                           // Approval-gated tools pause unless the routine opted
                           // back into blanket pre-approval (spec §5.2).
                           respectToolApprovals: workflow.auto_approve_tools !== true,
+                          // A tool call the model gets wrong is reported back to it and
+                          // the step goes on, instead of failing the step and re-running
+                          // what it had already done (eval-case-session.ts).
+                          tolerateToolCallErrors: true,
                         });
                         resolve(messages);
                         break;
@@ -1968,6 +1972,7 @@ export const processUiMessagesFlow = async ({
           };
         }>(async (resolve, reject) => {
           const startTime = Date.now();
+          const toleratedToolCallError = createToolCallErrorTolerance();
 
           try {
             const result = await generateStream({
@@ -2030,7 +2035,7 @@ export const processUiMessagesFlow = async ({
               }),
               onError: (error) => {
                 console.error("[EXULU] Ui message stream error.", error);
-                if (tolerateToolCallErrors && isRecoverableToolCallError(error)) {
+                if (tolerateToolCallErrors && toleratedToolCallError(error)) {
                   return `Ui message stream error: ${error instanceof Error ? error.message : String(error)}`;
                 }
                 reject(new Error(error instanceof Error ? error.message : String(error)));

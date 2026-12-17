@@ -1,5 +1,5 @@
 import { InvalidToolInputError, NoSuchToolError } from "ai";
-import { isRecoverableToolCallError, withEvalCaseSession } from "./eval-case-session";
+import { createToolCallErrorTolerance, isRecoverableToolCallError, withEvalCaseSession } from "./eval-case-session";
 
 const createFakeDb = (opts: { failDelete?: boolean } = {}) => {
   const inserted: any[] = [];
@@ -123,5 +123,29 @@ describe("isRecoverableToolCallError", () => {
     expect(isRecoverableToolCallError(new Error("429 rate limited"))).toBe(false);
     expect(isRecoverableToolCallError("boom")).toBe(false);
     expect(isRecoverableToolCallError(undefined)).toBe(false);
+  });
+});
+
+describe("createToolCallErrorTolerance", () => {
+  it("accepts the SDK's second report of the same call, which is only its message text", () => {
+    const tolerate = createToolCallErrorTolerance();
+    const error = new NoSuchToolError({ toolName: "get_weather", availableTools: ["a"] });
+    expect(tolerate(error)).toBe(true);
+    expect(tolerate(error.message)).toBe(true);
+    expect(tolerate(new Error(error.message))).toBe(true);
+  });
+
+  it("does not accept a text it has not seen as a recoverable call", () => {
+    const tolerate = createToolCallErrorTolerance();
+    expect(tolerate("429 rate limited")).toBe(false);
+    tolerate(new NoSuchToolError({ toolName: "get_weather", availableTools: ["a"] }));
+    expect(tolerate("429 rate limited")).toBe(false);
+    expect(tolerate(new Error("provider down"))).toBe(false);
+  });
+
+  it("keeps no memory between steps", () => {
+    const error = new NoSuchToolError({ toolName: "get_weather", availableTools: ["a"] });
+    createToolCallErrorTolerance()(error);
+    expect(createToolCallErrorTolerance()(error.message)).toBe(false);
   });
 });

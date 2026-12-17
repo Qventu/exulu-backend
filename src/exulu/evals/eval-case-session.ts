@@ -73,3 +73,22 @@ export async function withEvalCaseSession<T>(
  */
 export const isRecoverableToolCallError = (error: unknown): boolean =>
   NoSuchToolError.isInstance(error) || InvalidToolInputError.isInstance(error);
+
+/**
+ * The check for one step. The SDK reports the same wrong call twice: first as
+ * the error object, then again, for the tool's (missing) output, as that
+ * error's bare message text. The second report is recognised by the message of
+ * a call already accepted as recoverable (found with a provoked routine run,
+ * 2026-12-17: the object was tolerated and the text still failed the step).
+ */
+export const createToolCallErrorTolerance = (): ((error: unknown) => boolean) => {
+  const seen = new Set<string>();
+  return (error) => {
+    if (isRecoverableToolCallError(error)) {
+      seen.add((error as Error).message);
+      return true;
+    }
+    const message = error instanceof Error ? error.message : typeof error === "string" ? error : undefined;
+    return message !== undefined && seen.has(message);
+  };
+};
