@@ -14,6 +14,7 @@ import type { User } from "@EXULU_TYPES/models/user";
 import { encrypt } from "@SRC/exulu/auth/credential-store";
 import { isPendingApprovalToolPart } from "@SRC/exulu/auto-decline-stale-approvals";
 import { sameEntityId } from "@SRC/exulu/project-access";
+import { canWriteVariables } from "@SRC/exulu/variable-rights";
 import { postgresClient } from "@SRC/postgres/client";
 import { WEB_SEARCH_PROVIDERS, type WebSearchProviderId } from "@SRC/templates/tools/web-search/types";
 import { requestValidators } from "@SRC/validators/requests";
@@ -23,8 +24,7 @@ import { canUseSidekick, isSidekickAgentId, isSidekickLicensed } from "./access"
 export const SIDEKICK_SECRET_TOOL_NAME = "sidekick_request_secret";
 
 /** Write: a super admin or a role with variables write. Read: write, or a role with variables read. */
-export const canWriteVariables = (user?: User): boolean =>
-  !!user && (user.super_admin === true || user.role?.variables === "write");
+export { canWriteVariables };
 export const canReadVariables = (user?: User): boolean =>
   canWriteVariables(user) || user?.role?.variables === "read";
 

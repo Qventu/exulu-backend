@@ -179,6 +179,10 @@ const skillsSchema: ExuluTableDefinition = {
       type: "number",
       default: 1,
     },
+    {
+      name: "request_approvals",
+      type: "json",
+    },
   ]
 }
 
