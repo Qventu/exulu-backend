@@ -2114,15 +2114,15 @@ export function createMutations(
     const refuse = () => {
       throw new Error("This setting can only be changed by super admins.");
     };
-    const rowKey = async (context: any, args: any): Promise<unknown> => {
+    /** Keys of every row a write can reach: by id, or ALL rows the filter matches (no filter = every row). */
+    const rowKeys = async (context: any, args: any): Promise<unknown[]> => {
       const { db } = context;
-      let row: any;
       if (args?.id !== undefined && args?.id !== null) {
-        row = await db.from(tableNamePlural).where({ id: args.id }).first();
-      } else if (args?.where) {
-        row = await applyFilters(db.from(tableNamePlural), args.where, table).first();
+        const row = await db.from(tableNamePlural).where({ id: args.id }).first();
+        return [row?.config_key];
       }
-      return row?.config_key;
+      const rows = await applyFilters(db.from(tableNamePlural).select("config_key"), args?.where ?? [], table);
+      return (rows ?? []).map((r: any) => r?.config_key);
     };
     for (const key of [
       `${tableNamePlural}CreateOne`,
@@ -2137,7 +2137,7 @@ export function createMutations(
       (mutations as Record<string, any>)[key] = async (parent: any, args: any, context: any, info: any) => {
         if (context?.user?.super_admin !== true) {
           if (isProtectedConfigKey(args?.input?.config_key)) refuse();
-          if (isProtectedConfigKey(await rowKey(context, args))) refuse();
+          if ((await rowKeys(context, args)).some(isProtectedConfigKey)) refuse();
           // An upsert lands on the row named by id or by key.
           if (key.endsWith("CreateOne") && args?.upsert) {
             const { db } = context;

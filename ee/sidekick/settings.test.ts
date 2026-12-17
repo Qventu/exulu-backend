@@ -1,8 +1,25 @@
+jest.mock("@SRC/postgres/client", () => ({ postgresClient: jest.fn() }));
+
 import type { ExuluConfig } from "@SRC/exulu/app/index";
 
 import { PROTECTED_CONFIG_KEYS } from "@SRC/exulu/protected-config-keys";
 
-import { parseSidekickSettings, resolveSidekickSettings, SIDEKICK_SETTINGS_KEY } from "./settings";
+import { postgresClient } from "@SRC/postgres/client";
+
+import { parseSidekickSettings, resolveSidekickSettings, saveSidekickSettings, SIDEKICK_SETTINGS_KEY } from "./settings";
+
+test("saving the settings makes the row private and creatorless every time", async () => {
+  let merged: any;
+  const q: any = {
+    where: () => q,
+    first: async () => ({ config_value: "{}" }),
+    insert: () => ({ onConflict: () => ({ merge: async (patch: any) => void (merged = patch) }) }),
+  };
+  (postgresClient as jest.Mock).mockResolvedValue({ db: { from: () => q } });
+  await saveSidekickSettings({ recommendedModel: "m" });
+  expect(merged).toMatchObject({ rights_mode: "private", created_by: null });
+  expect(JSON.parse(merged.config_value)).toEqual({ recommendedModel: "m" });
+});
 
 test("the Sidekick settings row is a protected config key", () => {
   expect(PROTECTED_CONFIG_KEYS).toContain(SIDEKICK_SETTINGS_KEY);

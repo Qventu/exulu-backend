@@ -454,3 +454,19 @@ describe("protected config keys", () => {
     expect(t.platform_configurations[0].rights_mode).toBe("private");
   });
 });
+
+describe("ownership of the hosts row", () => {
+  it("every write sets it private with no creator, even if someone else created it earlier", async () => {
+    const t = seed({
+      platform_configurations: [
+        { config_key: REQUEST_HOSTS_KEY, config_value: JSON.stringify({ hosts: [] }), rights_mode: "public", created_by: 5 },
+      ],
+    });
+    const { db } = makeDb(t);
+    await saveReview(db, { skillId: "s1", defs: { list: def() }, user: superAdmin });
+    expect(t.platform_configurations[0]).toMatchObject({ rights_mode: "private", created_by: null });
+    Object.assign(t.platform_configurations[0], { rights_mode: "public", created_by: 5 });
+    expect(await removeHost(db, HOST, superAdmin)).toBe(true);
+    expect(t.platform_configurations[0]).toMatchObject({ rights_mode: "private", created_by: null });
+  });
+});

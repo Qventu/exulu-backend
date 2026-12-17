@@ -79,9 +79,11 @@ export const saveSidekickSettings = async (patch: SidekickSettings): Promise<Sid
       config_key: SIDEKICK_SETTINGS_KEY,
       config_value: value,
       description: "Settings of the built-in Sidekick",
+      rights_mode: "private",
     })
     .onConflict("config_key")
-    .merge({ config_value: value });
+    // Ownership is reset on every write: a row someone else created earlier is not theirs to edit.
+    .merge({ config_value: value, rights_mode: "private", created_by: null });
   return saved;
 };
 

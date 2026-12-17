@@ -191,7 +191,8 @@ const lockHosts = async (trx: any): Promise<ApprovedHost[]> => {
 
 /** The row exists: lockHosts created it. */
 const writeHosts = (trx: any, hosts: ApprovedHost[]) =>
-  hostsRow(trx).update({ config_value: JSON.stringify({ hosts }) });
+  // Ownership is reset on every write: a row someone else created earlier is not theirs to edit.
+  hostsRow(trx).update({ config_value: JSON.stringify({ hosts }), rights_mode: "private", created_by: null });
 
 const lockSkill = async (trx: any, skillId: string) => {
   const skill = await trx.from("skills").where({ id: skillId }).forUpdate().first();

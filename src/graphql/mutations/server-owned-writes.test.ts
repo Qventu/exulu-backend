@@ -88,6 +88,8 @@ const makeDb = (rows: Rows) => {
         return q;
       },
       first: async () => find(),
+      then: (res: any, rej: any) =>
+        Promise.resolve((rows[table] ?? []).filter((r) => Object.entries(crit).every(([k, v]) => r[k] === v))).then(res, rej),
       columnInfo: async () => ({ id: {}, name: {}, config_key: {}, config_value: {}, request_approvals: {}, rights_mode: {}, created_by: {} }),
       insert: (obj: any) => {
         captured.inserted.push(obj);
@@ -227,6 +229,24 @@ describe("protected platform_configurations rows are super-admin only", () => {
       expect(captured.updated.length).toBeGreaterThan(0);
       expect(captured.deleted).toBeGreaterThan(0);
     });
+  });
+
+  it.each(PROTECTED)("%s: UpdateOne and RemoveOne judge every row the filter can reach", async (key) => {
+    // The ordinary row comes first, so a `.first()` check would pass it by.
+    const rows = () => ({ platform_configurations: [{ ...row("harmless"), id: "c0" }, row(key)] });
+    for (const where of [undefined, [{ config_key: { in: ["harmless", key] } }]]) {
+      const { db, captured } = makeDb(rows());
+      await expect(mutations.platform_configurationsUpdateOne(null, { where, input: { description: "x" } }, ctx(db, ordinary), {})).rejects.toThrow(refusal);
+      await expect(mutations.platform_configurationsRemoveOne(null, { where }, ctx(db, ordinary), {})).rejects.toThrow(refusal);
+      expect(captured.updated).toHaveLength(0);
+      expect(captured.deleted).toBe(0);
+    }
+  });
+
+  it("UpdateOne with no filter is fine when no row is protected", async () => {
+    const { db } = makeDb({ platform_configurations: [row("harmless")] });
+    const outcome = await mutations.platform_configurationsUpdateOne(null, { input: { description: "x" } }, ctx(db, ordinary), {}).then(() => "ok", (e: Error) => e.message);
+    expect(outcome).not.toMatch(refusal);
   });
 
   it("leaves an unrelated config row to the ordinary rules", async () => {
