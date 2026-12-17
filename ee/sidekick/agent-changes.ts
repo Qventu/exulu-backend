@@ -6,6 +6,8 @@
  */
 import { z } from "zod";
 
+import { KB_EDITOR_TOOL_ID } from "@SRC/templates/tools/kb-editor-config";
+
 /** Request body field sent with every Sidekick message (contract between the repos). */
 export type SidekickContext = {
   route: string;
@@ -28,6 +30,7 @@ export type AgentChanges = {
   tools?: { enable?: string[]; disable?: string[] };
   skills?: { attach?: string[]; detach?: string[] };
   knowledge?: { contexts?: string[]; glossary?: Array<{ term: string; meaning: string }>; settings?: Record<string, unknown> };
+  knowledge_editor?: { contexts: Record<string, { create: boolean; update: boolean }>; skip_approval?: boolean };
   memory?: { context: string | null; config?: Record<string, unknown> };
   access?: {
     rights_mode: "private" | "users" | "roles" | "public";
@@ -101,6 +104,20 @@ export const agentChangesObject = z.object({
         ),
     })
     .optional(),
+  knowledge_editor: z
+    .object({
+      contexts: z
+        .record(z.string(), z.object({ create: z.boolean(), update: z.boolean() }))
+        .describe(
+          "Replaces the knowledge bases (by context id) the agent may write to, with what it may do in each. A knowledge base with create and update both false, or left out, gets no write access.",
+        ),
+      skip_approval: z
+        .boolean()
+        .optional()
+        .describe("true lets the agent save to these knowledge bases without asking in the chat. Omitted keeps the current setting."),
+    })
+    .optional()
+    .describe("The agent's knowledge base editor: which knowledge bases it may create or update items in."),
   memory: z
     .object({
       context: z.string().min(1).nullable().describe("The memory base (context id) to attach, or null to detach."),
@@ -154,6 +171,9 @@ export type AgentChangeRefs = {
 };
 
 export const touchesAccess = (c: AgentChanges): boolean => c?.access !== undefined || c?.guest_access !== undefined;
+
+/** True when the change lets the agent write to knowledge bases without asking. */
+export const touchesUnattendedWrite = (c: AgentChanges): boolean => c?.knowledge_editor?.skip_approval === true;
 
 const SCALAR_KEYS = [
   "name",
@@ -291,6 +311,59 @@ const applyKnowledge = (
   return next;
 };
 
+/**
+ * Writes the `knowledge_base_editor` entry the way the editor's panel does
+ * (kb-editing-config-panel.tsx): `knowledge_bases` as a JSON string of the
+ * granted contexts, `skip_approval` as "true"/"false". Grants stored for
+ * knowledge bases the acting user cannot see are kept as they are.
+ */
+const applyKnowledgeEditor = (
+  tools: AgentToolEntry[],
+  editor: NonNullable<AgentChanges["knowledge_editor"]>,
+  refs: AgentChangeRefs,
+): AgentToolEntry[] => {
+  const visible = new Set(refs.contextIds ?? []);
+  const unknown = Object.keys(editor.contexts).filter((id) => !visible.has(id));
+  if (unknown.length) throw new AgentChangeError(`Unknown knowledge base id: ${unknown.join(", ")}.`);
+
+  const next = [...tools];
+  let index = next.findIndex((t) => t.id === KB_EDITOR_TOOL_ID);
+  if (index < 0) {
+    const base = refs.tools?.[KB_EDITOR_TOOL_ID];
+    if (!base) throw new AgentChangeError(`The knowledge base editor (${KB_EDITOR_TOOL_ID}) is not available on this instance.`);
+    next.push(structuredClone(base));
+    index = next.length - 1;
+  }
+  const current = next[index]!;
+  const entry: AgentToolEntry = { ...current, config: (Array.isArray(current.config) ? current.config : []).map((row) => ({ ...row })) };
+  const upsert = (name: string, variable: string, type: string) => {
+    const at = entry.config.findIndex((row) => row.name === name);
+    if (at >= 0) entry.config[at] = { ...entry.config[at]!, variable, type };
+    else entry.config.push({ name, variable, type });
+  };
+
+  const stored = asObject(entry.config.find((row) => row.name === "knowledge_bases")?.variable, "knowledge base editor selection");
+  const requested = Object.fromEntries(
+    Object.entries(editor.contexts)
+      .filter(([, p]) => p.create || p.update)
+      .map(([id, p]) => [id, { create: p.create, update: p.update }]),
+  );
+  // Stored order first, so the same grants in another order change nothing.
+  const granted: Record<string, unknown> = {};
+  for (const [id, value] of Object.entries(stored)) {
+    if (!visible.has(id)) granted[id] = value;
+    else if (requested[id]) granted[id] = requested[id];
+  }
+  for (const [id, value] of Object.entries(requested)) {
+    if (!(id in granted)) granted[id] = value;
+  }
+  upsert("knowledge_bases", JSON.stringify(granted), "json");
+  if (editor.skip_approval !== undefined) upsert("skip_approval", editor.skip_approval ? "true" : "false", "boolean");
+
+  next[index] = entry;
+  return next;
+};
+
 const normalizeGrants = (list: unknown): Array<{ id: string; rights: string }> =>
   (Array.isArray(list) ? list : []).map((g: any) => ({ id: String(g?.id), rights: String(g?.rights) }));
 
@@ -336,6 +409,11 @@ export const applyAgentChanges = (
     const before = tools;
     tools = applyKnowledge(tools, c.knowledge, refs);
     if (!same(tools, before)) changed.add("knowledge");
+  }
+  if (c.knowledge_editor) {
+    const before = tools;
+    tools = applyKnowledgeEditor(tools, c.knowledge_editor, refs);
+    if (!same(tools, before)) changed.add("knowledge_editor");
   }
   if (!same(tools, originalTools)) patch.tools = tools;
 

@@ -1,4 +1,13 @@
-import { agentChangesSchema, applyAgentChanges, touchesAccess, type AgentChanges } from "./agent-changes";
+import { parseKbEditorConfig } from "@SRC/templates/tools/kb-editor-config";
+import {
+  agentChangesSchema,
+  applyAgentChanges,
+  touchesAccess,
+  touchesUnattendedWrite,
+  type AgentChangeRefs,
+  type AgentChanges,
+  type AgentToolEntry,
+} from "./agent-changes";
 
 const searchEntry = (config: Array<{ name: string; variable: string; type: string }>) => ({
   id: "agentic_context_search",
@@ -191,6 +200,166 @@ describe("applyAgentChanges access", () => {
   });
 });
 
+describe("applyAgentChanges knowledge_editor", () => {
+  // The catalogue entry as resolveRefs builds it from the tools query.
+  const catalogEntry = (): AgentToolEntry => ({
+    id: "knowledge_base_editor",
+    type: "function",
+    name: "Knowledge base editor",
+    config: [
+      { name: "knowledge_bases", variable: "", type: "json" },
+      { name: "skip_approval", variable: "", type: "boolean" },
+    ],
+  });
+  const refs = (contextIds = ["leads", "faq"]): AgentChangeRefs => ({ tools: { knowledge_base_editor: catalogEntry() }, contextIds });
+  const findEditor = (tools: any[]) => tools.find((t) => t.id === "knowledge_base_editor");
+  const editorEntry = (rows: Array<{ name: string; variable: string; type: string }>) => ({ ...catalogEntry(), config: rows });
+
+  it("adds the entry to an agent without one, with the contexts as the editor writes them", () => {
+    const out = applyAgentChanges({ id: "a1", tools: [] }, { knowledge_editor: { contexts: { leads: { create: true, update: true } } } }, refs());
+    const entry = findEditor(out.patch.tools);
+    expect(entry).toMatchObject({ id: "knowledge_base_editor", type: "function", name: "Knowledge base editor" });
+    expect(row(entry, "knowledge_bases")).toEqual({ name: "knowledge_bases", variable: '{"leads":{"create":true,"update":true}}', type: "json" });
+    expect(out.changed).toEqual(["knowledge_editor"]);
+  });
+
+  it("does not change the catalogue entry it clones", () => {
+    const r = refs();
+    applyAgentChanges({ id: "a1", tools: [] }, { knowledge_editor: { contexts: { leads: { create: true, update: false } }, skip_approval: true } }, r);
+    expect(r.tools!.knowledge_base_editor).toEqual(catalogEntry());
+  });
+
+  it("drops a context whose create and update are both false", () => {
+    const out = applyAgentChanges(
+      { id: "a1", tools: [] },
+      { knowledge_editor: { contexts: { leads: { create: true, update: false }, faq: { create: false, update: false } } } },
+      refs(),
+    );
+    expect(row(findEditor(out.patch.tools), "knowledge_bases").variable).toBe('{"leads":{"create":true,"update":false}}');
+  });
+
+  it("skip_approval: true writes \"true\"; omitting it leaves a stored \"true\" untouched", () => {
+    const written = applyAgentChanges({ id: "a1", tools: [] }, { knowledge_editor: { contexts: {}, skip_approval: true } }, refs());
+    expect(row(findEditor(written.patch.tools), "skip_approval")).toEqual({ name: "skip_approval", variable: "true", type: "boolean" });
+
+    const current = {
+      id: "a1",
+      tools: [editorEntry([
+        { name: "knowledge_bases", variable: "{}", type: "json" },
+        { name: "skip_approval", variable: "true", type: "boolean" },
+      ])],
+    };
+    const out = applyAgentChanges(current, { knowledge_editor: { contexts: { faq: { create: false, update: true } } } }, refs());
+    const entry = findEditor(out.patch.tools);
+    expect(row(entry, "skip_approval").variable).toBe("true");
+    expect(row(entry, "knowledge_bases").variable).toBe('{"faq":{"create":false,"update":true}}');
+  });
+
+  it("skip_approval: false writes \"false\"", () => {
+    const current = { id: "a1", tools: [editorEntry([{ name: "skip_approval", variable: "true", type: "boolean" }])] };
+    const out = applyAgentChanges(current, { knowledge_editor: { contexts: {}, skip_approval: false } }, refs());
+    expect(row(findEditor(out.patch.tools), "skip_approval").variable).toBe("false");
+  });
+
+  it("keeps an unrelated row on the entry and the agent's other tools", () => {
+    const perplexity = { id: "perplexity", type: "function", name: "Perplexity", config: [] };
+    const current = {
+      id: "a1",
+      tools: [editorEntry([{ name: "note", variable: "keep me", type: "string" }]), perplexity],
+    };
+    const out = applyAgentChanges(current, { knowledge_editor: { contexts: { leads: { create: true, update: true } } } }, refs());
+    const entry = findEditor(out.patch.tools);
+    expect(row(entry, "note")).toEqual({ name: "note", variable: "keep me", type: "string" });
+    expect(out.patch.tools.map((t: any) => t.id)).toEqual(["knowledge_base_editor", "perplexity"]);
+  });
+
+  it("an unknown context id throws, naming it", () => {
+    expect(() =>
+      applyAgentChanges({ id: "a1", tools: [] }, { knowledge_editor: { contexts: { secret: { create: true, update: false } } } }, refs()),
+    ).toThrow(/secret/);
+  });
+
+  it("without a resolved list of visible knowledge bases every id is unknown", () => {
+    expect(() =>
+      applyAgentChanges(
+        { id: "a1", tools: [] },
+        { knowledge_editor: { contexts: { leads: { create: true, update: false } } } },
+        { tools: { knowledge_base_editor: catalogEntry() } },
+      ),
+    ).toThrow(/leads/);
+  });
+
+  it("throws when the catalogue has no knowledge_base_editor", () => {
+    expect(() =>
+      applyAgentChanges({ id: "a1", tools: [] }, { knowledge_editor: { contexts: { leads: { create: true, update: false } } } }, { contextIds: ["leads"] }),
+    ).toThrow(/not available on this instance/);
+  });
+
+  it("the same value as stored changes nothing", () => {
+    const current = {
+      id: "a1",
+      tools: [editorEntry([
+        { name: "knowledge_bases", variable: '{"leads":{"create":true,"update":true}}', type: "json" },
+        { name: "skip_approval", variable: "false", type: "boolean" },
+      ])],
+    };
+    const out = applyAgentChanges(
+      current,
+      { knowledge_editor: { contexts: { leads: { create: true, update: true } }, skip_approval: false } },
+      refs(),
+    );
+    expect(out.patch).toEqual({});
+    expect(out.changed).toEqual([]);
+  });
+
+  it("the same grants in another order change nothing", () => {
+    const current = {
+      id: "a1",
+      tools: [editorEntry([
+        { name: "knowledge_bases", variable: '{"faq":{"create":false,"update":true},"leads":{"create":true,"update":false}}', type: "json" },
+      ])],
+    };
+    const out = applyAgentChanges(
+      current,
+      { knowledge_editor: { contexts: { leads: { create: true, update: false }, faq: { create: false, update: true } } } },
+      refs(),
+    );
+    expect(out.changed).toEqual([]);
+  });
+
+  it("keeps a stored grant on a knowledge base the user cannot see", () => {
+    const current = {
+      id: "a1",
+      tools: [editorEntry([
+        { name: "knowledge_bases", variable: '{"hidden":{"create":true,"update":false},"faq":{"create":true,"update":true}}', type: "json" },
+      ])],
+    };
+    const out = applyAgentChanges(current, { knowledge_editor: { contexts: { leads: { create: true, update: false } } } }, refs());
+    expect(JSON.parse(row(findEditor(out.patch.tools), "knowledge_bases").variable)).toEqual({
+      hidden: { create: true, update: false },
+      leads: { create: true, update: false },
+    });
+  });
+
+  it("the written tools parse back to the requested contexts and skipApproval", () => {
+    const contexts = { leads: { create: true, update: false }, faq: { create: false, update: true } };
+    const out = applyAgentChanges({ id: "a1", tools: [] }, { knowledge_editor: { contexts, skip_approval: true } }, refs());
+    expect(parseKbEditorConfig(out.patch.tools)).toEqual({ enabled: true, knowledgeBases: contexts, skipApproval: true });
+    // As stored: the tools column goes through the mutation as a JSON string.
+    expect(parseKbEditorConfig(JSON.stringify(out.patch.tools))).toEqual({ enabled: true, knowledgeBases: contexts, skipApproval: true });
+  });
+});
+
+describe("touchesUnattendedWrite", () => {
+  it("is true when skip_approval is true", () =>
+    expect(touchesUnattendedWrite({ knowledge_editor: { contexts: {}, skip_approval: true } })).toBe(true));
+  it("is false when skip_approval is false or absent", () => {
+    expect(touchesUnattendedWrite({ knowledge_editor: { contexts: {}, skip_approval: false } })).toBe(false);
+    expect(touchesUnattendedWrite({ knowledge_editor: { contexts: {} } })).toBe(false);
+    expect(touchesUnattendedWrite({ instructions: "x" })).toBe(false);
+  });
+});
+
 describe("touchesAccess", () => {
   it("is false for an instructions change", () => expect(touchesAccess({ instructions: "x" })).toBe(false));
   it("is true for a guest access change", () => expect(touchesAccess({ guest_access: { enabled: true } })).toBe(true));
@@ -207,6 +376,14 @@ describe("agentChangesSchema", () => {
   it("rejects instructions over 40,000 characters and accepts exactly 40,000", () => {
     expect(agentChangesSchema.safeParse({ instructions: "x".repeat(40001) }).success).toBe(false);
     expect(agentChangesSchema.safeParse({ instructions: "x".repeat(40000) }).success).toBe(true);
+  });
+  it("accepts knowledge_editor", () => {
+    const c: AgentChanges = { knowledge_editor: { contexts: { leads: { create: true, update: false } }, skip_approval: true } };
+    const parsed = agentChangesSchema.safeParse(c);
+    expect(parsed.success && parsed.data).toEqual(c);
+  });
+  it("rejects knowledge_editor without contexts", () => {
+    expect(agentChangesSchema.safeParse({ knowledge_editor: { skip_approval: true } }).success).toBe(false);
   });
   it("accepts a full change", () => {
     const c: AgentChanges = { max_tool_steps: 50, guest_access: { enabled: true, mode: "public" }, access: { rights_mode: "users", users: [{ id: "1", rights: "write" }] } };

@@ -9,6 +9,7 @@ import { z } from "zod";
 import { ExuluTool } from "@SRC/exulu/tool";
 import { runGraphqlAs } from "@SRC/graphql/in-process";
 import { postgresClient } from "@SRC/postgres/client";
+import { KB_EDITOR_TOOL_ID } from "@SRC/templates/tools/kb-editor-config";
 
 import {
   AGENT_CHANGE_KEYS,
@@ -17,6 +18,7 @@ import {
   applyAgentChanges,
   SEARCH_TOOL_ID,
   touchesAccess,
+  touchesUnattendedWrite,
   type AgentChangeRefs,
   type AgentChanges,
   type AgentToolEntry,
@@ -314,13 +316,17 @@ const toVariables = (id: string, patch: Record<string, any>): Record<string, unk
 /**
  * Paths of keys the schema does not declare, at any depth. zod strips them
  * silently, so the model would believe a change was made. Records
- * (knowledge.settings, memory.config) take free keys and are not walked.
+ * (knowledge.settings, memory.config, knowledge_editor.contexts) take free
+ * keys; only their values are walked.
  */
 const unknownChangePaths = (schema: z.ZodType, raw: unknown, path = ""): string[] => {
   let s: z.ZodType = schema;
   while (s instanceof z.ZodOptional || s instanceof z.ZodNullable) s = s.unwrap() as z.ZodType;
   if (s instanceof z.ZodArray && Array.isArray(raw)) {
     return raw.flatMap((item, i) => unknownChangePaths(s.element as z.ZodType, item, `${path}[${i}]`));
+  }
+  if (s instanceof z.ZodRecord && raw && typeof raw === "object" && !Array.isArray(raw)) {
+    return Object.entries(raw).flatMap(([key, value]) => unknownChangePaths(s.valueType as z.ZodType, value, path ? `${path}.${key}` : key));
   }
   if (!(s instanceof z.ZodObject) || !raw || typeof raw !== "object" || Array.isArray(raw)) return [];
   const shape = s.shape as Record<string, z.ZodType>;
@@ -365,12 +371,14 @@ const resolveRefs = async (
 
   const toAdd = (c.tools?.enable ?? []).filter((id) => !presentTools.has(id));
   const needsSearchEntry = !!c.knowledge && !presentTools.has(SEARCH_TOOL_ID);
-  if (toAdd.length || needsSearchEntry) {
+  const needsEditorEntry = !!c.knowledge_editor && !presentTools.has(KB_EDITOR_TOOL_ID);
+  if (toAdd.length || needsSearchEntry || needsEditorEntry) {
     const catalog = await run(user, GET_TOOLS_EDITOR, { limit: 1000 });
     if (catalog.errors?.length) return { output: fromErrors(catalog.errors, "Could not read the tool list.") };
     const items = ((catalog.data?.tools as any)?.items ?? []) as any[];
     refs.tools = {};
-    for (const id of needsSearchEntry ? [...toAdd, SEARCH_TOOL_ID] : toAdd) {
+    const wanted = [...toAdd, ...(needsSearchEntry ? [SEARCH_TOOL_ID] : []), ...(needsEditorEntry ? [KB_EDITOR_TOOL_ID] : [])];
+    for (const id of wanted) {
       const item = items.find((t) => t?.id === id);
       if (!item) continue; // applyAgentChanges reports it as unknown
       if (item.category === "sidekick") return { output: fail(`${id} belongs to the Sidekick and cannot be added to an agent.`) };
@@ -400,7 +408,7 @@ const resolveRefs = async (
     }
   }
 
-  if (c.knowledge?.contexts) {
+  if (c.knowledge?.contexts || c.knowledge_editor) {
     const contexts = await run(user, GET_CONTEXT_IDS);
     if (contexts.errors?.length) return { output: fromErrors(contexts.errors, "Could not read the knowledge bases.") };
     refs.contextIds = (((contexts.data?.contexts as any)?.items ?? []) as any[]).map((ctx) => String(ctx.id));
@@ -455,7 +463,7 @@ export const HIDDEN_PARTS_MESSAGE =
   "This agent uses parts you cannot see, so its tools and knowledge cannot be changed here; nothing was changed. Ask an owner of the agent to make this change.";
 
 const CHANGES_DESCRIPTION =
-  "Only the fields to change. tools.enable/disable take shipped tool ids and agent ids (sub-agents). skills.attach/detach take skill ids. knowledge writes the agent's knowledge search: contexts (the knowledge bases to search), glossary (replaces it), settings (by row name).";
+  "Only the fields to change. tools.enable/disable take shipped tool ids and agent ids (sub-agents). skills.attach/detach take skill ids. knowledge writes the agent's knowledge search: contexts (the knowledge bases to search), glossary (replaces it), settings (by row name). knowledge_editor sets which knowledge bases the agent may create or update items in.";
 
 export const createSidekickAgentTools = (
   deps: {
@@ -489,7 +497,7 @@ export const createSidekickAgentTools = (
     needsApproval: true,
     alwaysAskWhen: (input) => {
       const { agentId, changes } = (input ?? {}) as { agentId?: string; changes?: AgentChanges };
-      return touchesAccess(changes ?? {}) || !approvedTools.includes(`tool-sidekick_agent_update:${agentId}`);
+      return touchesAccess(changes ?? {}) || touchesUnattendedWrite(changes ?? {}) || !approvedTools.includes(`tool-sidekick_agent_update:${agentId}`);
     },
     description:
       "Change an existing agent as the current user, after their approval. Send only the fields to change; the change is applied to the agent as it is when approved. Refused when the agent has unsaved edits on screen.",

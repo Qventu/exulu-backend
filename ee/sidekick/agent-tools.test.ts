@@ -1,4 +1,6 @@
 import { parse } from "graphql";
+import { parseKbEditorConfig } from "@SRC/templates/tools/kb-editor-config";
+import { agentChangesSchema } from "./agent-changes";
 import {
   CREATE_AGENT,
   createSidekickAgentTools,
@@ -17,6 +19,8 @@ const stubRun = (handlers: {
   read?: () => unknown;
   create?: () => unknown;
   update?: () => unknown;
+  catalog?: () => unknown;
+  contexts?: () => unknown;
 }) => {
   const calls: Call[] = [];
   const run = jest.fn(async (_user: unknown, source: string, variables?: Record<string, unknown>) => {
@@ -24,6 +28,8 @@ const stubRun = (handlers: {
     if (source.includes("agentsCreateOne")) return (handlers.create?.() ?? { data: null }) as any;
     if (source.includes("agentsUpdateOneById")) return (handlers.update?.() ?? { data: { agentsUpdateOneById: { item: { id: "a1" } } } }) as any;
     if (source.includes("agentById")) return (handlers.read?.() ?? { data: { agentById: null } }) as any;
+    if (source.includes("tools(") && handlers.catalog) return handlers.catalog() as any;
+    if (source.includes("contexts {") && handlers.contexts) return handlers.contexts() as any;
     return { data: null } as any;
   });
   const mutations = () => calls.filter((c) => c.source.trimStart().startsWith("mutation"));
@@ -43,6 +49,27 @@ const tools = (deps: Parameters<typeof createSidekickAgentTools>[0]) => {
 
 const exec = (tool: any, params: Record<string, unknown>) =>
   tool.tool.execute({ user, ...params }, {}) as Promise<SidekickChangeOutput>;
+
+/** The catalogue as the tools query returns it, with the knowledge base editor's picker entry. */
+const kbCatalog = () => ({
+  data: {
+    tools: {
+      items: [
+        {
+          id: "knowledge_base_editor",
+          name: "Knowledge base editor",
+          category: "default",
+          type: "function",
+          config: [
+            { name: "knowledge_bases", type: "json", description: "…" },
+            { name: "skip_approval", type: "boolean", default: false, description: "…" },
+          ],
+        },
+      ],
+    },
+  },
+});
+const kbContexts = () => ({ data: { contexts: { items: [{ id: "leads" }, { id: "faq" }] } } });
 
 describe("sidekick_agent_update", () => {
   it("returns sidekick_no_access when the read finds no agent, and sends no mutation", async () => {
@@ -94,6 +121,49 @@ describe("sidekick_agent_update", () => {
     expect(out).toEqual({ type: "sidekick_error", result: "Validation failed: bad value" });
   });
 
+  it("a knowledge_editor change adds the configured entry and sends it through the update mutation", async () => {
+    const stub = stubRun({
+      read: () => ({ data: { agentById: { id: "a1", name: "Helper", tools: [] } } }),
+      catalog: kbCatalog,
+      contexts: kbContexts,
+    });
+    const { update } = tools({ run: stub.run, readStoredToolIds: async () => [] });
+    const contexts = { leads: { create: true, update: true }, faq: { create: false, update: false } };
+    const out = await exec(update, { agentId: "a1", changes: { knowledge_editor: { contexts, skip_approval: false } } });
+    expect(out).toMatchObject({ type: "sidekick_changed", changed: ["knowledge_editor"] });
+    const [mutation] = stub.mutations();
+    const sent = JSON.parse(String(mutation?.variables?.tools));
+    expect(sent).toEqual([
+      {
+        id: "knowledge_base_editor",
+        type: "function",
+        name: "Knowledge base editor",
+        config: [
+          { name: "knowledge_bases", variable: '{"leads":{"create":true,"update":true}}', type: "json" },
+          { name: "skip_approval", variable: "false", type: "boolean" },
+        ],
+      },
+    ]);
+    expect(parseKbEditorConfig(String(mutation?.variables?.tools))).toEqual({
+      enabled: true,
+      knowledgeBases: { leads: { create: true, update: true } },
+      skipApproval: false,
+    });
+  });
+
+  it("a knowledge_editor change naming a knowledge base the user cannot see sends no mutation", async () => {
+    const stub = stubRun({
+      read: () => ({ data: { agentById: { id: "a1", name: "Helper", tools: [] } } }),
+      catalog: kbCatalog,
+      contexts: kbContexts,
+    });
+    const { update } = tools({ run: stub.run });
+    const out = await exec(update, { agentId: "a1", changes: { knowledge_editor: { contexts: { secret: { create: true, update: false } } } } });
+    expect(out.type).toBe("sidekick_error");
+    expect(out.result).toContain("secret");
+    expect(stub.mutations()).toHaveLength(0);
+  });
+
   it("returns sidekick_error for an undeclared knowledge setting and sends no mutation", async () => {
     const stub = stubRun({ read: () => ({ data: { agentById: { id: "a1", name: "Helper", tools: [] } } }) });
     const { update } = tools({ run: stub.run });
@@ -133,6 +203,14 @@ describe("sidekick_agent_update", () => {
       expect(out).toMatchObject({ type: "sidekick_changed", changed: ["tools"] });
       const [mutation] = stub.mutations();
       expect(mutation?.variables).toEqual({ id: "a1", tools: "[]" });
+    });
+
+    it("a knowledge_editor change on such an agent is refused the same way", async () => {
+      const stub = stubRun({ read: readAgent, catalog: kbCatalog, contexts: kbContexts });
+      const { update } = tools({ run: stub.run, readStoredToolIds: async () => ["perplexity", "hidden-agent"] });
+      const out = await exec(update, { agentId: "a1", changes: { knowledge_editor: { contexts: { leads: { create: true, update: true } } } } });
+      expect(out).toEqual({ type: "sidekick_error", result: HIDDEN_PARTS_MESSAGE });
+      expect(stub.mutations()).toHaveLength(0);
     });
 
     it("a patch without tools does not run the lookup", async () => {
@@ -181,6 +259,18 @@ describe("sidekick_agent_update", () => {
     it("is false for an instructions change with the scoped key present", () => {
       const { update } = tools({ approvedTools: ["tool-sidekick_agent_update:a1"] });
       expect(update.alwaysAskWhen?.({ agentId: "a1", changes: { instructions: "x" } })).toBe(false);
+    });
+    it("is true for knowledge_editor.skip_approval: true even when both allow keys are present", () => {
+      const { update } = tools({ approvedTools: both });
+      expect(
+        update.alwaysAskWhen?.({ agentId: "a1", changes: { knowledge_editor: { contexts: {}, skip_approval: true } } }),
+      ).toBe(true);
+    });
+    it("is false for a knowledge_editor change without skip_approval when the scoped key is present", () => {
+      const { update } = tools({ approvedTools: ["tool-sidekick_agent_update:a1"] });
+      expect(
+        update.alwaysAskWhen?.({ agentId: "a1", changes: { knowledge_editor: { contexts: { leads: { create: true, update: false } } } } }),
+      ).toBe(false);
     });
     it("is true for another agent than the allowed one", () => {
       const { update } = tools({ approvedTools: both });
@@ -321,6 +411,8 @@ describe("documents and access mapping", () => {
     [{ knowledge: { foo: 1 } }, "knowledge.foo"],
     [{ access: { rights_mode: "users", teams: [] } }, "access.teams"],
     [{ knowledge: { glossary: [{ term: "a", meaning: "b", note: "c" }] } }, "knowledge.glossary[0].note"],
+    [{ knowledge_editor: { contexts: {}, foo: 1 } }, "knowledge_editor.foo"],
+    [{ knowledge_editor: { contexts: { leads: { create: true, update: true, delete: true } } } }, "knowledge_editor.contexts.leads.delete"],
   ])("rejects an unknown nested key %j, naming its path", async (changes, path) => {
     const stub = stubRun({ read: () => ({ data: { agentById: { id: "a1", name: "Helper" } } }) });
     const { update, create } = tools({ run: stub.run });
@@ -337,6 +429,23 @@ describe("documents and access mapping", () => {
     const { update } = tools({ run: stub.run });
     const out = await exec(update, { agentId: "a1", changes: { memory: { context: "m1", config: { visibility: "ask" } } } });
     expect(out.type).toBe("sidekick_changed");
+  });
+
+  it("knowledge_editor.contexts takes context ids as free keys", async () => {
+    const stub = stubRun({
+      read: () => ({ data: { agentById: { id: "a1", name: "Helper", tools: [] } } }),
+      catalog: kbCatalog,
+      contexts: kbContexts,
+    });
+    const { update } = tools({ run: stub.run, readStoredToolIds: async () => [] });
+    const out = await exec(update, { agentId: "a1", changes: { knowledge_editor: { contexts: { leads: { create: true, update: false } } } } });
+    expect(out.type).toBe("sidekick_changed");
+  });
+
+  it("agentChangesSchema accepts knowledge_editor", () => {
+    const input = { knowledge_editor: { contexts: { leads: { create: true, update: false } }, skip_approval: true } };
+    const parsed = agentChangesSchema.safeParse(input);
+    expect(parsed.success && parsed.data).toEqual(input);
   });
 
   it("an unreadable skill gives sidekick_no_access and no mutation", async () => {
