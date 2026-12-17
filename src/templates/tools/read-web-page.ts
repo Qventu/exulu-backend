@@ -17,7 +17,6 @@ export type ReadWebPageOutput =
       type: "web_page";
       url: string;
       title: string;
-      text: string;
       truncated: boolean;
       note?: string;
       result: string;
@@ -97,6 +96,10 @@ export const createReadWebPageTool = (deps: { fetchPage?: typeof guardedFetch } 
           return errorResult(`Only web pages and plain text can be read, not ${mime}.`);
         }
 
+        if (mime === "" && response.body.subarray(0, 1024).includes(0)) {
+          return errorResult("Only web pages and plain text can be read, and this page has an unknown content type.");
+        }
+
         const decoded = decodeBody(response.body, response.contentType);
         const { title, markdown } = isHtml ? pageToText(decoded) : { title: "", markdown: decoded };
 
@@ -124,7 +127,6 @@ export const createReadWebPageTool = (deps: { fetchPage?: typeof guardedFetch } 
           type: "web_page",
           url: response.finalUrl,
           title,
-          text,
           truncated,
           ...(note ? { note } : {}),
           result,

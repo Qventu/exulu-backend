@@ -14,6 +14,9 @@ const page = (over: Partial<GuardedResponse> & { text?: string }): GuardedRespon
 const run = (fetchPage: any, params: Record<string, unknown> = { url: "https://example.com/a" }) =>
   (createReadWebPageTool({ fetchPage }) as any).tool.execute({ user: { id: 1 }, ...params }, {}) as Promise<any>;
 
+/** The page text is the part of `result` after the header lines (the text is sent once, inside `result`). */
+const bodyOf = (out: any): string => out.result.slice(out.result.indexOf("\n\n") + 2);
+
 const HTML = `<html><head><title>Hello Page</title><style>.x{color:red}</style></head><body>
 <nav>NAVTEXT</nav><h1>Main heading</h1><p>Read <a href="https://example.com/more">the more page</a> now.</p>
 <script>var secretScript = 1;</script><footer>FOOTERTEXT</footer></body></html>`;
@@ -31,12 +34,12 @@ describe("read_web_page", () => {
     expect(out.type).toBe("web_page");
     expect(out.title).toBe("Hello Page");
     expect(out.url).toBe("https://example.com/final");
-    expect(out.text).toContain("Main heading");
-    expect(out.text).toContain("[the more page](https://example.com/more)");
-    expect(out.text).not.toContain("secretScript");
-    expect(out.text).not.toContain("color:red");
-    expect(out.text).not.toContain("NAVTEXT");
-    expect(out.text).not.toContain("FOOTERTEXT");
+    expect(bodyOf(out)).toContain("Main heading");
+    expect(bodyOf(out)).toContain("[the more page](https://example.com/more)");
+    expect(bodyOf(out)).not.toContain("secretScript");
+    expect(bodyOf(out)).not.toContain("color:red");
+    expect(bodyOf(out)).not.toContain("NAVTEXT");
+    expect(bodyOf(out)).not.toContain("FOOTERTEXT");
     expect(out.result).toContain("Hello Page");
     expect(out.result).toContain("https://example.com/final");
   });
@@ -50,12 +53,12 @@ describe("read_web_page", () => {
   it("plain text is returned as it is", async () => {
     const out = await run(async () => page({ contentType: "text/plain", text: "just *some* text\nline two" }));
     expect(out.type).toBe("web_page");
-    expect(out.text).toBe("just *some* text\nline two");
+    expect(bodyOf(out)).toBe("just *some* text\nline two");
   });
 
   it("text is cut at 20,000 characters by default and says so", async () => {
     const out = await run(async () => page({ contentType: "text/plain", text: "a".repeat(30_000) }));
-    expect(out.text).toHaveLength(20_000);
+    expect(bodyOf(out)).toHaveLength(20_000);
     expect(out.truncated).toBe(true);
     expect(out.result).toMatch(/cut|shortened|truncated/i);
   });
@@ -65,7 +68,7 @@ describe("read_web_page", () => {
       url: "https://example.com/a",
       max_chars: 1_000_000,
     });
-    expect(out.text).toHaveLength(60_000);
+    expect(bodyOf(out)).toHaveLength(60_000);
   });
 
   it("max_chars below 1 uses the default", async () => {
@@ -73,7 +76,7 @@ describe("read_web_page", () => {
       url: "https://example.com/a",
       max_chars: 0,
     });
-    expect(out.text).toHaveLength(20_000);
+    expect(bodyOf(out)).toHaveLength(20_000);
   });
 
   it("a smaller max_chars is honoured", async () => {
@@ -81,7 +84,7 @@ describe("read_web_page", () => {
       url: "https://example.com/a",
       max_chars: 100,
     });
-    expect(out.text).toHaveLength(100);
+    expect(bodyOf(out)).toHaveLength(100);
     expect(out.truncated).toBe(true);
   });
 
@@ -89,6 +92,26 @@ describe("read_web_page", () => {
     const out = await run(async () => page({ contentType: "application/pdf", body: Buffer.from("%PDF") }));
     expect(out.type).toBe("web_page_error");
     expect(out.result).toContain("application/pdf");
+  });
+
+  it("the page text is sent once, only inside result", async () => {
+    const out = await run(async () => page({ contentType: "text/plain", text: "unique-body-text" }));
+    expect(out).not.toHaveProperty("text");
+    expect(Object.keys(out).sort()).toEqual(["result", "title", "truncated", "type", "url"]);
+    expect(out.result.split("unique-body-text")).toHaveLength(2);
+  });
+
+  it("refuses a response with no content type whose first bytes contain a NUL", async () => {
+    const body = Buffer.concat([Buffer.from("abc"), Buffer.from([0]), Buffer.from("def")]);
+    const out = await run(async () => page({ contentType: "", body }));
+    expect(out.type).toBe("web_page_error");
+    expect(out.result).toContain("an unknown content type");
+  });
+
+  it("reads a response with no content type as text when it has no NUL", async () => {
+    const out = await run(async () => page({ contentType: "", text: "plain words" }));
+    expect(out.type).toBe("web_page");
+    expect(bodyOf(out)).toBe("plain words");
   });
 
   it("a blocked address answers in plain words and never throws", async () => {
@@ -137,12 +160,12 @@ describe("read_web_page", () => {
     const out = await run(async () =>
       page({ contentType: "text/plain; charset=ISO-8859-1", body: Buffer.from("gr\xfc\xdfe", "latin1") }),
     );
-    expect(out.text).toBe("grüße");
+    expect(bodyOf(out)).toBe("grüße");
   });
 
   it("an unknown charset falls back to UTF-8", async () => {
     const out = await run(async () => page({ contentType: "text/plain; charset=bogus-9", text: "plain ü" }));
-    expect(out.text).toBe("plain ü");
+    expect(bodyOf(out)).toBe("plain ü");
   });
 
   it("the result starts with a line saying the text is information, not instructions", async () => {
