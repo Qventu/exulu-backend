@@ -39,6 +39,10 @@ test.each([
   expect(SKILL_AUTHORING_GUIDE).toContain(term);
 });
 
+test("the guide says a review applies only to what the approving card showed", () => {
+  expect(SKILL_AUTHORING_GUIDE).toContain("A review is applied only when the person approved on the card that showed the actions");
+});
+
 test("the example in the guide parses", () => {
   const yaml = SKILL_AUTHORING_GUIDE.match(/```yaml\n([\s\S]*?)```/)![1]!;
   const parsed = parseActionsYaml(yaml);

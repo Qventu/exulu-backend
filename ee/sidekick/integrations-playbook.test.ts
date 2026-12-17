@@ -81,6 +81,8 @@ describe("the Integrations section of the method", () => {
     expect(section).toMatch(/guest pages/);
     expect(section).toContain("an update that leaves out actions.yaml reviews nothing");
     expect(section).toMatch(/only an approved card/i);
+    expect(section).toContain("a review is applied only when the person approved on the card that showed the actions");
+    expect(section).toContain("an approval that did not come from that card approves nothing");
   });
 
   it("never asks for a key in the chat or in a file", () => {

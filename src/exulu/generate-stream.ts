@@ -64,7 +64,7 @@ import { isPublicSurface } from "./public-surface";
 import { previousUserTexts } from "./memory/recall-query";
 import { responseLanguageInstruction } from "./response-language";
 import { collectMemoryDecisions } from "./memory/decisions";
-import { collectSkillDecisions } from "./skills/decisions";
+import { collectIntegrationReviews, collectSkillDecisions } from "./skills/decisions";
 import { parseSkillAuthorConfig, SKILL_AUTHOR_PROMPT } from "../templates/tools/skill-author-config";
 import type { RecallCollector } from "./memory/recall-collector";
 import { recordMemoryUsage } from "./memory/usage";
@@ -1032,6 +1032,7 @@ export const generateStream = async ({
 
     const memoryDecisions = collectMemoryDecisions(messages);
     const skillDecisions = collectSkillDecisions(messages);
+    const integrationReviews = collectIntegrationReviews(messages);
     // The `routine` object tools receive when this turn is part of a routine
     // run — the worker's run, or a person continuing that run's session.
     const routineHandleFactory =
@@ -1078,6 +1079,7 @@ export const generateStream = async ({
         sidekickContext,
         changingActions,
         turnRequestActions.actions,
+        integrationReviews,
     )
     console.log("[EXULU] Converted tools", Object.keys(tools));
 

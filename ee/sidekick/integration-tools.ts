@@ -36,6 +36,7 @@ import { RUN_SKILL_ACTION_TOOL_ID } from "@EE/invoke-skills/skill-actions/tool";
 import type { ExuluConfig } from "@SRC/exulu/app/index";
 import { buildSkillRequestEvent } from "@SRC/exulu/audit/emitters/skill-request";
 import { getAuditLogger } from "@SRC/exulu/audit/logger";
+import { INTEGRATION_DECIDE_TOOL_ID, type IntegrationReview } from "@SRC/exulu/skills/decisions";
 import { ExuluTool } from "@SRC/exulu/tool";
 import { postgresClient } from "@SRC/postgres/client";
 import { canAccessSkill, filterReadableSkills, resolveSkillByName } from "@SRC/skills/skill-access";
@@ -83,6 +84,8 @@ const NOT_FOUND = "No skill with that name or id was found.";
 const CHANGED = "This skill changed after it was shown. Look at it again before approving.";
 const NO_STORAGE = "File storage is not set up on this instance, so the actions of a skill cannot be read.";
 const UNREADABLE = "The actions of this skill could not be read right now. Try again.";
+const NOT_FROM_CARD =
+  "This approval did not come from the review card, so nothing was approved. Ask again and approve on the card.";
 const UUID = /^[0-9a-f-]{36}$/i;
 
 /** Server-side trace of a failed tool: the tool and the kind of error only, never a message or payload. */
@@ -103,9 +106,14 @@ const decideSchema = z.object({
   decision: z.enum(["allow", "deny"]).describe("allow approves what you may approve; deny changes nothing."),
   fingerprints: z
     .record(z.string(), z.string())
-    .describe("Copy the `fingerprints` of this skill from sidekick_integration_requests, unchanged. They bind the approval to what the person was shown."),
+    .describe("Copy the `fingerprints` of this skill from sidekick_integration_requests, unchanged. The card shows the actions they name."),
 });
-type DecideInput = z.infer<typeof decideSchema>;
+/**
+ * `integrationReview` is set by the converter from the approved card (what it showed),
+ * after the model's input, so the model cannot supply it. The model's `fingerprints` only
+ * tell the card what to show; the review is bound to what the card reports it showed.
+ */
+type DecideInput = z.infer<typeof decideSchema> & { integrationReview?: IntegrationReview };
 
 const testSchema = z.object({
   skill: z.string().min(1).describe("The skill's name or id."),
@@ -186,8 +194,8 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
   });
 
   const decideTool = new ExuluTool({
-    id: "sidekick_integration_decide",
-    name: "sidekick_integration_decide",
+    id: INTEGRATION_DECIDE_TOOL_ID,
+    name: INTEGRATION_DECIDE_TOOL_ID,
     category: "sidekick",
     type: "function",
     config: [],
@@ -209,6 +217,9 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
         if (params.decision === "deny") {
           return { type: "sidekick_unchanged", result: `Nothing was approved. "${row.name}" stays as it was.` };
         }
+        const shown =
+          params.integrationReview?.kind === "integration_review" ? params.integrationReview.reviewed : undefined;
+        if (!shown) return opError(NOT_FROM_CARD);
         const found = await currentActions(row);
         if (found === "unreadable") return opError(UNREADABLE);
         const requests = found;
@@ -217,7 +228,7 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
         const before = await evaluateDefinitions(db, defs, parseApprovals(row.request_approvals));
         let after: ActionState[];
         try {
-          after = await saveReview(db, { skillId: row.id, defs, user: user as User, expected: params.fingerprints });
+          after = await saveReview(db, { skillId: row.id, defs, user: user as User, expected: shown });
         } catch (e) {
           if (e instanceof ReviewChangedError) return { type: "sidekick_changed_meanwhile", result: CHANGED };
           throw e;

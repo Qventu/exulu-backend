@@ -49,7 +49,7 @@ import {
   deriveConnectedContextIds,
   RUN_SKILL_ACTION_TOOL_ID,
 } from "@EE/invoke-skills/skill-actions/tool";
-import type { SkillDecision } from "@SRC/exulu/skills/decisions";
+import type { IntegrationReview, SkillDecision } from "@SRC/exulu/skills/decisions";
 import type { VectorSearchChunkResult } from "@SRC/graphql/resolvers/vector-search";
 import type { ExuluSkill } from "@EXULU_TYPES/skill";
 import { createSessionSandbox } from "@EE/invoke-skills/create-sandbox";
@@ -261,6 +261,8 @@ export const convertExuluToolsToAiSdkTools = async (
    * also lists them in the prompt). Omit to have them loaded here.
    */
   requestActions?: LoadedRequestActions,
+  /** Approved Sidekick decide cards → what each card showed of a skill's request actions, keyed by toolCallId. */
+  integrationReviews?: Map<string, IntegrationReview>,
 ): Promise<Record<string, Tool>> => {
   if (!currentTools) return {};
 
@@ -782,6 +784,8 @@ export const convertExuluToolsToAiSdkTools = async (
                 memory: memoryItems,
                 memoryDecision: memoryDecisions?.get(options?.toolCallId ?? ""),
                 skillDecision: skillDecisions?.get(options?.toolCallId ?? ""),
+                // Like the decisions above: set after the input, from the approval only.
+                integrationReview: integrationReviews?.get(options?.toolCallId ?? ""),
                 req: req,
                 // Convert config to object format if a config object
                 // is available, after we added the .value property

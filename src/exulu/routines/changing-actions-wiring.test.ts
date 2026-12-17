@@ -139,7 +139,7 @@ describe("changing actions: which caller passes which mode", () => {
     expect(stream).not.toMatch(/changingActions\s*\?\?/);
     const calls = parenArgs(stream, "await convertExuluToolsToAiSdkTools");
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatch(/sidekickContext,\s*changingActions,\s*turnRequestActions\.actions,?\s*$/);
+    expect(calls[0]).toMatch(/sidekickContext,\s*changingActions,\s*turnRequestActions\.actions,\s*integrationReviews,?\s*$/);
   });
 
   it("nobody else chooses a mode: every generateStream / processUiMessagesFlow call that passes one is a known one", () => {

@@ -15,12 +15,34 @@ export type SkillToolId = (typeof SKILL_TOOL_IDS)[number];
 export const isSkillToolId = (id: string): id is SkillToolId => (SKILL_TOOL_IDS as readonly string[]).includes(id);
 export const isSkillToolPartType = (type: string): boolean => type.startsWith("tool-") && isSkillToolId(type.slice("tool-".length));
 
+/**
+ * `reviewed` is what the card showed of the skill's request actions: action name to
+ * fingerprint. A review is applied only with it, and only for exactly that set; a card
+ * that did not show the actions (an older client) sends none and reviews nothing.
+ */
+export type ReviewedActions = Record<string, string>;
+
 export type SkillDecision =
-  | { v: 1; kind: "create"; name: string; description: string; rights_mode: ExuluRightsMode; rbac?: MemoryRbacInput; enableOnAgent?: boolean }
-  | { v: 1; kind: "update"; label?: string; description?: string; enableOnAgent?: boolean };
+  | { v: 1; kind: "create"; name: string; description: string; rights_mode: ExuluRightsMode; rbac?: MemoryRbacInput; enableOnAgent?: boolean; reviewed?: ReviewedActions }
+  | { v: 1; kind: "update"; label?: string; description?: string; enableOnAgent?: boolean; reviewed?: ReviewedActions };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 const optString = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+
+/**
+ * Lenient: a plain object keeps its string entries (own properties, so "__proto__" stays
+ * data); anything else is no `reviewed` at all. A dropped entry cannot widen a review: the
+ * set no longer matches the definitions, so nothing is approved.
+ */
+export function parseReviewed(v: unknown): ReviewedActions | undefined {
+  if (!isRecord(v) || Array.isArray(v)) return undefined;
+  const out: ReviewedActions = {};
+  for (const [name, fingerprint] of Object.entries(v)) {
+    if (typeof fingerprint !== "string") continue;
+    Object.defineProperty(out, name, { value: fingerprint, enumerable: true, writable: true, configurable: true });
+  }
+  return out;
+}
 
 export function parseSkillDecision(reason: unknown): SkillDecision | undefined {
   if (typeof reason !== "string") return undefined;
@@ -32,6 +54,7 @@ export function parseSkillDecision(reason: unknown): SkillDecision | undefined {
   }
   if (!isRecord(parsed) || parsed.v !== 1) return undefined;
   const enableOnAgent = parsed.enableOnAgent === true ? true : undefined;
+  const reviewed = parseReviewed(parsed.reviewed);
   switch (parsed.kind) {
     case "create": {
       const name = optString(parsed.name)?.trim();
@@ -48,10 +71,11 @@ export function parseSkillDecision(reason: unknown): SkillDecision | undefined {
         rights_mode: rights_mode as ExuluRightsMode,
         ...(rbac ? { rbac } : {}),
         ...(enableOnAgent ? { enableOnAgent } : {}),
+        ...(reviewed ? { reviewed } : {}),
       };
     }
     case "update": {
-      const out: SkillDecision = { v: 1, kind: "update", ...(enableOnAgent ? { enableOnAgent } : {}) };
+      const out: SkillDecision = { v: 1, kind: "update", ...(enableOnAgent ? { enableOnAgent } : {}), ...(reviewed ? { reviewed } : {}) };
       const label = optString(parsed.label);
       const description = optString(parsed.description);
       if (label !== undefined) out.label = label;
@@ -75,6 +99,46 @@ export function collectSkillDecisions(messages: UIMessage[]): Map<string, SkillD
       const toolCallId = optString(part.toolCallId);
       const decision = parseSkillDecision(approval.reason);
       if (toolCallId && decision) out.set(toolCallId, decision);
+    }
+  }
+  return out;
+}
+
+/** The Sidekick's tool that approves what waits on a skill's request actions (ee/sidekick/integration-tools.ts). */
+export const INTEGRATION_DECIDE_TOOL_ID = "sidekick_integration_decide";
+
+/** The decide tool's approval card: what it showed, action name to fingerprint. */
+export type IntegrationReview = { v: 1; kind: "integration_review"; reviewed: ReviewedActions };
+
+export function parseIntegrationReview(reason: unknown): IntegrationReview | undefined {
+  if (typeof reason !== "string") return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(reason);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(parsed) || parsed.v !== 1 || parsed.kind !== "integration_review") return undefined;
+  const reviewed = parseReviewed(parsed.reviewed);
+  return reviewed ? { v: 1, kind: "integration_review", reviewed } : undefined;
+}
+
+/**
+ * Approved decide cards → what each card showed, keyed by toolCallId, read from the
+ * assistant's parts (the approval's `reason`). The converter hands it to the tool after
+ * the model's input, so the model cannot supply it.
+ */
+export function collectIntegrationReviews(messages: UIMessage[]): Map<string, IntegrationReview> {
+  const out = new Map<string, IntegrationReview>();
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    for (const part of (message.parts ?? []) as unknown[]) {
+      if (!isRecord(part) || part.type !== `tool-${INTEGRATION_DECIDE_TOOL_ID}`) continue;
+      const approval = isRecord(part.approval) ? part.approval : undefined;
+      if (!approval || approval.approved !== true) continue;
+      const toolCallId = optString(part.toolCallId);
+      const review = parseIntegrationReview(approval.reason);
+      if (toolCallId && review) out.set(toolCallId, review);
     }
   }
   return out;
