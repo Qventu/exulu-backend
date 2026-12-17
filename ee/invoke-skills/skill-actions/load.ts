@@ -197,22 +197,32 @@ export const loadRequestActions = async (
     unreadable?: string[];
   } = {},
 ): Promise<LoadedRequestActions> => {
+  // All skills at once, each bounded by the timeout: with storage down a turn waits
+  // one timeout, not one per skill. A read that answers after its timeout is ignored
+  // (withTimeout keeps a handler on it, so a late failure is never unhandled).
+  const reads = await Promise.all(
+    skills.map(async (skill) => {
+      // Same fallback as the sandbox download (create-sandbox downloadSkill).
+      const version = skill.current_version || 1;
+      try {
+        const declaration = await withTimeout(
+          readDeclaration(store, skill.id, version),
+          opts.timeoutMs ?? DECLARATION_READ_TIMEOUT_MS,
+        );
+        return { skill, version, declaration };
+      } catch (err) {
+        console.error(
+          `[SKILLS] Could not read ${ACTIONS_FILE} of skill "${skill.name}" v${version}:`,
+          err instanceof Error ? err.message : String(err),
+        );
+        return { skill, version, declaration: undefined };
+      }
+    }),
+  );
   const out: LoadedRequestActions = {};
-  for (const skill of skills) {
-    // Same fallback as the sandbox download (create-sandbox downloadSkill).
-    const version = skill.current_version || 1;
-    let declaration: ActionsDeclaration;
-    try {
-      declaration = await withTimeout(
-        readDeclaration(store, skill.id, version),
-        opts.timeoutMs ?? DECLARATION_READ_TIMEOUT_MS,
-      );
-    } catch (err) {
+  for (const { skill, version, declaration } of reads) {
+    if (!declaration) {
       opts.unreadable?.push(skill.name);
-      console.error(
-        `[SKILLS] Could not read ${ACTIONS_FILE} of skill "${skill.name}" v${version}:`,
-        err instanceof Error ? err.message : String(err),
-      );
       continue;
     }
     if (declaration.kind === "problem") {

@@ -847,14 +847,67 @@ actions:
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  test("a definition changed in storage between two calls is what the second call evaluates", async () => {
+  const CHANGED = {
+    ok: false,
+    reason: "changed",
+    message: "This action was changed while this conversation was running. Ask again in a new message.",
+  };
+  const changingYaml = (body: string) => `version: 1
+actions:
+  find:
+    description: Find a contact.
+    inputs:
+      email: { type: text }
+    request:
+      method: POST
+      url: https://api.example.com/v1/contacts
+      body:
+        email: "{{input:email}}"
+        mode: ${body}
+`;
+
+  test("a definition changed in storage between two calls is not sent: the second call is refused as changed", async () => {
     skillRow = { id: "id-hub", name: "hub", current_version: 3, request_approvals: await approve() };
     const snap = await snapshot();
     expect((await call(snap)).ok).toBe(true);
     stored = { bytes: Buffer.from(yaml("/v1/contacts/delete-all")), etag: '"e2"' };
-    const second = await call(snap);
-    expect(second).toEqual({ ok: false, reason: "waiting", message: "This action was changed and needs a new review." });
+    expect(await call(snap)).toEqual(CHANGED);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  test("an action loaded read-only, redefined as changing data and approved during the turn, is not sent in 'ask' or 'refuse'", async () => {
+    skillRow = { id: "id-hub", name: "hub", current_version: 3, request_approvals: await approve() };
+    const snap = await snapshot(); // read-only GET: the turn never asks for it
+    expect(snap.actions.find!.request.changesData).toBe(false);
+    stored = { bytes: Buffer.from(changingYaml("upsert")), etag: '"e2"' };
+    skillRow = { ...skillRow, request_approvals: await approve() }; // the new definition is approved too
+    for (const changingActions of ["ask", "refuse"] as const) {
+      const tool = createRunSkillActionTool({
+        loaded: { bySkill: {}, problems: [] },
+        requestActions: { hub: snap },
+        sendRequest: sender(),
+        changingActions,
+        contexts: [] as never,
+        connectedContextIds: new Set(),
+        truncate: (t) => t,
+        resultCharLimit: 10_000,
+      });
+      const input = { skill: "hub", action: "find", inputs: { email: "a@b.example" } };
+      expect(await tool.needsApprovalFn!(input, { toolCallId: "c1", messages: [] })).toBe(false);
+      const r = await (tool as any).tool.execute({ ...input, user: { id: 1 }, req: {} }, {});
+      expect(r).toEqual({ type: "skill_request_refused", reason: "changed", result: CHANGED.message });
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  test("a fresh definition that differs only in its body is refused as changed", async () => {
+    stored = { bytes: Buffer.from(changingYaml("create")), etag: '"e1"' };
+    skillRow = { id: "id-hub", name: "hub", current_version: 3, request_approvals: await approve() };
+    const snap = await snapshot();
+    stored = { bytes: Buffer.from(changingYaml("delete")), etag: '"e2"' };
+    skillRow = { ...skillRow, request_approvals: await approve() };
+    expect(await call(snap)).toEqual(CHANGED);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   test("a skill or action that is gone is refused in plain words and nothing is sent", async () => {

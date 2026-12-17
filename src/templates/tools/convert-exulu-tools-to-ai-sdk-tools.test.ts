@@ -937,7 +937,15 @@ describe("run_skill_action with request actions", () => {
   const reqAction = (method: "GET" | "POST", changesData: boolean, description: string) => ({
     kind: "request" as const,
     description,
-    request: { method, url: "https://api.example.com/v1/contacts", headers: {}, query: {}, changesData },
+    // The same definitions yamlFor() stores, so the fresh read before a send matches the snapshot.
+    request: {
+      method,
+      url: "https://api.example.com/v1/contacts",
+      headers: {},
+      query: {},
+      ...(method === "POST" ? { body: { email: "{{input:email}}" } } : {}),
+      changesData,
+    },
     result: { maxChars: 8000 },
     timeoutSeconds: 30,
     inputs: { email: { type: "text" as const, required: true } },
@@ -1110,15 +1118,20 @@ actions:
     expect(await ask(respecting.run_skill_action, CREATE)).toBe(true);
   });
 
-  it("each send uses the skill row and the definition as they are at that moment, not the turn's snapshot", async () => {
-    const tools = await convert({ requestActions: REQUEST_ACTIONS, changingActions: "auto" });
+  it("each send uses the skill row as it is at that moment, and a definition changed since the turn loaded is not sent", async () => {
+    const tools = await convert({ changingActions: "auto" }); // loads the turn's snapshot from storage
     await drain(tools.run_skill_action, FIND);
     expect(sendMock.mock.calls[0][0].skill).toEqual({ id: "id-hub", name: "hub", version: 2, request_approvals: { actions: { find: "fresh" } } });
-    stored = { bytes: Buffer.from(yamlFor("/v2/contacts")), etag: '"e2"' };
     skillRow = { ...skillRow, request_approvals: { actions: {} } };
     await drain(tools.run_skill_action, FIND);
     expect(sendMock.mock.calls[1][0].skill.request_approvals).toEqual({ actions: {} });
-    expect(sendMock.mock.calls[1][0].action.request.url).toBe("https://api.example.com/v2/contacts");
+    stored = { bytes: Buffer.from(yamlFor("/v2/contacts")), etag: '"e2"' };
+    expect(await drain(tools.run_skill_action, FIND)).toEqual({
+      type: "skill_request_refused",
+      reason: "changed",
+      result: "This action was changed while this conversation was running. Ask again in a new message.",
+    });
+    expect(sendMock).toHaveBeenCalledTimes(2);
   });
 
   it("sends with the database, the agent and an audit sink that records a skill request event", async () => {

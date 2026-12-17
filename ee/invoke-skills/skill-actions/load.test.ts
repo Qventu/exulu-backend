@@ -223,6 +223,47 @@ actions:
     expect(unreadable).toEqual(["slow"]);
   });
 
+  it("the skills are read at the same time: with storage down a turn waits one timeout, not one per skill", async () => {
+    const down: SkillFileStore = { head: () => new Promise(() => undefined), get: store.get };
+    const error = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    const unreadable: string[] = [];
+    const started = Date.now();
+    await loadRequestActions(["a", "b", "c", "d", "e"].map((n) => row(n, 1)), down, { timeoutMs: 100, unreadable });
+    const elapsed = Date.now() - started;
+    error.mockRestore();
+    expect(unreadable).toEqual(["a", "b", "c", "d", "e"]);
+    expect(elapsed).toBeLessThan(300); // one after another would take 500 ms
+  });
+
+  it("the order of the result follows the skills, whatever order the reads finish in", async () => {
+    put("skills/id-slow/v1/actions.yaml", MIXED(), '"e"');
+    put("skills/id-fast/v1/actions.yaml", MIXED(), '"e"');
+    const uneven: SkillFileStore = {
+      head: async (key) => {
+        if (key.includes("id-slow")) await new Promise((r) => setTimeout(r, 30));
+        return store.head(key);
+      },
+      get: store.get,
+    };
+    expect(Object.keys(await loadRequestActions([row("slow", 1), row("fast", 1)], uneven))).toEqual(["slow", "fast"]);
+  });
+
+  it("a read that fails after its timeout leaves no unhandled rejection", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    const late: SkillFileStore = {
+      head: () => new Promise((_, reject) => setTimeout(() => reject(new Error("late failure")), 30)),
+      get: store.get,
+    };
+    const error = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    await loadRequestActions([row("late", 1)], late, { timeoutMs: 5 });
+    await new Promise((r) => setTimeout(r, 60));
+    error.mockRestore();
+    process.off("unhandledRejection", onUnhandled);
+    expect(unhandled).toEqual([]);
+  });
+
   it("storage that gives no ETag is read every time", async () => {
     const key = "skills/id-hub/v1/actions.yaml";
     put(key, MIXED(), null);

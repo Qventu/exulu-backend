@@ -22,6 +22,7 @@ import {
   reloadRequestAction,
   type SkillFileStore,
 } from "./load";
+import { fingerprintRequest } from "./request";
 import { sendRequestAction, type RequestOutcome, type SkillRequestAuditEvent } from "./request-sender";
 import type { ActionInput, SkillAction } from "./schema";
 
@@ -66,6 +67,13 @@ export const changingActionsForRoutine = (p: {
   canWaitForApproval: boolean;
 }): ChangingActions => (p.autoApproveTools ? "auto" : p.canWaitForApproval ? "ask" : "refuse");
 
+/** The answer when the stored definition is no longer the one this turn loaded. */
+export const CHANGED_MESSAGE =
+  "This action was changed while this conversation was running. Ask again in a new message.";
+
+/** The sender's outcome, plus "changed": the definition differs from the turn's, so nothing was sent. */
+export type SendSkillRequestOutcome = RequestOutcome | { ok: false; reason: "changed"; message: string };
+
 /** Sends one request action; the caller binds the database, the agent and the audit sink. */
 export type SendSkillRequest = (args: {
   skill: RequestSkillRef;
@@ -73,7 +81,7 @@ export type SendSkillRequest = (args: {
   action: RequestAction;
   inputs: Record<string, string>;
   user?: User;
-}) => Promise<RequestOutcome>;
+}) => Promise<SendSkillRequestOutcome>;
 
 /**
  * The sender the converter hands the tool. The turn's snapshot (skill row and
@@ -96,6 +104,12 @@ export const createFreshRequestSender = (deps: {
   const db = await deps.getDb();
   const fresh = await reloadRequestAction(db, deps.store, args.skill.id, args.actionName);
   if (!fresh.ok) return { ok: false, reason: "failed", message: fresh.message };
+  // Whether this call asks or is refused was decided from the turn's definition
+  // (its changesData). Anything else going out would bypass that decision, even if
+  // the new definition is approved: send only the definition the turn loaded.
+  if (fingerprintRequest(fresh.action.request) !== fingerprintRequest(args.action.request)) {
+    return { ok: false, reason: "changed", message: CHANGED_MESSAGE };
+  }
   return (deps.send ?? sendRequestAction)({
     db,
     skill: fresh.skill,
