@@ -4,6 +4,7 @@ import { reviewDefinitions } from "./approvals";
 import { buildRequestReview, reviewSentences } from "./review-summary";
 import type { SkillFileStore } from "./load";
 import { parseActionsYaml } from "./schema";
+import { fingerprintRequest } from "./request";
 
 const YAML = `version: 1
 actions:
@@ -49,6 +50,7 @@ describe("buildRequestReview", () => {
     const review = await buildRequestReview(db, { actionsYaml: YAML, user: superAdmin });
     expect(review).not.toBeNull();
     expect(review!.approver).toEqual({ hosts: true, keys: true });
+    expect(review!.actions[0]!.fingerprint).toBe(fingerprintRequest((parseActionsYaml(YAML) as any).actions.lookup.request));
     expect(review!.actions[0]).toMatchObject({
       action: "lookup",
       host: HOST,

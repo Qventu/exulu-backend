@@ -16,11 +16,14 @@ import {
   type SkillRequestApprovals,
 } from "./approvals";
 import { loadRequestActions, type SkillFileStore } from "./load";
-import { requestKeyNames } from "./request";
+import { fingerprintRequest, requestKeyNames } from "./request";
 import { parseActionsYaml, type RequestDefinition, type SkillAction } from "./schema";
 
-export type RequestReview = {
-  actions: ActionState[];
+/** An action's state with the fingerprint of the definition it was evaluated from. */
+export type FingerprintedAction = ActionState & { fingerprint: string };
+
+export type RequestReview<A extends ActionState = ActionState> = {
+  actions: A[];
   approver: { hosts: boolean; keys: boolean };
   waiting: { hosts: string[]; keys: string[] };
 };
@@ -35,7 +38,7 @@ export const requestDefinitions = (actions: Record<string, SkillAction>): Record
 };
 
 /** Pure: the review for states already computed. Null when there are no request actions. */
-export const summarizeReview = (actions: ActionState[], user?: User): RequestReview | null => {
+export const summarizeReview = <A extends ActionState>(actions: A[], user?: User): RequestReview<A> | null => {
   if (actions.length === 0) return null;
   return {
     actions,
@@ -82,7 +85,7 @@ export const evaluateDefinitions = async (
 export const buildRequestReview = async (
   db: any,
   input: { skillId?: string; actionsYaml?: string; approvals?: unknown; user?: User; store?: SkillFileStore },
-): Promise<RequestReview | null> => {
+): Promise<RequestReview<FingerprintedAction> | null> => {
   const skill = input.skillId ? await db.from("skills").where({ id: input.skillId }).first() : undefined;
   if (input.skillId && !skill) return null;
   const approvals = parseApprovals(input.approvals ?? skill?.request_approvals);
@@ -96,5 +99,9 @@ export const buildRequestReview = async (
     const entry = loaded[skill.name];
     if (entry) defs = Object.fromEntries(Object.entries(entry.actions).map(([n, a]) => [n, a.request]));
   }
-  return summarizeReview(await evaluateDefinitions(db, defs, approvals), input.user);
+  const states = await evaluateDefinitions(db, defs, approvals);
+  return summarizeReview(
+    states.map((a) => ({ ...a, fingerprint: fingerprintRequest(defs[a.action]!) })),
+    input.user,
+  );
 };

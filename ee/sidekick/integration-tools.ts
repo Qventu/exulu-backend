@@ -23,11 +23,13 @@ import {
   type SkillFileStore,
 } from "@EE/invoke-skills/skill-actions/load";
 import { fingerprintRequest } from "@EE/invoke-skills/skill-actions/request";
+import type { guardedFetch } from "@SRC/exulu/net/guarded-fetch";
 import { sendRequestAction, type SkillRequestAuditEvent } from "@EE/invoke-skills/skill-actions/request-sender";
 import {
   evaluateDefinitions,
   reviewSentences,
   summarizeReview,
+  type FingerprintedAction,
   type RequestReview,
 } from "@EE/invoke-skills/skill-actions/review-summary";
 import { RUN_SKILL_ACTION_TOOL_ID } from "@EE/invoke-skills/skill-actions/tool";
@@ -58,7 +60,7 @@ export type SidekickIntegrationOutput =
       action: "updated";
       resource: { type: "skill"; id: string; label: string };
       changed: Array<"hosts" | "keys" | "definitions">;
-      requests: RequestReview;
+      requests: RequestReview<FingerprintedAction>;
       result: string;
     }
   | { type: "sidekick_unchanged"; result: string }
@@ -72,13 +74,21 @@ export type SidekickIntegrationDeps = {
   config?: ExuluConfig;
   getDb?: () => Promise<any>;
   store?: SkillFileStore;
+  /** A test seam: the fetch the test call uses. */
+  fetchImpl?: typeof guardedFetch;
 };
 
 const NO_ACCESS = "You cannot approve this. A super admin can approve new addresses; a person who may manage keys can grant keys.";
 const NOT_FOUND = "No skill with that name or id was found.";
 const CHANGED = "This skill changed after it was shown. Look at it again before approving.";
 const NO_STORAGE = "File storage is not set up on this instance, so the actions of a skill cannot be read.";
+const UNREADABLE = "The actions of this skill could not be read right now. Try again.";
 const UUID = /^[0-9a-f-]{36}$/i;
+
+/** Server-side trace of a failed tool: the tool and the kind of error only, never a message or payload. */
+const logFailure = (tool: string, e: unknown): void => {
+  console.error(`[SIDEKICK] ${tool} failed: ${e instanceof Error ? e.name : "unknown error"}`);
+};
 
 const canApproveSomething = (user?: User): boolean => {
   const rights = approverRights(user);
@@ -118,9 +128,10 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
   };
 
   /** One skill's request definitions, read fresh from storage. */
-  const currentActions = async (row: any): Promise<Record<string, RequestAction>> => {
-    const loaded = await loadRequestActions([row], store as SkillFileStore);
-    return loaded[row.name]?.actions ?? {};
+  const currentActions = async (row: any): Promise<Record<string, RequestAction> | "unreadable"> => {
+    const unreadable: string[] = [];
+    const loaded = await loadRequestActions([row], store as SkillFileStore, { unreadable });
+    return unreadable.length > 0 ? "unreadable" : (loaded[row.name]?.actions ?? {});
   };
 
   const listTool = new ExuluTool({
@@ -139,7 +150,8 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
         const db = await getDb();
         const all: any[] = await db("skills").select("*");
         const readable = await filterReadableSkills(db, all, user);
-        const loaded = await loadRequestActions(readable, store);
+        const unreadable: string[] = [];
+        const loaded = await loadRequestActions(readable, store, { unreadable });
         const rights = approverRights(user);
         const skills: Array<Extract<SidekickIntegrationOutput, { type: "sidekick_integration_requests" }>["skills"][number]> = [];
         for (const row of readable) {
@@ -157,13 +169,17 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
             can_decide: rights,
           });
         }
-        const result = skills.length
+        const waiting = skills.length
           ? `${skills.length === 1 ? "1 skill has" : `${skills.length} skills have`} actions that are not ready yet: ${skills
               .map((s) => s.skill.name)
               .join(", ")}.`
-          : "Nothing is waiting: every action of the skills you can see is ready to use, or no skill has actions yet.";
+          : "Nothing is waiting: every action of the skills you can read is ready to use, or no skill has actions yet.";
+        const result = unreadable.length
+          ? `${waiting} The actions of these skills could not be read right now: ${unreadable.join(", ")}.`
+          : waiting;
         return { type: "sidekick_integration_requests", skills, result };
-      } catch {
+      } catch (e) {
+        logFailure("sidekick_integration_requests", e);
         return opError("The skills could not be checked. Try again in a moment.");
       }
     },
@@ -193,7 +209,9 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
         if (params.decision === "deny") {
           return { type: "sidekick_unchanged", result: `Nothing was approved. "${row.name}" stays as it was.` };
         }
-        const requests = await currentActions(row);
+        const found = await currentActions(row);
+        if (found === "unreadable") return opError(UNREADABLE);
+        const requests = found;
         const defs = Object.fromEntries(Object.entries(requests).map(([n, a]) => [n, a.request]));
         if (Object.keys(defs).length === 0) return opError(`"${row.name}" has no request actions to approve.`);
         const before = await evaluateDefinitions(db, defs, parseApprovals(row.request_approvals));
@@ -210,7 +228,10 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
         const grants = (s?: ActionState) => s?.keys.filter((k) => k.granted).length ?? 0;
         if (after.some((a) => grants(a) > grants(was(a)))) changed.push("keys");
         if (after.some((a) => a.definitionApproved && !was(a)?.definitionApproved)) changed.push("definitions");
-        const review = summarizeReview(after, user) as RequestReview;
+        const review = summarizeReview(
+          after.map((a) => ({ ...a, fingerprint: fingerprintRequest(defs[a.action]!) })),
+          user,
+        ) as RequestReview<FingerprintedAction>;
         const sentences = reviewSentences(review);
         if (changed.length === 0) {
           return {
@@ -226,7 +247,8 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
           requests: review,
           result: [`The actions of "${row.name}" were reviewed.`, ...sentences].join(" "),
         };
-      } catch {
+      } catch (e) {
+        logFailure("sidekick_integration_decide", e);
         return opError("The approval could not be saved. Nothing was changed; try again in a moment.");
       }
     },
@@ -266,6 +288,7 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
           actionName: params.action,
           action: fresh.action,
           inputs: params.inputs ?? {},
+          fetchImpl: deps.fetchImpl,
           user,
           agent: undefined,
           audit,
@@ -277,7 +300,8 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
           truncated: outcome.truncated,
           result: `The test call answered with status ${outcome.status}${outcome.truncated ? " (the answer was cut short)" : ""}.\n\n${outcome.text}`,
         };
-      } catch {
+      } catch (e) {
+        logFailure("sidekick_integration_test", e);
         return opError("The test call could not be made. Try again in a moment.");
       }
     },
