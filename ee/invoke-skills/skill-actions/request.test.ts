@@ -81,14 +81,10 @@ describe("renderRequest", () => {
 
   test("a missing key or input throws RequestTemplateError naming it, never a key value", () => {
     const d = def({ headers: { A: "{{key:TOKEN}}" } });
-    expect(() => renderRequest(d, { id: "1" }, {})).toThrow(RequestTemplateError);
-    expect(() => renderRequest(d, { id: "1" }, {})).toThrow(/TOKEN/);
-    expect(() => renderRequest(d, {}, { TOKEN: "s3cret-value" })).toThrow(/"id"|id/);
-    try {
-      renderRequest(d, {}, { TOKEN: "s3cret-value" });
-    } catch (e: any) {
-      expect(e.message).not.toContain("s3cret-value");
-    }
+    expect(() => renderRequest(d, { id: "1" }, {})).toThrow(new RequestTemplateError('missing key "TOKEN"'));
+    expect(() => renderRequest(d, {}, { TOKEN: "s3cret-value" })).toThrow(
+      new RequestTemplateError('missing input "id"'),
+    );
   });
 
   test("a header value with a line break after rendering is refused, without the value in the message", () => {
@@ -105,23 +101,19 @@ describe("renderRequest", () => {
 
   test("an input cannot move the request to another host or climb the path", () => {
     const d = def({ url: "https://api.example.com/v1/{{input:id}}" });
-    for (const id of ["../../admin", "@evil.com", "..", ".", "%2e%2e", "\\..\\x"]) {
-      const r = (() => {
-        try {
-          return renderRequest(d, { id }, {});
-        } catch (e) {
-          expect(e).toBeInstanceOf(RequestTemplateError);
-          return null;
-        }
-      })();
-      if (r) {
-        const u = new URL(r.url);
-        expect(u.host).toBe("api.example.com");
-        expect(u.pathname.split("/")).not.toContain("..");
-        expect(u.pathname.split("/")).not.toContain(".");
-      }
+    for (const id of ["..", ".", "%2e%2e"]) {
+      // "%2e%2e" is encoded to %252e%252e, harmless; only literal dot segments are refused
+      if (id === "%2e%2e") continue;
+      expect(() => renderRequest(d, { id }, {})).toThrow(RequestTemplateError);
     }
-    expect(() => renderRequest(d, { id: ".." }, {})).toThrow(RequestTemplateError);
+    for (const id of ["../../admin", "@evil.com", "%2e%2e", "\\..\\x", "a/../b"]) {
+      const u = new URL(renderRequest(d, { id }, {}).url);
+      expect(u.host).toBe("api.example.com");
+      expect(u.pathname.split("/")).not.toContain("..");
+      expect(u.pathname.split("/")).not.toContain(".");
+      expect(u.pathname.startsWith("/v1/")).toBe(true);
+      expect(u.pathname.split("/").length).toBe(3);
+    }
   });
 
   test("a key in the path or the body is refused at render time too", () => {
@@ -137,6 +129,61 @@ describe("renderRequest", () => {
     expect(() => renderRequest(def({ url: "https://{{input:id}}.example.com/x" }), { id: "a" }, {})).toThrow(
       RequestTemplateError,
     );
+  });
+
+  test("an empty input in the path is refused", () => {
+    expect(() => renderRequest(def(), { id: "" }, {})).toThrow(RequestTemplateError);
+    expect(() =>
+      renderRequest(def({ url: "https://api.example.com/users/{{input:id}}/posts" }), { id: "" }, {}),
+    ).toThrow(/path/);
+  });
+
+  test("absent optional inputs: query entry dropped, URL query and text body empty, JSON string empty", () => {
+    const d = def({
+      method: "POST",
+      url: "https://api.example.com/x?u={{input:note}}&k=1",
+      query: { a: "{{input:note}}", b: "fixed", c: "pre-{{input:note}}" },
+      body: { s: "v {{input:note}}", n: 1 },
+    });
+    const r = renderRequest(d, {}, {}, ["note"]);
+    expect(r.url).toBe("https://api.example.com/x?u=&k=1&b=fixed");
+    expect(JSON.parse(r.body!)).toEqual({ s: "v ", n: 1 });
+    expect(renderRequest(def({ method: "POST", body: "t={{input:note}}", url: "https://a.example.com/x" }), {}, {}, ["note"]).body).toBe("t=");
+    // given (even empty) is kept
+    expect(renderRequest(d, { note: "" }, {}, ["note"]).url).toBe("https://api.example.com/x?u=&k=1&a=&b=fixed&c=pre-");
+  });
+
+  test("a missing input that is not listed as optional still throws", () => {
+    expect(() => renderRequest(def({ url: "https://a.example.com/x", query: { a: "{{input:id}}" } }), {}, {}, ["other"])).toThrow(
+      new RequestTemplateError('missing input "id"'),
+    );
+  });
+
+  test("a header value outside printable latin-1 is refused, naming the header only", () => {
+    for (const v of ["a\u0001b", "a\u007fb", "a\u0100b", "a\u2028b", "a\u{1F600}"]) {
+      const d = def({ headers: { "X-A": "{{input:id}}" } });
+      let err: any;
+      try {
+        renderRequest(d, { id: v }, {});
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(RequestTemplateError);
+      expect(err.message).toBe('the value of the header "X-A" contains a character that is not allowed');
+    }
+    expect(renderRequest(def({ headers: { "X-A": "{{input:id}}" } }), { id: "tab\there \u00e9" }, {}).headers["X-A"]).toBe("tab\there \u00e9");
+  });
+
+  test("an unparsable rendered url is a RequestTemplateError without the url in it", () => {
+    let err: any;
+    try {
+      renderRequest(def({ url: "https://api.example.com:99999/x?k={{key:K}}" }), {}, { K: "topsecret" });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(RequestTemplateError);
+    expect(err.message).not.toContain("topsecret");
+    expect(err.message).not.toContain("99999");
   });
 
   test("an unknown {{...}} is refused", () => {
@@ -171,9 +218,21 @@ describe("fingerprintRequest", () => {
     expect(fingerprintRequest({ ...base, ...over })).not.toBe(fingerprintRequest(base));
   });
 
-  test("does not change when only the body changes", () => {
-    expect(fingerprintRequest({ ...base, body: { a: 2, b: ["{{input:id}}"] } })).toBe(fingerprintRequest(base));
-    expect(fingerprintRequest({ ...base, body: undefined })).toBe(fingerprintRequest(base));
+  test("changes when the body changes (RPC-style endpoints: the body decides the call)", () => {
+    const f = fingerprintRequest(base);
+    expect(fingerprintRequest({ ...base, body: { a: 2 } })).not.toBe(f);
+    expect(fingerprintRequest({ ...base, body: undefined })).not.toBe(f);
+    expect(fingerprintRequest({ ...base, body: "a" })).not.toBe(fingerprintRequest({ ...base, body: { a: "a" } }));
+    expect(fingerprintRequest({ ...base, body: "{\"a\":1}" })).not.toBe(f);
+  });
+
+  test("reordering keys inside a JSON body template does not change it", () => {
+    const a = fingerprintRequest({ ...base, body: { x: 1, y: { p: [1, { m: 1, n: 2 }], q: "s" } } });
+    const b = fingerprintRequest({ ...base, body: { y: { q: "s", p: [1, { n: 2, m: 1 }] }, x: 1 } });
+    expect(a).toBe(b);
+    expect(fingerprintRequest({ ...base, body: { x: [1, 2] } })).not.toBe(
+      fingerprintRequest({ ...base, body: { x: [2, 1] } }),
+    );
   });
 });
 

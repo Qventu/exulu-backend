@@ -1,6 +1,6 @@
 import { parse } from "yaml";
 import { z } from "zod";
-import { placeholdersOf, RequestTemplateError } from "./request";
+import { placeholdersOf, RequestTemplateError, STRICT_AUTHORITY } from "./request";
 
 export type ActionInput =
   | { type: "item"; context: string; fields?: string[]; description?: string }
@@ -156,6 +156,13 @@ const validateRequest = (a: RawAction, request: NonNullable<RawAction["request"]
         ctx.addIssue({ code: "custom", path, message: `{{key:${p.name}}} is not allowed in ${where}` });
       } else if (p.kind === "input") {
         const input = Object.hasOwn(a.inputs, p.name) ? a.inputs[p.name] : undefined;
+        if (input && input.type === "text" && where === "the url path" && input.required === false) {
+          ctx.addIssue({
+            code: "custom",
+            path,
+            message: `{{input:${p.name}}} is used in the url path, so the input must be required`,
+          });
+        }
         if (!input || input.type !== "text") {
           ctx.addIssue({
             code: "custom",
@@ -169,7 +176,7 @@ const validateRequest = (a: RawAction, request: NonNullable<RawAction["request"]
 
   // URL: https, literal scheme + host + port, no credentials, no wildcard, no IP literal.
   const url = request.url;
-  const m = /^(https:)\/\/([^/?#]*)/i.exec(url);
+  const m = /^(https:)\/\/([^/?#]*)/.exec(url);
   if (!m) {
     ctx.addIssue({ code: "custom", path: at("url"), message: "must start with https:// and name a host" });
   } else if (m[2] === "") {
@@ -178,6 +185,12 @@ const validateRequest = (a: RawAction, request: NonNullable<RawAction["request"]
     ctx.addIssue({ code: "custom", path: at("url"), message: "scheme, host and port must be literal (no placeholder before the path)" });
   } else if (url.includes("#")) {
     ctx.addIssue({ code: "custom", path: at("url"), message: "must not contain a #fragment" });
+  } else if (!STRICT_AUTHORITY.test(m[2]!) && !m[2]!.includes("@") && !m[2]!.includes("*")) {
+    ctx.addIssue({
+      code: "custom",
+      path: at("url"),
+      message: "the host must be lower-case letters, digits, hyphens and dots, with at least one dot, no trailing dot",
+    });
   } else if (m[2]!.includes("@")) {
     ctx.addIssue({ code: "custom", path: at("url"), message: "must not contain user:password@" });
   } else if (m[2]!.includes("*")) {
@@ -186,6 +199,7 @@ const validateRequest = (a: RawAction, request: NonNullable<RawAction["request"]
     let parsed: URL | null = null;
     try {
       parsed = new URL(url.replace(/\{\{[^{}]*\}\}/g, "x"));
+      if (parsed.host !== m[2]) throw new Error("host differs");
     } catch {
       ctx.addIssue({ code: "custom", path: at("url"), message: "is not a valid address" });
     }
@@ -198,8 +212,20 @@ const validateRequest = (a: RawAction, request: NonNullable<RawAction["request"]
       } else {
         const rest = url.slice(m[0].length);
         const q = rest.indexOf("?");
-        checkTemplate(q < 0 ? rest : rest.slice(0, q), at("url"), false, "the url path");
-        if (q >= 0) checkTemplate(rest.slice(q + 1), at("url"), true, "the url");
+        const pathPart = q < 0 ? rest : rest.slice(0, q);
+        if (pathPart.split("/").some((seg) => /^(\.|%2e){1,2}$/i.test(seg))) {
+          ctx.addIssue({ code: "custom", path: at("url"), message: 'the url path must not contain "." or ".." segments' });
+        }
+        checkTemplate(pathPart, at("url"), false, "the url path");
+        if (q >= 0) {
+          const qs = rest.slice(q + 1);
+          for (const pair of qs.split("&")) {
+            if (pair.split("=")[0]!.includes("{{")) {
+              ctx.addIssue({ code: "custom", path: at("url"), message: "a query name in the url must not contain a placeholder" });
+            }
+          }
+          checkTemplate(qs, at("url"), true, "the url");
+        }
       }
     }
   }
@@ -215,13 +241,16 @@ const validateRequest = (a: RawAction, request: NonNullable<RawAction["request"]
       ctx.addIssue({ code: "custom", path: at("headers", name), message: "is declared twice" });
     }
     seen.add(lower);
-    checkTemplate(value, at("headers", name), true, "a header name");
+    checkTemplate(value, at("headers", name), true, "a header value");
   }
   for (const [name, value] of Object.entries(request.query)) {
     if (name.includes("{{")) {
       ctx.addIssue({ code: "custom", path: at("query", name), message: "a query name must not contain a placeholder" });
     }
-    checkTemplate(value, at("query", name), true, "a query name");
+    checkTemplate(value, at("query", name), true, "a query value");
+  }
+  if (request.body !== undefined && request.method === "GET") {
+    ctx.addIssue({ code: "custom", path: at("body"), message: "a GET must not have a body" });
   }
   if (request.body !== undefined) {
     checkJsonBody(request.body, at("body"), (t, path) => checkTemplate(t, path, false, "the body"), ctx);

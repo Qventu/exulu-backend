@@ -146,8 +146,34 @@ describe("request actions", () => {
     ["no host", "https:///x"],
     ["no scheme", "api.example.com/x"],
     ["fragment", "https://api.example.com/x#y"],
+    ["backslash makes another host", "https://evil.com\\.api.example.com/x"],
+    ["percent-encoded dot in host", "https://api%2Eexample.com/x"],
+    ["ideographic full stop", "https://api\u3002example.com/x"],
+    ["tab inside the host", "https://api.exa\tmple.com/x"],
+    ["trailing dot", "https://api.example.com./x"],
+    ["IDN look-alike", "https://api.ex\u0430mple.com/x"],
+    ["upper-case host", "https://API.example.com/x"],
+    ["upper-case scheme", "HTTPS://api.example.com/x"],
+    ["single-label host", "https://localhost/x"],
+    ["literal dot-dot segment", "https://api.example.com/v1/../admin"],
+    ["literal encoded dot-dot segment", "https://api.example.com/v1/%2e%2E/admin"],
+    ["literal dot segment", "https://api.example.com/v1/./x"],
+    ["placeholder in a URL query name", "https://api.example.com/x?{{input:email}}=1"],
   ])("refuses the URL: %s", (_n, url) => {
     expect(parseReq(REQ("", { url: JSON.stringify(url) })).ok).toBe(false);
+  });
+
+  test("a path input must be required; an optional one is allowed in a query", () => {
+    const opt = "      email: { type: text, required: false }";
+    expect(parseReq(REQ("", { inputs: opt })).ok).toBe(false);
+    expect(
+      parseReq(REQ("      query:\n        e: \"{{input:email}}\"\n", { inputs: opt, url: "https://api.example.com/x" })).kind,
+    ).toBe("request");
+  });
+
+  test("a GET with a body is refused", () => {
+    expect(parseReq(REQ("      body: hello\n")).ok).toBe(false);
+    expect(parseReq(REQ("      body: hello\n", { method: "POST" })).kind).toBe("request");
   });
 
   test("a port is allowed", () => {

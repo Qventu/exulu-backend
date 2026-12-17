@@ -54,12 +54,17 @@ const fill = (template: string, resolve: (p: Placeholder) => string): string => 
   return template.replace(PLACEHOLDER, (_m, inner: string) => resolve(parsePlaceholder(inner)!));
 };
 
+/** Lower-case ASCII dotted host with an optional port: what the schema accepts as the URL's authority. */
+export const STRICT_AUTHORITY = /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d{1,5})?$/;
+const RENDER_AUTHORITY = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:\d{1,5})?$/;
+
 /** scheme+authority, path template and query template of a request URL. */
 const splitUrl = (url: string) => {
   const m = /^https:\/\/([^/?#]*)([^?#]*)(?:\?([^#]*))?$/.exec(url);
   if (!m) throw new RequestTemplateError("the url must be https and must not contain a fragment");
   const authority = m[1]!;
   if (authority.includes("{{")) throw new RequestTemplateError("the url must not contain a placeholder before the path");
+  if (!RENDER_AUTHORITY.test(authority)) throw new RequestTemplateError("the url must name a plain dotted host name");
   return { authority, path: m[2] || "/", query: m[3] };
 };
 
@@ -83,14 +88,28 @@ export const requestKeyNames = (def: RequestDefinition): string[] => {
   return [...names].sort();
 };
 
+/** JSON with object keys sorted at every level (array order is kept). */
+const canonicalJson = (v: unknown): string => {
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  if (v !== null && typeof v === "object") {
+    const entries = Object.entries(v)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([k, x]) => `${JSON.stringify(k)}:${canonicalJson(x)}`);
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(v) ?? "null";
+};
+
 const sortedEntries = (o: Record<string, string>) => Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 
 /**
- * sha256 over method, URL, headers, query and changesData (keys sorted). The body is left
- * out on purpose: it carries no key and no host, so a body change needs no new approval.
+ * sha256 over method, URL, headers, query, body template and changesData (keys sorted at
+ * every level). The body is included because on RPC-style endpoints it decides what the
+ * call does, so a changed body needs a new review.
  */
 export const fingerprintRequest = (def: RequestDefinition): string => {
   const canonical = JSON.stringify({
+    ...(def.body !== undefined ? { body: canonicalJson(def.body) } : {}),
     changesData: def.changesData,
     headers: sortedEntries(def.headers),
     method: def.method,
@@ -110,10 +129,20 @@ export const renderRequest = (
   def: RequestDefinition,
   inputs: Record<string, string>,
   keys: Record<string, string>,
+  /** Names of the declared optional inputs: when absent they render empty (or drop a `query:` entry). */
+  optional: string[] = [],
 ): RenderedRequest => {
-  const input = (name: string): string => {
+  const given = (name: string): string | undefined => {
     const v = Object.hasOwn(inputs, name) ? inputs[name] : undefined;
-    if (typeof v !== "string") throw new RequestTemplateError(`missing input "${name}"`);
+    return typeof v === "string" ? v : undefined;
+  };
+  const absentOptional = (name: string) => given(name) === undefined && optional.includes(name);
+  const input = (name: string): string => {
+    const v = given(name);
+    if (v === undefined) {
+      if (optional.includes(name)) return "";
+      throw new RequestTemplateError(`missing input "${name}"`);
+    }
     return v;
   };
   const key = (name: string): string => {
@@ -124,13 +153,18 @@ export const renderRequest = (
   const keyNotAllowed = (name: string, where: string): never => {
     throw new RequestTemplateError(`the key "${name}" is not allowed in ${where}`);
   };
+  const nonEmpty = (name: string): string => {
+    const v = input(name);
+    if (v === "") throw new RequestTemplateError(`the input "${name}" is empty and is used in the url path`);
+    return v;
+  };
   /** Raw values (headers, query:). */
   const raw = (t: string) => fill(t, (p) => (p.kind === "input" ? input(p.name) : key(p.name)));
   /** Percent-encoded values (URL path and the URL's own query). */
   const encoded = (t: string, where: string, allowKey: boolean) =>
     fill(t, (p) =>
       p.kind === "input"
-        ? encodeURIComponent(input(p.name))
+        ? encodeURIComponent(where === "the url path" ? nonEmpty(p.name) : input(p.name))
         : allowKey
           ? encodeURIComponent(key(p.name))
           : keyNotAllowed(p.name, where),
@@ -149,13 +183,21 @@ export const renderRequest = (
   const params = new URLSearchParams();
   for (const [name, value] of Object.entries(def.query)) {
     if (name.includes("{{")) throw new RequestTemplateError("a query name must not contain a placeholder");
+    if (placeholdersOf(value).some((p) => p.kind === "input" && absentOptional(p.name))) continue;
     params.append(name, raw(value));
   }
   if (params.size) queryParts.push(params.toString());
   const url = `https://${authority}${renderedPath}${queryParts.length ? `?${queryParts.join("&")}` : ""}`;
 
-  const checked = new URL(url);
-  if (checked.protocol !== "https:" || checked.host !== new URL(`https://${authority}/`).host || checked.username || checked.password) {
+  let checkedHost: string;
+  try {
+    const checked = new URL(url);
+    if (checked.protocol !== "https:" || checked.username || checked.password) throw new Error();
+    checkedHost = checked.host;
+  } catch {
+    throw new RequestTemplateError("the rendered url is not a valid address");
+  }
+  if (checkedHost !== authority.toLowerCase()) {
     throw new RequestTemplateError("the rendered url does not point at the declared host");
   }
 
@@ -163,8 +205,8 @@ export const renderRequest = (
   for (const [name, value] of Object.entries(def.headers)) {
     if (name.includes("{{")) throw new RequestTemplateError("a header name must not contain a placeholder");
     const rendered = raw(value);
-    if (/[\r\n\0]/.test(rendered)) {
-      throw new RequestTemplateError(`the value of the header "${name}" contains a line break`);
+    if (/[^\t\x20-\x7e\x80-\xff]/.test(rendered)) {
+      throw new RequestTemplateError(`the value of the header "${name}" contains a character that is not allowed`);
     }
     headers[name] = rendered;
   }
