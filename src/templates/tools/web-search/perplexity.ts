@@ -1,5 +1,5 @@
 import Perplexity from "@perplexity-ai/perplexity_ai";
-import type { WebSearchProvider } from "./types";
+import { WebSearchKeyError, type WebSearchProvider } from "./types";
 
 const MAX_RETRIES = 3;
 
@@ -43,6 +43,14 @@ export const perplexityProvider: WebSearchProvider = {
         }));
         return { content, results };
       } catch (error) {
+        if (
+          error instanceof Perplexity.AuthenticationError ||
+          error instanceof Perplexity.PermissionDeniedError ||
+          (error as { status?: number } | null)?.status === 401 ||
+          (error as { status?: number } | null)?.status === 403
+        ) {
+          throw new WebSearchKeyError("Perplexity rejected the API key.");
+        }
         if (error instanceof Perplexity.RateLimitError && attempt < MAX_RETRIES - 1) {
           const delay = Math.pow(2, attempt) * 1000 + Math.random() * 1000;
           await new Promise((resolve) => setTimeout(resolve, delay));

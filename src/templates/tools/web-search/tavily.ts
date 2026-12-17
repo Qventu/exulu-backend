@@ -2,6 +2,7 @@
 // POST https://api.tavily.com/search, Authorization: Bearer <key>; body: query,
 // time_range (day|week|month|year), include_domains[], include_answer, max_results.
 import {
+  fetchWithTimeout,
   numberedResultList,
   WebSearchKeyError,
   type WebSearchProvider,
@@ -13,7 +14,7 @@ export const tavilyProvider: WebSearchProvider = {
   label: "Tavily",
   async search({ query, recency, domains, apiKey, fetchImpl }) {
     const doFetch = fetchImpl ?? fetch;
-    const response = await doFetch("https://api.tavily.com/search", {
+    const response = await fetchWithTimeout(doFetch, "Tavily", "https://api.tavily.com/search", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify({

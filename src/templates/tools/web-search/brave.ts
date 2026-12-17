@@ -2,6 +2,7 @@
 // GET https://api.search.brave.com/res/v1/web/search, header X-Subscription-Token: <key>;
 // params q, freshness (pd|pw|pm|py), count. No domain parameter: domains go into q as `site:`.
 import {
+  fetchWithTimeout,
   numberedResultList,
   WebSearchKeyError,
   type WebSearchProvider,
@@ -20,7 +21,7 @@ export const braveProvider: WebSearchProvider = {
     const q = domains.length > 0 ? `${query} (${sites})` : query;
     const params = new URLSearchParams({ q, count: "5" });
     if (recency) params.set("freshness", FRESHNESS[recency]);
-    const response = await doFetch(`https://api.search.brave.com/res/v1/web/search?${params}`, {
+    const response = await fetchWithTimeout(doFetch, "Brave Search", `https://api.search.brave.com/res/v1/web/search?${params}`, {
       method: "GET",
       headers: { Accept: "application/json", "X-Subscription-Token": apiKey },
     });

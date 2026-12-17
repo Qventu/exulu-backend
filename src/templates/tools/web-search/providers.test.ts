@@ -86,3 +86,88 @@ describe.each([
     expect(err.message).not.toContain(KEY);
   });
 });
+
+describe.each([
+  ["tavily", tavilyProvider, "Tavily"],
+  ["brave", braveProvider, "Brave Search"],
+] as const)("%s timeout", (_n, provider, label) => {
+  it.each(["TimeoutError", "AbortError"])("a %s names the provider and passes an abort signal", async (name) => {
+    const f = jest.fn(async () => {
+      const e = new Error("The operation was aborted due to timeout");
+      e.name = name;
+      throw e;
+    }) as unknown as jest.MockedFunction<typeof fetch>;
+    const err: any = await provider.search({ query: "q", domains: [], apiKey: KEY, fetchImpl: f }).catch((e) => e);
+    expect(err.message).toBe(`${label} did not answer in time.`);
+    expect((f as any).mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("an unrelated network failure is passed on unchanged", async () => {
+    const f = jest.fn(async () => {
+      throw new Error("socket hang up");
+    }) as unknown as jest.MockedFunction<typeof fetch>;
+    const err: any = await provider.search({ query: "q", domains: [], apiKey: KEY, fetchImpl: f }).catch((e) => e);
+    expect(err.message).toBe("socket hang up");
+  });
+});
+
+describe("perplexity key rejection", () => {
+  const create = jest.fn();
+  beforeEach(() => {
+    jest.resetModules();
+    create.mockReset();
+  });
+
+  const load = () => {
+    jest.doMock("@perplexity-ai/perplexity_ai", () => {
+      class PerplexityError extends Error {}
+      class APIError extends PerplexityError {
+        status: number;
+        constructor(status: number, message: string) {
+          super(message);
+          this.status = status;
+        }
+      }
+      class AuthenticationError extends APIError {}
+      class PermissionDeniedError extends APIError {}
+      class RateLimitError extends APIError {}
+      const Perplexity: any = function () {
+        return { chat: { completions: { create } } };
+      };
+      Perplexity.AuthenticationError = AuthenticationError;
+      Perplexity.PermissionDeniedError = PermissionDeniedError;
+      Perplexity.RateLimitError = RateLimitError;
+      Perplexity.__classes = { AuthenticationError, PermissionDeniedError, APIError };
+      return { __esModule: true, default: Perplexity };
+    });
+    const Perplexity = require("@perplexity-ai/perplexity_ai").default;
+    const { perplexityProvider } = require("./perplexity");
+    const { WebSearchKeyError: KeyError } = require("./types");
+    return { Perplexity, perplexityProvider, KeyError };
+  };
+
+  it.each(["AuthenticationError", "PermissionDeniedError"])("a %s becomes a WebSearchKeyError without the key", async (cls) => {
+    const { Perplexity, perplexityProvider, KeyError } = load();
+    create.mockRejectedValue(new Perplexity.__classes[cls](401, `401 {"error":"bad key ${KEY}"}`));
+    const err: any = await perplexityProvider.search({ query: "q", domains: [], apiKey: KEY }).catch((e: any) => e);
+    expect(err).toBeInstanceOf(KeyError);
+    expect(err.message).toBe("Perplexity rejected the API key.");
+    expect(err.message).not.toContain(KEY);
+  });
+
+  it("a plain error with status 403 also becomes a WebSearchKeyError", async () => {
+    const { perplexityProvider, KeyError } = load();
+    create.mockRejectedValue(Object.assign(new Error(`403 ${KEY}`), { status: 403 }));
+    const err: any = await perplexityProvider.search({ query: "q", domains: [], apiKey: KEY }).catch((e: any) => e);
+    expect(err).toBeInstanceOf(KeyError);
+    expect(err.message).not.toContain(KEY);
+  });
+
+  it("other errors are rethrown unchanged", async () => {
+    const { perplexityProvider, KeyError } = load();
+    create.mockRejectedValue(Object.assign(new Error("500 boom"), { status: 500 }));
+    const err: any = await perplexityProvider.search({ query: "q", domains: [], apiKey: KEY }).catch((e: any) => e);
+    expect(err).not.toBeInstanceOf(KeyError);
+    expect(err.message).toBe("500 boom");
+  });
+});
