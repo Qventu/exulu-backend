@@ -1,4 +1,10 @@
-import { ACTIONS_FILE, ACTIONS_MAX_BYTES, MAX_ACTIONS } from "@EE/invoke-skills/skill-actions/schema";
+import {
+  ACTIONS_FILE,
+  ACTIONS_MAX_BYTES,
+  MAX_ACTIONS,
+  REQUEST_RESULT_DEFAULT_CHARS,
+  REQUEST_RESULT_MAX_CHARS,
+} from "@EE/invoke-skills/skill-actions/schema";
 import { ARTIFACTS_BLOCK_HEADER } from "@EE/invoke-skills/artifact-filter";
 import { MAX_FILE_BYTES, MAX_FILES } from "./authoring-limits";
 
@@ -32,7 +38,7 @@ A skill is a folder of files. The format is the standard Agent Skills format and
 ## 2. Where scripts run
 - In the session sandbox, in the same working directory as the chat's other files (the session directory). The skill's own files are in \`skills/<name>/\` below it, so address scripts as \`skills/<name>/scripts/x.py\`.
 - ${SKILL_FOLDER_READ_ONLY} ${SKILL_FOLDER_READ_ONLY_DEGRADED}
-- The sandbox is configured to allow no network access. Do not write scripts that download or call anything.
+- The sandbox is configured to allow no network access. Do not write scripts that download or call anything. To call another system, declare a request action instead (section 6): the platform sends the call itself.
 - Environment: the backend's declared secrets are removed from the environment and variables an administrator has explicitly granted to skills are added under their own name (skipped if the name is not a plain POSIX name or collides with an existing variable). The rest of the process environment passes through, so do not rely on any other variable being present or absent. Never hard-code credentials; tell the user which variable the skill expects.
 - Interpreters: \`python3\` resolves to the platform's Python virtual environment when one is available; when npm is found, globally installed npm packages can be \`require()\`d from CommonJS scripts (\`NODE_PATH\` is set; ES \`import\` ignores it). Do not assume any particular package: check with a quick import or \`npm ls -g\`, and say in SKILL.md what the skill needs.
 
@@ -100,10 +106,81 @@ args_path = os.path.join(d, "args.json")
 focus = json.load(open(args_path)).get("focus") if os.path.exists(args_path) else None
 \`\`\`
 
-## 6. Stay usable elsewhere
+## 6. Request actions: calling another system
+A request action describes one HTTPS call to another system. The platform sends it itself and adds the stored key, so no script, no sandbox and no network access are involved, and the agent never sees the key. The agent starts it with \`run_skill_action\` like any action. Put \`request\` in place of \`run\`.
+
+Keys of an action: \`description\`, \`request\` (below), \`inputs\` (text inputs only), \`result\` (optional), \`timeout_seconds\` (1-60, default 30). Keys of \`request\`: \`method\` (GET, POST, PUT, PATCH or DELETE), \`url\`, \`headers\`, \`query\` (both optional maps), \`body\` (optional) and \`changes_data\` (optional). Keys of \`result\`: \`max_chars\` (default ${REQUEST_RESULT_DEFAULT_CHARS}, maximum ${REQUEST_RESULT_MAX_CHARS}) and \`fields\`. Unknown keys are errors.
+
+- **Address.** \`url\` starts with lower-case \`https://\`; nothing else is called. The host is plain lower-case text with at least one dot: no trailing dot, no IP address, no wildcard, no \`user:password@\`, no default port written (leave out \`:443\`), no placeholder before the path, no \`#fragment\`. The path you write is the path that is called: plain ASCII, no spaces, no backslash, no \`.\` or \`..\` segments; percent-encode special characters yourself.
+- **Placeholders.** \`{{input:name}}\` is replaced by the text input \`name\` of the same action (it must be declared, as \`type: text\`). \`{{key:NAME}}\` is replaced by the stored key (variable) \`NAME\`, letters, digits and underscores, not starting with a digit. Anything else in double braces is an error. A value is inserted as text only and is never read again as a placeholder: an input in the path or in the address's query is percent-encoded, an input in a JSON body becomes a JSON string, in a header it is used as is (a line break is refused).
+- **Keys.** \`{{key:NAME}}\` is allowed only in a header value or a query value (the \`query\` map, or after \`?\` in \`url\`). Never in the path, the body, a script action or a file; never write the key itself anywhere.
+- **Headers and query.** \`headers\` and \`query\` map names to values; names contain no placeholder. The platform sets \`Host\`, \`Content-Length\`, \`Transfer-Encoding\` and \`Connection\` and refuses a \`Cookie\` header; declaring one is an error. A JSON body gets \`content-type: application/json\` unless you declare one. An input used in the path or in a header must be \`required: true\` (the default). An optional input that is absent drops its \`query:\` entry and becomes empty text in a body.
+- **Body.** A JSON structure whose string values may hold placeholders (field names may not), or one piece of text. A GET has no body.
+- **\`changes_data\`.** GET is read-only and cannot say otherwise. POST changes data unless the action says \`changes_data: false\`. PUT, PATCH and DELETE always change data. Say in the \`description\` of an action that changes data that it does.
+- **Answer.** Only JSON and \`text/*\` answers are read, at most 2 MB, and redirects are not followed. \`result.fields\` keeps only the listed parts of a JSON answer (dotted paths such as \`customer.name\`); \`result.max_chars\` cuts the text (default ${REQUEST_RESULT_DEFAULT_CHARS}, maximum ${REQUEST_RESULT_MAX_CHARS}). Only public addresses can be called.
+- **Not possible.** No sign-in flow where a person logs in, no separate key for each person, no file upload, no non-text input.
+
+Approval. A request action cannot run until it is approved. The approval covers the method, the address, every header and query entry, the body and \`changes_data\`; any change to these needs a new review. A new address needs a super admin, once per instance; a key's use needs a person whose role may manage variables; approving the skill card applies what that person may approve and the rest waits. An approved skill card reviews the actions of the version it shows.
+
+Where it runs. A read-only request action runs wherever the agent runs. One that changes data asks the person in a chat every time, and in a queued routine follows the routine's approval setting (it waits for a person, or runs if the routine approves its tools automatically). Everywhere else (test runs, the API without streaming, channels, guest pages, an agent called by another agent) it is refused.
+
+Example:
+
+\`\`\`yaml
+version: 1
+actions:
+  find_ticket:
+    description: Look up one ticket by its number.
+    inputs:
+      ticket_id:
+        type: text
+        description: The number of the ticket.
+    request:
+      method: GET
+      url: "https://api.example.com/v1/tickets/{{input:ticket_id}}"
+      headers:
+        Authorization: "Bearer {{key:EXAMPLE_API_KEY}}"
+    result:
+      max_chars: 4000
+      fields: [id, subject, status]
+  search_tickets:
+    description: Search tickets by words, optionally for one status.
+    inputs:
+      words:
+        type: text
+        description: What to search for.
+      status:
+        type: text
+        required: false
+        description: Only tickets with this status.
+    request:
+      method: GET
+      url: "https://api.example.com/v1/tickets"
+      headers:
+        Authorization: "Bearer {{key:EXAMPLE_API_KEY}}"
+      query:
+        q: "{{input:words}}"
+        status: "{{input:status}}"
+  add_comment:
+    description: Add a comment to a ticket. This changes data in the other system.
+    inputs:
+      ticket_id:
+        type: text
+      comment:
+        type: text
+    request:
+      method: POST
+      url: "https://api.example.com/v1/tickets/{{input:ticket_id}}/comments"
+      headers:
+        Authorization: "Bearer {{key:EXAMPLE_API_KEY}}"
+      body:
+        text: "{{input:comment}}"
+\`\`\`
+
+## 7. Stay usable elsewhere
 Describe in SKILL.md a manual path that works without actions (for example: read the item with the read tools and follow the same steps by hand). Other hosts ignore \`${ACTIONS_FILE}\`, and on this platform an agent may not have the action available (the agent has no sandbox or the file is invalid; an action whose knowledge base is not connected is listed but refused when called).
 
-## 7. Limits
+## 8. Limits
 - At most ${MAX_FILES} files per call to the authoring tools, each at most ${MAX_FILE_BYTES / 1024} KB; the \`${ACTIONS_FILE}\` limit is ${ACTIONS_MAX_BYTES / 1024} KB.
 - A file path is relative, at most 200 characters, with no \`..\`, empty segments or control characters.
 `;

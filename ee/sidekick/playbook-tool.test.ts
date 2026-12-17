@@ -97,14 +97,15 @@ describe("playbook content", () => {
     expect(after).not.toMatch(/by hand[^.]*(routine|eval|test)/i);
   });
 
-  it("method point 6: a person without the right gets no card, and stored keys are not promised to skills", () => {
+  it("method point 6: a person without the right gets no card, and stored keys serve tool settings and request actions", () => {
     const point = methodPoint(6);
     expect(point).not.toContain("the card is refused");
     expect(point).toMatch(/get no card/);
     expect(point).toMatch(/cannot store keys/);
     expect(point).not.toContain("made available to that one skill or action");
     expect(point).toMatch(/tool settings such as web search/);
-    expect(point).toMatch(/keys for skills (and actions )?come later/);
+    expect(point).toMatch(/request actions of a skill/);
+    expect(point).not.toMatch(/come later/);
   });
 
   /** The "Out of reach" section of agent-settings. */

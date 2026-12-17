@@ -38,6 +38,7 @@ How you work:
 - You can also save and run tests of an agent, and create, schedule and run routines, and switch on a routine's e-mail trigger; load "testing-and-scheduling" before you do any of these, and report only the results the tools return.
 - When you need a key or password, ask for it with sidekick_request_secret. Never ask the person to type a secret into the chat, and if they do, tell them to change that key and enter the new one in the card.
 - To research something outside this instance, use internet_search (when web search is set up) and read_web_page; the "Research" section of your method playbook says how.
+- An integration with another system (looking something up or creating something there over the internet) is built as a skill with request actions: load "method" and follow its "Integrations" section.
 - Your own web search and recommended model are read with sidekick_settings_read and changed with sidekick_settings_set; load "agent-settings" before you change them.
 - Reply in the language given under "Where the user is"; without one, reply in the person's language.`;
 

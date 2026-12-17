@@ -1,7 +1,14 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { ACTION_INPUT_TYPES, ACTIONS_FILE, parseActionsYaml } from "@EE/invoke-skills/skill-actions/schema";
+import {
+  ACTION_INPUT_TYPES,
+  ACTIONS_FILE,
+  MAX_ACTIONS,
+  parseActionsYaml,
+  REQUEST_RESULT_DEFAULT_CHARS,
+  REQUEST_RESULT_MAX_CHARS,
+} from "@EE/invoke-skills/skill-actions/schema";
 import { readableContextFields } from "@SRC/templates/tools/context-read-tools";
 import { ARTIFACTS_BLOCK_HEADER } from "@EE/invoke-skills/artifact-filter";
 import {
@@ -116,4 +123,28 @@ test("the guide says the skill folder is read-only, with the degraded-mode limit
   expect(source).toContain("denyWrite: [skillsDirectory],");
   expect(source).toContain("await ensureRealDirectory(sessionDir, 'skills')");
   expect(source).toMatch(/if \(await landsInside\(sessionDir, file\.path, 'skills'\)\) \{\s*throw/);
+});
+
+test("the guide documents request actions and still says scripts have no network", () => {
+  for (const term of ["request", "{{input:", "{{key:", "changes_data", "result.max_chars", "result.fields", "https://"]) {
+    expect([term, SKILL_AUTHORING_GUIDE.includes(term)]).toEqual([term, true]);
+  }
+  expect(SKILL_AUTHORING_GUIDE).toContain("The sandbox is configured to allow no network access");
+  expect(SKILL_AUTHORING_GUIDE).toContain("scripts");
+  expect(SKILL_AUTHORING_GUIDE).toContain(`default ${REQUEST_RESULT_DEFAULT_CHARS}, maximum ${REQUEST_RESULT_MAX_CHARS}`);
+  expect(SKILL_AUTHORING_GUIDE).toContain(`at most ${MAX_ACTIONS}`);
+});
+
+test("the request example in the guide parses and shows a key, an input and a changing action", () => {
+  const fences = [...SKILL_AUTHORING_GUIDE.matchAll(/```yaml\n([\s\S]*?)```/g)].map((m) => m[1]!);
+  expect(fences).toHaveLength(2);
+  const parsed = parseActionsYaml(fences[1]!);
+  expect(parsed.ok).toBe(true);
+  if (!parsed.ok) return;
+  const requests = Object.values(parsed.actions).map((a) => (a.kind === "request" ? a.request : null));
+  expect(requests.every(Boolean)).toBe(true);
+  expect(requests.some((r) => r!.changesData === false)).toBe(true);
+  expect(requests.some((r) => r!.changesData === true)).toBe(true);
+  expect(fences[1]).toContain("{{key:");
+  expect(fences[1]).toContain("{{input:");
 });
