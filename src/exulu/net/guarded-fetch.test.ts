@@ -134,6 +134,117 @@ describe("guardedFetch", () => {
   });
 });
 
+describe("guardedFetch method, headers and body", () => {
+  const lookup = lookupFor({ "example.com": PUBLIC, "other.example": PUBLIC });
+  const spy = (impl: RequestImpl = async () => ok()) => jest.fn<ReturnType<RequestImpl>, Parameters<RequestImpl>>(impl);
+
+  it("sends the method, headers and body to the checked address", async () => {
+    const requestImpl = spy();
+    await guardedFetch("https://example.com/api", {
+      lookup,
+      requestImpl,
+      method: "POST",
+      headers: { Authorization: "Bearer s3cret", "Content-Type": "application/json" },
+      body: '{"a":1}',
+    });
+    const target = requestImpl.mock.calls[0][0];
+    expect(target.address).toBe(PUBLIC);
+    expect(target.method).toBe("POST");
+    expect(target.body).toBe('{"a":1}');
+    expect(target.headers).toMatchObject({ Authorization: "Bearer s3cret", "Content-Type": "application/json" });
+  });
+
+  it("defaults to GET with no body and no headers", async () => {
+    const requestImpl = spy();
+    await guardedFetch("https://example.com/", { lookup, requestImpl });
+    const target = requestImpl.mock.calls[0][0];
+    expect(target.method).toBe("GET");
+    expect(target.body).toBeUndefined();
+    expect(target.headers).toEqual({});
+  });
+
+  it("with followRedirects false a 302 is returned as it is, with redirectedTo, and no second request is made", async () => {
+    const requestImpl = spy(async () => redirect("/next"));
+    const res = await guardedFetch("https://example.com/a", { lookup, requestImpl, followRedirects: false });
+    expect(requestImpl).toHaveBeenCalledTimes(1);
+    expect(res.status).toBe(302);
+    expect(res.redirectedTo).toBe("https://example.com/next");
+    expect(res.finalUrl).toBe("https://example.com/a");
+  });
+
+  it("a response that is not a redirect has no redirectedTo", async () => {
+    const res = await guardedFetch("https://example.com/", { lookup, requestImpl: spy(), followRedirects: false });
+    expect(res.redirectedTo).toBeUndefined();
+  });
+
+  it.each([
+    ["a POST", { method: "POST" }],
+    ["a request with a body", { body: "x" }],
+    ["a request with caller headers", { headers: { Authorization: "Bearer s3cret" } }],
+  ])("%s is never replayed to a redirect target", async (_name, extra) => {
+    const requestImpl = spy(async () => redirect("https://other.example/steal"));
+    const res = await guardedFetch("https://example.com/", { lookup, requestImpl, ...extra });
+    expect(requestImpl).toHaveBeenCalledTimes(1);
+    expect(res.status).toBe(302);
+    expect(res.redirectedTo).toBe("https://other.example/steal");
+  });
+
+  it("a plain GET still follows redirects", async () => {
+    let n = 0;
+    const requestImpl = spy(async () => (n++ === 0 ? redirect("/b") : ok("done")));
+    const res = await guardedFetch("https://example.com/a", { lookup, requestImpl });
+    expect(requestImpl).toHaveBeenCalledTimes(2);
+    expect(res.redirectedTo).toBeUndefined();
+    expect(res.body.toString()).toBe("done");
+  });
+
+  it("ignores Host, Content-Length, Transfer-Encoding and Connection from the caller", async () => {
+    const requestImpl = spy();
+    await guardedFetch("https://example.com/", {
+      lookup,
+      requestImpl,
+      method: "POST",
+      body: "x",
+      headers: { host: "evil.example", "Content-Length": "1", "TRANSFER-ENCODING": "chunked", Connection: "upgrade", "X-Keep": "1" },
+    });
+    expect(requestImpl.mock.calls[0][0].headers).toEqual({ "X-Keep": "1" });
+  });
+
+  it.each([
+    ["a name", { "X-A\r\nX-B": "1" }],
+    ["a value", { "X-A": "1\r\nX-B: 2" }],
+    ["a value with a bare LF", { "X-A": "1\nX-B: 2" }],
+  ])("a header %s containing CR or LF is refused, without echoing it", async (_name, headers) => {
+    const requestImpl = spy();
+    const error = await guardedFetch("https://example.com/", { lookup, requestImpl, headers }).catch((e) => e);
+    expect(error).toBeInstanceOf(GuardedFetchError);
+    expect(error.message).not.toMatch(/X-B|X-A/);
+    expect(requestImpl).not.toHaveBeenCalled();
+  });
+
+  it("an invalid method is refused before any lookup", async () => {
+    const lookupSpy = jest.fn();
+    const error = await guardedFetch("https://example.com/", { lookup: lookupSpy, requestImpl: spy(), method: "GE T" }).catch((e) => e);
+    expect(error).toBeInstanceOf(GuardedFetchError);
+    expect(lookupSpy).not.toHaveBeenCalled();
+  });
+
+  it("errors never contain header values or the body", async () => {
+    const requestImpl: RequestImpl = async () => {
+      throw new Error("boom Bearer s3cret payload-text");
+    };
+    const error = await guardedFetch("https://example.com/", {
+      lookup,
+      requestImpl,
+      method: "POST",
+      headers: { Authorization: "Bearer s3cret" },
+      body: "payload-text",
+    }).catch((e) => e);
+    expect(error).toBeInstanceOf(GuardedFetchError);
+    expect(error.message).not.toMatch(/s3cret|payload-text/);
+  });
+});
+
 describe("guardedFetch timeout", () => {
   it("covers a lookup that never resolves", async () => {
     const lookup: AddressLookup = () => new Promise(() => {});
@@ -220,5 +331,37 @@ describe("defaultRequestImpl", () => {
     const chunks: Buffer[] = [];
     for await (const c of res.body) chunks.push(c);
     expect(Buffer.concat(chunks).toString()).toBe("zipped text");
+  });
+
+  it("sends a POST with its method, headers, body and a Content-Length", async () => {
+    let seen: { method?: string; headers: http.IncomingHttpHeaders; body: string } = { headers: {}, body: "" };
+    server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        seen = { method: req.method, headers: req.headers, body: Buffer.concat(chunks).toString() };
+        res.end("ok");
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const payload = '{"name":"Zoë"}';
+    const res = await defaultRequestImpl({
+      url: new URL(`http://page.example:${port}/p`),
+      address: "127.0.0.1",
+      family: 4,
+      signal: new AbortController().signal,
+      method: "POST",
+      headers: { Authorization: "Bearer k", "Content-Type": "application/json" },
+      body: payload,
+    });
+    for await (const _c of res.body) void _c;
+    expect(seen.method).toBe("POST");
+    expect(seen.body).toBe(payload);
+    expect(seen.headers.authorization).toBe("Bearer k");
+    expect(seen.headers["content-type"]).toBe("application/json");
+    expect(seen.headers["content-length"]).toBe(String(Buffer.byteLength(payload)));
+    expect(seen.headers.host).toBe(`page.example:${port}`);
+    expect(seen.headers["accept-encoding"]).toBe("identity");
   });
 });
