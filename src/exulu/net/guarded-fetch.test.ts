@@ -134,6 +134,45 @@ describe("guardedFetch", () => {
   });
 });
 
+describe("guardedFetch timeout", () => {
+  it("covers a lookup that never resolves", async () => {
+    const lookup: AddressLookup = () => new Promise(() => {});
+    const error = await guardedFetch("https://example.com/", { lookup, requestImpl: jest.fn(), timeoutMs: 50 }).catch((e) => e);
+    expect(error).toBeInstanceOf(GuardedFetchError);
+    expect(error.message).toMatch(/too long/i);
+  });
+
+  it("covers a requestImpl that ignores the signal", async () => {
+    const requestImpl: RequestImpl = () => new Promise(() => {});
+    const error = await guardedFetch("https://example.com/", { lookup: lookupFor({ "example.com": PUBLIC }), requestImpl, timeoutMs: 50 }).catch((e) => e);
+    expect(error).toBeInstanceOf(GuardedFetchError);
+  });
+
+  it("covers a compressed body that stalls after the gzip header", async () => {
+    const { gzipSync } = await import("node:zlib");
+    const server = http.createServer((_req, res) => {
+      res.setHeader("content-encoding", "gzip");
+      res.write(gzipSync("some text").subarray(0, 4));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const error = await Promise.race([
+        guardedFetch(`http://page.example:${port}/`, {
+          lookup: lookupFor({ "page.example": PUBLIC }),
+          requestImpl: (target) => defaultRequestImpl({ ...target, address: "127.0.0.1" }),
+          timeoutMs: 200,
+        }).catch((e) => e),
+        new Promise((resolve) => setTimeout(() => resolve("HUNG"), 2000)),
+      ]);
+      expect(error).toBeInstanceOf(GuardedFetchError);
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
 describe("defaultRequestImpl", () => {
   let server: http.Server;
   afterEach(async () => {

@@ -1,7 +1,8 @@
 import http from "node:http";
 import https from "node:https";
 import zlib from "node:zlib";
-import { BlockedAddressError, resolvePublicAddress, type AddressLookup } from "./public-address";
+import { pipeline } from "node:stream";
+import { ADDRESS_NOT_FOUND_MESSAGE, BlockedAddressError, resolvePublicAddress, type AddressLookup } from "./public-address";
 
 export type GuardedResponse = {
   finalUrl: string;
@@ -40,6 +41,7 @@ export const defaultRequestImpl: RequestImpl = ({ url, address, family, signal }
       {
         method: "GET",
         signal,
+        agent: false, // no pooled sockets: each request connects to the checked address
         headers: { "User-Agent": USER_AGENT, Accept: "text/html,text/plain;q=0.9,*/*;q=0.1", "Accept-Encoding": "identity" },
         // Pin the connection to the checked address so a second DNS answer cannot be used.
         lookup: (_host, options, callback) => {
@@ -57,9 +59,16 @@ export const defaultRequestImpl: RequestImpl = ({ url, address, family, signal }
         }
         const encoding = (headers["content-encoding"] ?? "").trim().toLowerCase();
         let stream: AsyncIterable<Buffer> = res;
-        if (encoding === "gzip" || encoding === "x-gzip") stream = res.pipe(zlib.createGunzip());
-        else if (encoding === "deflate") stream = res.pipe(zlib.createInflate());
-        else if (encoding === "br") stream = res.pipe(zlib.createBrotliDecompress());
+        const decoder =
+          encoding === "gzip" || encoding === "x-gzip" ? zlib.createGunzip()
+          : encoding === "deflate" ? zlib.createInflate()
+          : encoding === "br" ? zlib.createBrotliDecompress()
+          : undefined;
+        if (decoder) {
+          // pipeline (not pipe) so a destroyed or aborted response also ends the decoder
+          pipeline(res, decoder, () => {});
+          stream = decoder;
+        }
         resolve({ status: res.statusCode ?? 0, headers, body: stream });
       },
     );
@@ -107,6 +116,12 @@ export const guardedFetch = async (
   const requestImpl = opts.requestImpl ?? defaultRequestImpl;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  // Rejects when the whole-call timeout fires, whatever the awaited work is doing.
+  const timedOut = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener("abort", () => reject(new Error("timeout")), { once: true });
+  });
+  timedOut.catch(() => {});
+  const bounded = <T>(work: Promise<T>): Promise<T> => Promise.race([work, timedOut]);
 
   const parse = (text: string): URL => {
     let parsed: URL;
@@ -127,8 +142,8 @@ export const guardedFetch = async (
   try {
     let current = parse(url);
     for (let hops = 0; ; hops++) {
-      const target = await resolvePublicAddress(current.hostname, opts.lookup);
-      const response = await requestImpl({ url: current, address: target.address, family: target.family, signal: controller.signal });
+      const target = await bounded(resolvePublicAddress(current.hostname, opts.lookup));
+      const response = await bounded(requestImpl({ url: current, address: target.address, family: target.family, signal: controller.signal }));
       const location = response.headers["location"];
       if (REDIRECT_STATUSES.has(response.status) && location) {
         await discard(response.body);
@@ -141,7 +156,7 @@ export const guardedFetch = async (
         }
         continue;
       }
-      const { body, truncated } = await readCapped(response.body, maxBytes);
+      const { body, truncated } = await bounded(readCapped(response.body, maxBytes));
       return {
         finalUrl: current.toString(),
         status: response.status,
@@ -153,7 +168,7 @@ export const guardedFetch = async (
   } catch (error) {
     if (error instanceof BlockedAddressError || error instanceof GuardedFetchError) throw error;
     if (controller.signal.aborted) throw new GuardedFetchError("The page took too long to respond.");
-    if (error instanceof Error && error.message === "The address of this page could not be found.") {
+    if (error instanceof Error && error.message === ADDRESS_NOT_FOUND_MESSAGE) {
       throw new GuardedFetchError(error.message);
     }
     throw new GuardedFetchError("The page could not be loaded.");

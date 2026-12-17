@@ -1,6 +1,8 @@
 import { BlockList, isIP } from "node:net";
 import { promises as dns } from "node:dns";
 
+export const ADDRESS_NOT_FOUND_MESSAGE = "The address of this page could not be found.";
+
 export class BlockedAddressError extends Error {
   constructor() {
     super("This address is not on the public internet and cannot be read.");
@@ -95,9 +97,9 @@ export const resolvePublicAddress = async (
   try {
     answers = await lookup(name);
   } catch {
-    throw new Error("The address of this page could not be found.");
+    throw new Error(ADDRESS_NOT_FOUND_MESSAGE);
   }
-  if (!answers.length) throw new Error("The address of this page could not be found.");
+  if (!answers.length) throw new Error(ADDRESS_NOT_FOUND_MESSAGE);
   // Every answer must be public: a name that also points inside is refused outright.
   if (!answers.every((a) => isPublicAddress(a.address))) throw new BlockedAddressError();
   return answers[0] as { address: string; family: 4 | 6 };
