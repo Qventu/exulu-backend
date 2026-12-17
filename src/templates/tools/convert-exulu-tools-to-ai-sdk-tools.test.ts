@@ -1045,7 +1045,8 @@ describe("tool config hydration leaves the agent's entries untouched", () => {
     for await (const _chunk of tools[key]!.execute({ query: "q" }, { toolCallId: "c1", messages: [] })) {
       /* drain */
     }
-    expect(seen?.perplexity_api_key).toBe("secret-key");
+    expect(seen?.api_key).toBe("secret-key");
+    expect(seen?.provider).toBe("perplexity");
     for (const entry of agent.tools ?? []) {
       for (const row of entry.config) expect(row).not.toHaveProperty("value");
     }
