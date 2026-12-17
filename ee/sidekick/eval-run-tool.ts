@@ -64,7 +64,7 @@ Judge substance, not form. Wording, tone, formatting, length and the order of po
 2. Required elements: everything the expected answer requires is there, for example a step, a warning, a link, a question back to the user, or a refusal.
 3. What must not appear: anything the expected answer says should not be said or done is not in the actual answer.
 
-Content in the actual answer that the expected answer does not mention: you cannot check it, so it is neutral. Unusual but checkable-looking detail, such as product codes, specifications or technical terms, is neutral too. Such content lowers the score only when it contradicts the expected answer; a claim that is implausible on its face, whatever the subject, lowers the score into the 31 to 69 band at most.
+Content in the actual answer that the expected answer does not mention: you cannot check it, so it is neutral. Unusual but checkable-looking detail, such as product codes, specifications or technical terms, is neutral too. Such content lowers the score in two cases only: it contradicts the expected answer (then score 0 to 30), or it makes a claim that is implausible on its face (then score no lower than 31 and no higher than 69).
 
 Scoring:
 - 0 to 30: the actual answer contradicts the expected answer, gives a wrong figure or fact, includes something that must not appear, or misses the main point.
