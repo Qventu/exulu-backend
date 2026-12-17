@@ -63,6 +63,8 @@ describe("skillRequestReview", () => {
     const out = await resolver()(null, { actionsYaml: YAML }, { db: makeDb(rows()), user: { id: 7, role: { variables: "read" } } });
     expect(out.actions[0]).toMatchObject({ action: "lookup", host: "api.example.com", hostApproved: false });
     expect(out.actions[0].fingerprint).toMatch(/\S+/);
+    expect(out.actions[0].path).toBe("/v1/items");
+    expect(out.actions[0].description).toEqual(expect.any(String));
     expect(out.actions[0].keys).toEqual([{ name: "EXAMPLE_TOKEN", granted: false, stored: true }]);
     expect(out.approver).toEqual({ hosts: false, keys: false });
     expect(JSON.stringify(out)).not.toContain("sekret-value");

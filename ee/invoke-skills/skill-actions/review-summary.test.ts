@@ -50,6 +50,7 @@ describe("buildRequestReview", () => {
     const review = await buildRequestReview(db, { actionsYaml: YAML, user: superAdmin });
     expect(review).not.toBeNull();
     expect(review!.approver).toEqual({ hosts: true, keys: true });
+    expect(review!.actions[0]).toMatchObject({ description: "Look something up", path: "/v1/items" });
     expect(review!.actions[0]!.fingerprint).toBe(fingerprintRequest((parseActionsYaml(YAML) as any).actions.lookup.request));
     expect(review!.actions[0]).toMatchObject({
       action: "lookup",
@@ -87,6 +88,13 @@ describe("buildRequestReview", () => {
     const review = await buildRequestReview(db, { skillId: "s1", user: user(), store });
     expect(store.head).toHaveBeenCalledWith("skills/s1/v3/actions.yaml");
     expect(review!.actions).toHaveLength(1);
+  });
+
+  it("shows the path as written, placeholders unrendered", async () => {
+    const yaml = YAML.replace("/v1/items", "/v1/items/{{input:id}}").replace("actions:\n  lookup:", "actions:\n  lookup:\n    inputs:\n      id:\n        type: text");
+    const db = makeDb({ variables: [], platform_configurations: [approvedHosts] });
+    const review = await buildRequestReview(db, { actionsYaml: yaml, user: superAdmin });
+    expect(review!.actions[0]!.path).toBe("/v1/items/{{input:id}}");
   });
 
   it("is null without request actions, for an invalid file and for an unknown skill", async () => {

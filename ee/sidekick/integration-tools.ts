@@ -26,6 +26,7 @@ import { fingerprintRequest } from "@EE/invoke-skills/skill-actions/request";
 import type { guardedFetch } from "@SRC/exulu/net/guarded-fetch";
 import { sendRequestAction, type SkillRequestAuditEvent } from "@EE/invoke-skills/skill-actions/request-sender";
 import {
+  displayFields,
   evaluateDefinitions,
   reviewSentences,
   summarizeReview,
@@ -229,7 +230,7 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
         if (after.some((a) => grants(a) > grants(was(a)))) changed.push("keys");
         if (after.some((a) => a.definitionApproved && !was(a)?.definitionApproved)) changed.push("definitions");
         const review = summarizeReview(
-          after.map((a) => ({ ...a, fingerprint: fingerprintRequest(defs[a.action]!) })),
+          after.map((a) => ({ ...a, ...displayFields(defs[a.action]!, requests[a.action]?.description ?? "") })),
           user,
         ) as RequestReview<FingerprintedAction>;
         const sentences = reviewSentences(review);

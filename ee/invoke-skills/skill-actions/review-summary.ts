@@ -19,8 +19,22 @@ import { loadRequestActions, type SkillFileStore } from "./load";
 import { fingerprintRequest, requestKeyNames } from "./request";
 import { parseActionsYaml, type RequestDefinition, type SkillAction } from "./schema";
 
-/** An action's state with the fingerprint of the definition it was evaluated from. */
-export type FingerprintedAction = ActionState & { fingerprint: string };
+/**
+ * An action's state with what a card needs to show it: the fingerprint of the definition it
+ * was evaluated from, the author's description and the URL's path as written (placeholders
+ * unrendered, no query string). A key value can be in none of them.
+ */
+export type FingerprintedAction = ActionState & { fingerprint: string; description: string; path: string };
+
+/** The display fields of one action; `description` is the author's text from actions.yaml. */
+export const displayFields = (
+  def: RequestDefinition,
+  description: string,
+): { fingerprint: string; description: string; path: string } => ({
+  fingerprint: fingerprintRequest(def),
+  description,
+  path: /^https:\/\/[^/?#]*([^?#]*)/.exec(def.url)?.[1] || "/",
+});
 
 export type RequestReview<A extends ActionState = ActionState> = {
   actions: A[];
@@ -90,18 +104,23 @@ export const buildRequestReview = async (
   if (input.skillId && !skill) return null;
   const approvals = parseApprovals(input.approvals ?? skill?.request_approvals);
   let defs: Record<string, RequestDefinition> = {};
+  const descriptions: Record<string, string> = {};
   if (input.actionsYaml !== undefined) {
     const parsed = parseActionsYaml(input.actionsYaml);
     if (!parsed.ok) return null;
     defs = requestDefinitions(parsed.actions);
+    for (const [n, a] of Object.entries(parsed.actions)) if (a.kind === "request") descriptions[n] = a.description;
   } else if (skill && input.store) {
     const loaded = await loadRequestActions([skill], input.store);
     const entry = loaded[skill.name];
-    if (entry) defs = Object.fromEntries(Object.entries(entry.actions).map(([n, a]) => [n, a.request]));
+    if (entry) {
+      defs = Object.fromEntries(Object.entries(entry.actions).map(([n, a]) => [n, a.request]));
+      for (const [n, a] of Object.entries(entry.actions)) descriptions[n] = a.description;
+    }
   }
   const states = await evaluateDefinitions(db, defs, approvals);
   return summarizeReview(
-    states.map((a) => ({ ...a, fingerprint: fingerprintRequest(defs[a.action]!) })),
+    states.map((a) => ({ ...a, ...displayFields(defs[a.action]!, descriptions[a.action] ?? "") })),
     input.user,
   );
 };
