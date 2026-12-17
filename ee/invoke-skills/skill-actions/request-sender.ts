@@ -69,6 +69,8 @@ const literalFormsOf = (secret: string): string[] => {
       b64url,
       b64url + "=".repeat((4 - (b64url.length % 4)) % 4),
       ...jsonEscapedForms(secret),
+      // form encoding (space as +) is a literal form even when it holds no %XX
+      new URLSearchParams({ k: secret }).toString().slice(2),
     ]),
   ].filter((f) => f.length > 0);
 };
@@ -297,7 +299,7 @@ export const sendRequestAction = async (input: {
 
       // 4. Send
       meta.method = rendered.method;
-        let response;
+      let response;
       try {
         response = await (input.fetchImpl ?? guardedFetch)(rendered.url, {
           method: rendered.method,

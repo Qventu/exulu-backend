@@ -272,6 +272,11 @@ describe("sendRequestAction", () => {
     expect(out.text).toBe("[key removed] | [key removed]");
   });
 
+  it("a key with spaces is removed in its form-encoded spelling", () => {
+    const out = shapeAnswer(Buffer.from("x a+b+c y"), "text/plain", { maxChars: 100 }, ["a b c"]);
+    expect(out.text).toBe("x [key removed] y");
+  });
+
   it("every refusal is audited with its reason and nothing else", async () => {
     const cases: [World, string][] = [
       [{ hosts: [] }, "waiting"],
