@@ -101,9 +101,7 @@ describe("renderRequest", () => {
 
   test("an input cannot move the request to another host or climb the path", () => {
     const d = def({ url: "https://api.example.com/v1/{{input:id}}" });
-    for (const id of ["..", ".", "%2e%2e"]) {
-      // "%2e%2e" is encoded to %252e%252e, harmless; only literal dot segments are refused
-      if (id === "%2e%2e") continue;
+    for (const id of ["..", "."]) {
       expect(() => renderRequest(d, { id }, {})).toThrow(RequestTemplateError);
     }
     for (const id of ["../../admin", "@evil.com", "%2e%2e", "\\..\\x", "a/../b"]) {
@@ -135,7 +133,7 @@ describe("renderRequest", () => {
     expect(() => renderRequest(def(), { id: "" }, {})).toThrow(RequestTemplateError);
     expect(() =>
       renderRequest(def({ url: "https://api.example.com/users/{{input:id}}/posts" }), { id: "" }, {}),
-    ).toThrow(/path/);
+    ).toThrow(new RequestTemplateError('the input "id" is empty and is used in the url path'));
   });
 
   test("absent optional inputs: query entry dropped, URL query and text body empty, JSON string empty", () => {
@@ -149,6 +147,10 @@ describe("renderRequest", () => {
     expect(r.url).toBe("https://api.example.com/x?u=&k=1&b=fixed");
     expect(JSON.parse(r.body!)).toEqual({ s: "v ", n: 1 });
     expect(renderRequest(def({ method: "POST", body: "t={{input:note}}", url: "https://a.example.com/x" }), {}, {}, ["note"]).body).toBe("t=");
+    // an absent optional input in a header is refused, not sent empty
+    expect(() => renderRequest(def({ url: "https://a.example.com/x", headers: { "If-Match": "{{input:note}}" } }), {}, {}, ["note"])).toThrow(
+      new RequestTemplateError('the header "If-Match" uses the optional input "note", which is absent'),
+    );
     // given (even empty) is kept
     expect(renderRequest(d, { note: "" }, {}, ["note"]).url).toBe("https://api.example.com/x?u=&k=1&a=&b=fixed&c=pre-");
   });
@@ -184,6 +186,12 @@ describe("renderRequest", () => {
     expect(err).toBeInstanceOf(RequestTemplateError);
     expect(err.message).not.toContain("topsecret");
     expect(err.message).not.toContain("99999");
+  });
+
+  test("a written url with a backslash, tab, newline or space is refused at render time", () => {
+    for (const url of ["https://api.example.com/v1/..\\admin", "https://api.example.com/v1/.\t./admin", "https://api.example.com/v1/.\n./a", "https://api.example.com/v1/a b"]) {
+      expect(() => renderRequest(def({ url }), { id: "1" }, {})).toThrow(RequestTemplateError);
+    }
   });
 
   test("an unknown {{...}} is refused", () => {

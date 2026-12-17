@@ -156,6 +156,13 @@ const validateRequest = (a: RawAction, request: NonNullable<RawAction["request"]
         ctx.addIssue({ code: "custom", path, message: `{{key:${p.name}}} is not allowed in ${where}` });
       } else if (p.kind === "input") {
         const input = Object.hasOwn(a.inputs, p.name) ? a.inputs[p.name] : undefined;
+        if (input && input.type === "text" && where === "a header value" && input.required === false) {
+          ctx.addIssue({
+            code: "custom",
+            path,
+            message: `{{input:${p.name}}} is used in a header, so the input must be required`,
+          });
+        }
         if (input && input.type === "text" && where === "the url path" && input.required === false) {
           ctx.addIssue({
             code: "custom",
@@ -177,7 +184,13 @@ const validateRequest = (a: RawAction, request: NonNullable<RawAction["request"]
   // URL: https, literal scheme + host + port, no credentials, no wildcard, no IP literal.
   const url = request.url;
   const m = /^(https:)\/\/([^/?#]*)/.exec(url);
-  if (!m) {
+  if (/[^\x21-\x7e]/.test(url) || url.includes("\\")) {
+    ctx.addIssue({
+      code: "custom",
+      path: at("url"),
+      message: "must be plain ASCII without spaces, backslashes or control characters",
+    });
+  } else if (!m) {
     ctx.addIssue({ code: "custom", path: at("url"), message: "must start with https:// and name a host" });
   } else if (m[2] === "") {
     ctx.addIssue({ code: "custom", path: at("url"), message: "must name a host" });
@@ -199,7 +212,14 @@ const validateRequest = (a: RawAction, request: NonNullable<RawAction["request"]
     let parsed: URL | null = null;
     try {
       parsed = new URL(url.replace(/\{\{[^{}]*\}\}/g, "x"));
-      if (parsed.host !== m[2]) throw new Error("host differs");
+      if (parsed.host !== m[2]) {
+        ctx.addIssue({
+          code: "custom",
+          path: at("url"),
+          message: m[2]!.endsWith(":443") ? "leave out the default port :443" : "the host is not written in its plain form",
+        });
+        parsed = null;
+      }
     } catch {
       ctx.addIssue({ code: "custom", path: at("url"), message: "is not a valid address" });
     }
@@ -213,6 +233,9 @@ const validateRequest = (a: RawAction, request: NonNullable<RawAction["request"]
         const rest = url.slice(m[0].length);
         const q = rest.indexOf("?");
         const pathPart = q < 0 ? rest : rest.slice(0, q);
+        if (parsed.pathname !== (pathPart.replace(/\{\{[^{}]*\}\}/g, "x") || "/")) {
+          ctx.addIssue({ code: "custom", path: at("url"), message: "the url path is not written in its plain form (dot segments or characters the parser rewrites)" });
+        }
         if (pathPart.split("/").some((seg) => /^(\.|%2e){1,2}$/i.test(seg))) {
           ctx.addIssue({ code: "custom", path: at("url"), message: 'the url path must not contain "." or ".." segments' });
         }

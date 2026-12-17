@@ -157,6 +157,11 @@ describe("request actions", () => {
     ["single-label host", "https://localhost/x"],
     ["literal dot-dot segment", "https://api.example.com/v1/../admin"],
     ["literal encoded dot-dot segment", "https://api.example.com/v1/%2e%2E/admin"],
+    ["backslash turns into a slash (..\\)", "https://api.example.com/v1/..\\admin"],
+    ["tab inside a dot segment", "https://api.example.com/v1/.\t./admin"],
+    ["newline inside a dot segment", "https://api.example.com/v1/.\n./a"],
+    ["space in the path", "https://api.example.com/v1/a b"],
+    ["quote in the path (normalised by the parser)", "https://api.example.com/v1/a\"b"],
     ["literal dot segment", "https://api.example.com/v1/./x"],
     ["placeholder in a URL query name", "https://api.example.com/x?{{input:email}}=1"],
   ])("refuses the URL: %s", (_n, url) => {
@@ -169,6 +174,17 @@ describe("request actions", () => {
     expect(
       parseReq(REQ("      query:\n        e: \"{{input:email}}\"\n", { inputs: opt, url: "https://api.example.com/x" })).kind,
     ).toBe("request");
+  });
+
+  test("an explicit default port gets its own message", () => {
+    const r = parseActionsYaml(REQ("", { url: "https://api.example.com:443/x" }));
+    expect(!r.ok && r.error).toContain("leave out the default port :443");
+  });
+
+  test("an optional input in a header value is refused", () => {
+    const opt = "      email: { type: text, required: false }";
+    expect(parseReq(REQ('      headers:\n        If-Match: "{{input:email}}"\n', { inputs: opt, url: "https://api.example.com/x" })).ok).toBe(false);
+    expect(parseReq(REQ('      headers:\n        If-Match: "{{input:email}}"\n', { url: "https://api.example.com/x" })).kind).toBe("request");
   });
 
   test("a GET with a body is refused", () => {

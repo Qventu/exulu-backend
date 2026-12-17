@@ -60,12 +60,20 @@ const RENDER_AUTHORITY = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:\d{1,5})?$/;
 
 /** scheme+authority, path template and query template of a request URL. */
 const splitUrl = (url: string) => {
+  if (/[^\x21-\x7e]/.test(url) || url.includes("\\")) {
+    throw new RequestTemplateError("the url must be plain ASCII without spaces, backslashes or control characters");
+  }
   const m = /^https:\/\/([^/?#]*)([^?#]*)(?:\?([^#]*))?$/.exec(url);
   if (!m) throw new RequestTemplateError("the url must be https and must not contain a fragment");
   const authority = m[1]!;
   if (authority.includes("{{")) throw new RequestTemplateError("the url must not contain a placeholder before the path");
   if (!RENDER_AUTHORITY.test(authority)) throw new RequestTemplateError("the url must name a plain dotted host name");
-  return { authority, path: m[2] || "/", query: m[3] };
+  const path = m[2] || "/";
+  // The parser must read the written path as written (no dot segments or other rewriting).
+  if (urlOf(`https://${authority}${path}`.replace(PLACEHOLDER, "x")).pathname !== path.replace(PLACEHOLDER, "x")) {
+    throw new RequestTemplateError("the url path is not written in its plain form");
+  }
+  return { authority, path, query: m[3] };
 };
 
 const urlOf = (template: string): URL => {
@@ -204,6 +212,11 @@ export const renderRequest = (
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(def.headers)) {
     if (name.includes("{{")) throw new RequestTemplateError("a header name must not contain a placeholder");
+    for (const p of placeholdersOf(value)) {
+      if (p.kind === "input" && absentOptional(p.name)) {
+        throw new RequestTemplateError(`the header "${name}" uses the optional input "${p.name}", which is absent`);
+      }
+    }
     const rendered = raw(value);
     if (/[^\t\x20-\x7e\x80-\xff]/.test(rendered)) {
       throw new RequestTemplateError(`the value of the header "${name}" contains a character that is not allowed`);
