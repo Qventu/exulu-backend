@@ -91,13 +91,27 @@ export const loadSkillActions = (
   return result;
 };
 
-export const describeActions = (loaded: LoadedSkillActions): string => {
+/**
+ * What an action that changes data in another system does this turn, as the end of a
+ * sentence ("… changes data and <phrase>"). The mode is the turn's ChangingActions
+ * (tool.ts): "ask" asks the person first, "auto" (a routine set to approve its tools)
+ * runs without asking, "refuse" (nobody can approve) cannot run.
+ */
+export const changingActionPhrase = (mode: "ask" | "auto" | "refuse"): string =>
+  mode === "ask"
+    ? "asks the person first"
+    : mode === "auto"
+      ? "runs without asking in this routine"
+      : "cannot run here because nobody can approve it";
+
+/** The actions as the run_skill_action description lists them; `mode` is the turn's ChangingActions. */
+export const describeActions = (loaded: LoadedSkillActions, mode: "ask" | "auto" | "refuse" = "refuse"): string => {
   const lines: string[] = [];
   for (const [skill, { actions }] of Object.entries(loaded.bySkill)) {
     for (const [actionName, action] of Object.entries(actions)) {
       const kind =
         action.kind === "request"
-          ? ` (a request to another system; ${action.request.changesData ? "changes data, so the person is asked first" : "changes nothing"})`
+          ? ` (a request to another system; ${action.request.changesData ? `changes data and ${changingActionPhrase(mode)}` : "changes nothing"})`
           : "";
       lines.push(`${skill} / ${actionName} — ${action.description}${kind}`);
       for (const [inputName, input] of Object.entries(action.inputs)) {

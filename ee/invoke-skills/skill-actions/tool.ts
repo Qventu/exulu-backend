@@ -14,6 +14,7 @@ import { ACTION_INPUTS_DIR, splitArtifactsBlock } from "../artifact-filter";
 import type { SessionSandboxHandle } from "../create-sandbox";
 import { ensureRealDirectory, removeEntryInside, writeFileInside } from "../safe-fs";
 import {
+  changingActionPhrase,
   describeActions,
   type LoadedRequestActions,
   type LoadedSkillActions,
@@ -60,6 +61,17 @@ export const changingActionsForChat = (
   req: { headers?: Record<string, unknown> } | undefined,
   user: { id?: unknown } | null | undefined,
 ): ChangingActions => (treatAsGuest(req, user) ? "refuse" : "ask");
+
+/**
+ * The mode a turn really has: the caller's choice, "refuse" when none was passed, and
+ * "refuse" for "ask" on a guest request or without a user (nobody there can approve).
+ * The converter gives the tool this mode and the system prompt describes it.
+ */
+export const effectiveChangingActions = (
+  mode: ChangingActions | undefined,
+  req: { headers?: Record<string, unknown> } | undefined,
+  user: { id?: unknown } | null | undefined,
+): ChangingActions => (mode === "ask" && treatAsGuest(req, user) ? "refuse" : (mode ?? "refuse"));
 
 /** A routine run: unattended changes only by its own setting; asking only where the run can wait for the answer. */
 export const changingActionsForRoutine = (p: {
@@ -243,7 +255,7 @@ export const createRunSkillActionTool = (deps: {
 
   const REQUEST_SENTENCE =
     "A request action sends one request to another system and returns its status and answer; " +
-    "an action that changes data there asks the person before each call. ";
+    `an action that changes data there ${changingActionPhrase(changingActions)}. `;
   const description = handle
     ? "Run a declared action of a skill. The platform reads the knowledge-base items the action needs " +
       "with the current user's rights, hands them to the skill's script as files, runs the script in the " +
@@ -252,12 +264,12 @@ export const createRunSkillActionTool = (deps: {
       "Pass ids, filters and text only in `inputs`. Item inputs take an id string or { external_id }; " +
       `items inputs take { where?, limit? } (default ${ITEMS_DEFAULT_LIMIT}, max ${ITEMS_MAX_LIMIT}); ` +
       `text inputs take a string (max ${TEXT_MAX_CHARS} characters). Available actions:\n` +
-      describeActions(loaded)
+      describeActions(loaded, changingActions)
     : "Run a declared action of a skill. " +
       REQUEST_SENTENCE +
       `Pass the action's inputs by name in \`inputs\`; each takes a string (max ${TEXT_MAX_CHARS} characters). ` +
       "Available actions:\n" +
-      describeActions(loaded);
+      describeActions(loaded, changingActions);
 
   /** The stored request action this input names, if it names one. Own properties only. */
   const requestActionOf = (input: unknown): RequestAction | undefined => {

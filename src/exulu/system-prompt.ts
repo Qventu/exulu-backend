@@ -1,5 +1,5 @@
 import type { ExuluSkill } from "@EXULU_TYPES/skill";
-import type { LoadedRequestActions } from "@EE/invoke-skills/skill-actions/load";
+import { changingActionPhrase, type LoadedRequestActions } from "@EE/invoke-skills/skill-actions/load";
 
 /**
  * The chat system prompt, built only from content that is stable across the turns of a
@@ -92,12 +92,14 @@ export function skillsBlockFor(p: {
     requestActions: LoadedRequestActions;
     /** Some skill's actions.yaml could not be read from storage this turn. */
     actionsUnavailable?: boolean;
+    /** What an action that changes data does this turn (ChangingActions); absent = "refuse", as the tool. */
+    changingActions?: "ask" | "auto" | "refuse";
 }): string | undefined {
     if (!p.skills.length) return undefined;
     const block =
         p.hasFileTools || Object.keys(p.requestActions).length === 0
             ? buildSkillsBlock(p.skills)
-            : buildRequestActionsSkillsBlock(p.skills, p.requestActions);
+            : buildRequestActionsSkillsBlock(p.skills, p.requestActions, p.changingActions ?? "refuse");
     return p.actionsUnavailable ? `${block}\n        ${SKILL_ACTIONS_UNAVAILABLE}\n      ` : block;
 }
 
@@ -111,6 +113,7 @@ export function agentHasFileTools(tools: Record<string, unknown>): boolean {
 function buildRequestActionsSkillsBlock(
     skills: Pick<ExuluSkill, "name" | "description">[],
     requestActions: LoadedRequestActions,
+    changingActions: "ask" | "auto" | "refuse",
 ): string {
     const lines: string[] = [];
     for (const skill of skills) {
@@ -137,7 +140,7 @@ function buildRequestActionsSkillsBlock(
         run its actions: call the run_skill_action tool with the skill's name, the action's name
         and the action's inputs (all text), as listed below. An action sends one request to another
         system and returns its answer. An action marked "(changes data)" changes data in that
-        system; the person is asked to approve each such call before it runs.
+        system and ${changingActionPhrase(changingActions)}.
 
         Available skills and their actions:
 ${lines.join("\n")}

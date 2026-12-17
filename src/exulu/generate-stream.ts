@@ -44,7 +44,7 @@ import { extractDocument } from "./attachment-text";
 import { credentialGuardrailBlock } from "./auth/guardrail";
 import { APPROVAL_GUARDRAIL, CONTEXT_CITATION_BLOCK, WEB_CITATION_BLOCK, agentHasFileTools, buildSessionFilesIntro, buildSystemPrompt, skillsBlockFor } from "./system-prompt";
 import { loadTurnRequestActions } from "@EE/invoke-skills/skill-actions/load";
-import { RUN_SKILL_ACTION_TOOL_ID, type ChangingActions } from "@EE/invoke-skills/skill-actions/tool";
+import { effectiveChangingActions, RUN_SKILL_ACTION_TOOL_ID, type ChangingActions } from "@EE/invoke-skills/skill-actions/tool";
 import { attachTurnContext, buildTurnContext, withTurnContext } from "./turn-context";
 import { convertExuluToolsToAiSdkTools } from "@SRC/templates/tools/convert-exulu-tools-to-ai-sdk-tools.ts";
 import type { Request } from "express";
@@ -1090,6 +1090,8 @@ export const generateStream = async ({
         hasFileTools: agentHasFileTools(tools),
         requestActions: RUN_SKILL_ACTION_TOOL_ID in tools ? turnRequestActions.actions : {},
         actionsUnavailable: turnRequestActions.unreadable.length > 0,
+        // The same mode the converter gave run_skill_action, so the prompt says what it does.
+        changingActions: effectiveChangingActions(changingActions, req as any, user),
     });
 
     // Citation gate: evaluated AFTER convert so injected tools are visible.

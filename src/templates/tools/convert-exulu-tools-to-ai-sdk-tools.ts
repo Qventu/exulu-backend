@@ -41,12 +41,12 @@ import {
 } from "@EE/invoke-skills/skill-actions/load";
 import type { SkillRequestAuditEvent } from "@EE/invoke-skills/skill-actions/request-sender";
 import { buildSkillRequestEvent } from "@SRC/exulu/audit/emitters/skill-request";
-import { treatAsGuest } from "@SRC/exulu/public-surface";
 import {
   createFreshRequestSender,
   createRunSkillActionTool,
   type ChangingActions,
   deriveConnectedContextIds,
+  effectiveChangingActions,
   RUN_SKILL_ACTION_TOOL_ID,
 } from "@EE/invoke-skills/skill-actions/tool";
 import type { IntegrationReview, SkillDecision } from "@SRC/exulu/skills/decisions";
@@ -582,8 +582,7 @@ export const convertExuluToolsToAiSdkTools = async (
             agent: agent ? { id: agent.id, name: agent.name } : undefined,
             audit,
           }),
-          changingActions:
-            changingActions === "ask" && treatAsGuest(req as any, user) ? "refuse" : (changingActions ?? "refuse"),
+          changingActions: effectiveChangingActions(changingActions, req as any, user),
           // A changing call refused before the sender (no approver) is audited like a sent one.
           audit,
           agent: agent ? { id: agent.id, name: agent.name } : undefined,

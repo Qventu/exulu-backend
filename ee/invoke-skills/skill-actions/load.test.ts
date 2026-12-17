@@ -92,6 +92,7 @@ describe("loadSkillActions", () => {
 
   it("describeActions is empty when nothing is declared", () => {
     expect(describeActions({ bySkill: {}, problems: [] })).toBe("");
+    expect(describeActions({ bySkill: {}, problems: [] }, "ask")).toBe("");
   });
 });
 

@@ -9,6 +9,7 @@ import { appendArtifactsBlock } from "../artifact-filter";
 import {
   changingActionsForChat,
   changingActionsForRoutine,
+  effectiveChangingActions,
   createFreshRequestSender,
   createRunSkillActionTool,
   deriveConnectedContextIds,
@@ -650,6 +651,19 @@ describe("request actions", () => {
     expect(await ask(guest, { skill: "hub", action: "create", inputs: { email: "a" } })).toBe(false);
   });
 
+  test("the description says what a changing action does in this turn's mode", () => {
+    const text = (changingActions: "ask" | "auto" | "refuse" | undefined) => make({ changingActions }).description;
+    expect(text("ask")).toContain("an action that changes data there asks the person first.");
+    expect(text("ask")).toContain("hub / create — Create a contact. (a request to another system; changes data and asks the person first)");
+    expect(text("auto")).toContain("an action that changes data there runs without asking in this routine.");
+    expect(text("auto")).toContain("(a request to another system; changes data and runs without asking in this routine)");
+    expect(text("refuse")).toContain("an action that changes data there cannot run here because nobody can approve it.");
+    expect(text("refuse")).toContain("(a request to another system; changes data and cannot run here because nobody can approve it)");
+    expect(text(undefined)).toBe(text("refuse"));
+    for (const mode of ["auto", "refuse"] as const) expect(text(mode)).not.toMatch(/asks? the person|person is asked/);
+    expect(text("ask")).toContain("hub / find — Find a contact. (a request to another system; changes nothing)");
+  });
+
   test("needsApprovalFn: only 'ask' asks; 'auto' and 'refuse' never do", async () => {
     const create = { skill: "hub", action: "create", inputs: { email: "a" } };
     expect(await ask(make({ changingActions: "ask" }), create)).toBe(true);
@@ -792,6 +806,14 @@ describe("who may change data: the mode each caller passes", () => {
     expect(changingActionsForChat({ headers: { "x-public-surface": "1" } }, { id: 7 })).toBe("refuse");
     expect(changingActionsForChat({ headers: {} }, undefined)).toBe("refuse");
     expect(changingActionsForChat(undefined, { id: 7 })).toBe("ask");
+  });
+
+  test("the effective mode: the caller's, refuse when none, and refuse for 'ask' where nobody can approve", () => {
+    expect(effectiveChangingActions("ask", { headers: {} }, { id: 7 })).toBe("ask");
+    expect(effectiveChangingActions("ask", { headers: { "x-public-surface": "1" } }, { id: 7 })).toBe("refuse");
+    expect(effectiveChangingActions("ask", { headers: {} }, undefined)).toBe("refuse");
+    expect(effectiveChangingActions("auto", { headers: {} }, undefined)).toBe("auto");
+    expect(effectiveChangingActions(undefined, { headers: {} }, { id: 7 })).toBe("refuse");
   });
 
   test("a routine runs unasked only when its own setting says so; it asks only where the run can wait", () => {

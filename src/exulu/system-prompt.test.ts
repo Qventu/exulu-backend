@@ -85,6 +85,16 @@ describe("skillsBlockFor", () => {
     },
   };
 
+  test("the sentence on actions that change data follows the turn's mode", () => {
+    const block = (changingActions?: "ask" | "auto" | "refuse") => skillsBlockFor({ skills, hasFileTools: false, requestActions, changingActions })!;
+    expect(block("ask")).toContain("changes data in that\n        system and asks the person first.");
+    expect(block("auto")).toContain("changes data in that\n        system and runs without asking in this routine.");
+    expect(block("refuse")).toContain("changes data in that\n        system and cannot run here because nobody can approve it.");
+    // nothing passed: refuse, as the tool itself
+    expect(block()).toBe(block("refuse"));
+    for (const mode of ["auto", "refuse"] as const) expect(block(mode)).not.toContain("asked to approve");
+  });
+
   test("the system prompt lists request actions when the agent has no file tools, and is unchanged when it has them", () => {
     expect(skillsBlockFor({ skills, hasFileTools: true, requestActions })).toBe(buildSkillsBlock(skills));
     expect(skillsBlockFor({ skills, hasFileTools: false, requestActions: {} })).toBe(buildSkillsBlock(skills));
