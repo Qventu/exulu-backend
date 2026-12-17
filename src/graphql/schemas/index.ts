@@ -1681,7 +1681,7 @@ type EmbeddingModelOption {
 
   // skillRequestReview: what the person reviewing a skill's request actions will approve, and
   // what still waits for whom. Names and states only, never a key value. Null without request
-  // actions. `actionsYaml` is a file not saved yet; without it the saved skill's file is read.
+  // actions; an `actionsYaml` that is not valid is an error. `actionsYaml` is a file not saved yet; without it the saved skill's file is read.
   resolvers.Query["skillRequestReview"] = async (_, args, context) => {
     if (!context.user) throw new Error("Authentication required to review a skill's request actions.");
     if (args.skillId) {
@@ -1692,6 +1692,12 @@ type EmbeddingModelOption {
       if (!(await canAccessSkill(context.db, skill, "read", context.user))) return null;
     }
     const { buildRequestReview } = await import("@EE/invoke-skills/skill-actions/review-summary");
+    if (typeof args.actionsYaml === "string") {
+      // A file that cannot be used is an error, not "no request actions": the card must not offer approve.
+      const { parseActionsYaml } = await import("@EE/invoke-skills/skill-actions/schema");
+      const parsed = parseActionsYaml(args.actionsYaml);
+      if (!parsed.ok) throw new Error(`actions.yaml is not valid: ${parsed.error}`);
+    }
     const { s3SkillFileStore } = await import("@EE/invoke-skills/skill-actions/load");
     return buildRequestReview(context.db, {
       skillId: args.skillId ?? undefined,

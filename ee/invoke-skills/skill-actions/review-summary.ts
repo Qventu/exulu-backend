@@ -36,8 +36,8 @@ export const displayFields = (
   path: /^https:\/\/[^/?#]*([^?#]*)/.exec(def.url)?.[1] || "/",
 });
 
-export type RequestReview<A extends ActionState = ActionState> = {
-  actions: A[];
+export type RequestReview = {
+  actions: FingerprintedAction[];
   approver: { hosts: boolean; keys: boolean };
   waiting: { hosts: string[]; keys: string[] };
 };
@@ -51,8 +51,22 @@ export const requestDefinitions = (actions: Record<string, SkillAction>): Record
   return defs;
 };
 
+/**
+ * The states with their display fields. A state without a definition (cannot happen for
+ * states evaluated from `defs`) is passed on as it is rather than throwing.
+ */
+export const withDisplayFields = (
+  states: ActionState[],
+  defs: Record<string, RequestDefinition>,
+  descriptions: Record<string, string>,
+): FingerprintedAction[] =>
+  states.map((a) => {
+    const def = defs[a.action];
+    return (def ? { ...a, ...displayFields(def, descriptions[a.action] ?? "") } : a) as FingerprintedAction;
+  });
+
 /** Pure: the review for states already computed. Null when there are no request actions. */
-export const summarizeReview = <A extends ActionState>(actions: A[], user?: User): RequestReview<A> | null => {
+export const summarizeReview = (actions: FingerprintedAction[], user?: User): RequestReview | null => {
   if (actions.length === 0) return null;
   return {
     actions,
@@ -99,7 +113,7 @@ export const evaluateDefinitions = async (
 export const buildRequestReview = async (
   db: any,
   input: { skillId?: string; actionsYaml?: string; approvals?: unknown; user?: User; store?: SkillFileStore },
-): Promise<RequestReview<FingerprintedAction> | null> => {
+): Promise<RequestReview | null> => {
   const skill = input.skillId ? await db.from("skills").where({ id: input.skillId }).first() : undefined;
   if (input.skillId && !skill) return null;
   const approvals = parseApprovals(input.approvals ?? skill?.request_approvals);
@@ -119,8 +133,5 @@ export const buildRequestReview = async (
     }
   }
   const states = await evaluateDefinitions(db, defs, approvals);
-  return summarizeReview(
-    states.map((a) => ({ ...a, ...displayFields(defs[a.action]!, descriptions[a.action] ?? "") })),
-    input.user,
-  );
+  return summarizeReview(withDisplayFields(states, defs, descriptions), input.user);
 };

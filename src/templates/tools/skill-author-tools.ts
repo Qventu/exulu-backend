@@ -19,7 +19,7 @@ import { SKILL_AUTHORING_GUIDE } from "@SRC/skills/authoring-guide";
 import { ACTIONS_FILE, parseActionsYaml, type RequestDefinition } from "@EE/invoke-skills/skill-actions/schema";
 import { parseApprovals, saveReview } from "@EE/invoke-skills/skill-actions/approvals";
 import { fingerprintRequest } from "@EE/invoke-skills/skill-actions/request";
-import { evaluateDefinitions, requestDefinitions, reviewSentences, summarizeReview, type RequestReview } from "@EE/invoke-skills/skill-actions/review-summary";
+import { evaluateDefinitions, requestDefinitions, reviewSentences, summarizeReview, withDisplayFields, type RequestReview } from "@EE/invoke-skills/skill-actions/review-summary";
 import type { User } from "@EXULU_TYPES/models/user";
 import { copyS3Object, deleteS3Object, getS3ObjectContent, listS3ObjectsByPrefix, uploadFile } from "@SRC/uppy/index";
 import { handleRBACUpdate } from "@EE/rbac-update.ts";
@@ -149,9 +149,12 @@ const actionsFileError = (files: SkillFileInput[]): SkillToolOutput | null => {
 };
 
 /** The request definitions of an actions.yaml text (already validated, or stored: an unusable one has none). */
-const requestDefsOf = (text: string): Record<string, RequestDefinition> => {
+const requestDefsOf = (text: string): { defs: Record<string, RequestDefinition>; descriptions: Record<string, string> } => {
   const parsed = parseActionsYaml(text);
-  return parsed.ok ? requestDefinitions(parsed.actions) : {};
+  if (!parsed.ok) return { defs: {}, descriptions: {} };
+  const descriptions: Record<string, string> = {};
+  for (const [name, a] of Object.entries(parsed.actions)) if (a.kind === "request") descriptions[name] = a.description;
+  return { defs: requestDefinitions(parsed.actions), descriptions };
 };
 
 /**
@@ -163,12 +166,12 @@ const requestDefsOf = (text: string): Record<string, RequestDefinition> => {
  */
 const reviewRequests = async (
   db: any,
-  input: { skillId?: string; defs: Record<string, RequestDefinition>; user: User; apply: boolean; approvals?: unknown },
+  input: { skillId?: string; defs: Record<string, RequestDefinition>; descriptions: Record<string, string>; user: User; apply: boolean; approvals?: unknown },
 ): Promise<{ requests?: RequestReview; text: string }> => {
   if (!input.apply) {
     try {
       const states = await evaluateDefinitions(db, input.defs, parseApprovals(input.approvals));
-      const requests = summarizeReview(states, input.user);
+      const requests = summarizeReview(withDisplayFields(states, input.defs, input.descriptions), input.user);
       if (!requests) return { text: "" };
       const unreviewed = requests.actions.some((a) => !a.definitionApproved);
       const sentences = [...reviewSentences(requests), ...(unreviewed ? [NOT_REVIEWED] : [])];
@@ -181,7 +184,7 @@ const reviewRequests = async (
   try {
     const expected = Object.fromEntries(Object.entries(input.defs).map(([name, def]) => [name, fingerprintRequest(def)]));
     const states = await saveReview(db, { skillId: input.skillId!, defs: input.defs, user: input.user, expected });
-    const requests = summarizeReview(states, input.user);
+    const requests = summarizeReview(withDisplayFields(states, input.defs, input.descriptions), input.user);
     return requests ? { requests, text: ["The skill was saved.", ...reviewSentences(requests)].join(" ") } : { text: "" };
   } catch (e) {
     console.error("[SKILLS] Could not record the review of request actions:", e instanceof Error ? e.message : String(e));
@@ -355,10 +358,10 @@ export const createSkillAuthorTools = (agent: ExuluAgent, deps: SkillToolDeps = 
           }
           const paths = files.map((f) => f.path);
           const actionsFile = files.find((f) => f.path === ACTIONS_FILE);
-          const defs = actionsFile ? requestDefsOf(actionsFile.content) : {};
+          const { defs, descriptions } = actionsFile ? requestDefsOf(actionsFile.content) : { defs: {}, descriptions: {} };
           const review =
             Object.keys(defs).length > 0
-              ? await reviewRequests(db, { defs, user, apply: !!decision, skillId })
+              ? await reviewRequests(db, { defs, descriptions, user, apply: !!decision, skillId })
               : { text: "" };
           return {
             type: "skill_created",
@@ -459,17 +462,17 @@ export const createSkillAuthorTools = (agent: ExuluAgent, deps: SkillToolDeps = 
           const hadApprovals = Object.keys(parseApprovals(skill.request_approvals).actions).length > 0;
           let review: { requests?: RequestReview; text: string } = { text: "" };
           if (newActions) {
-            const defs = requestDefsOf(newActions.content);
+            const { defs, descriptions } = requestDefsOf(newActions.content);
             if (Object.keys(defs).length > 0 || (decision && hadApprovals)) {
-              review = await reviewRequests(db, { skillId: skill.id, defs, user, apply: !!decision, approvals: skill.request_approvals });
+              review = await reviewRequests(db, { skillId: skill.id, defs, descriptions, user, apply: !!decision, approvals: skill.request_approvals });
             }
           } else if (removedSet.has(ACTIONS_FILE)) {
-            if (hadApprovals) review = await reviewRequests(db, { skillId: skill.id, defs: {}, user, apply: true });
+            if (hadApprovals) review = await reviewRequests(db, { skillId: skill.id, defs: {}, descriptions: {}, user, apply: true });
           } else if (existing.some((f) => f.key === gp + currentPrefix + ACTIONS_FILE)) {
             try {
-              const defs = requestDefsOf(await io.read(gp + currentPrefix + ACTIONS_FILE, exuluConfig));
+              const { defs, descriptions } = requestDefsOf(await io.read(gp + currentPrefix + ACTIONS_FILE, exuluConfig));
               if (Object.keys(defs).length > 0) {
-                review = await reviewRequests(db, { skillId: skill.id, defs, user, apply: false, approvals: skill.request_approvals });
+                review = await reviewRequests(db, { skillId: skill.id, defs, descriptions, user, apply: false, approvals: skill.request_approvals });
               }
             } catch (e) {
               console.error("[SKILLS] Could not read the stored actions.yaml:", e instanceof Error ? e.message : String(e));

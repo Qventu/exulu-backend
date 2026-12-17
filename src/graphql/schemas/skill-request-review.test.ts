@@ -84,6 +84,22 @@ describe("skillRequestReview", () => {
     expect(await resolver()(null, { skillId: "nope", actionsYaml: YAML }, ctx)).toBeNull();
   });
 
+  it("answers an invalid actions.yaml with an error that carries the parser's message", async () => {
+    const ctx = { db: makeDb(rows()), user: { id: 7 } };
+    const { parseActionsYaml } = jest.requireActual("@EE/invoke-skills/skill-actions/schema");
+    const http = YAML.replace("https://", "http://");
+    for (const bad of ["not: [valid", http]) {
+      const parsed = parseActionsYaml(bad);
+      expect(parsed.ok).toBe(false);
+      await expect(resolver()(null, { actionsYaml: bad }, ctx)).rejects.toThrow(`actions.yaml is not valid: ${parsed.error}`);
+    }
+  });
+
+  it("is null for a valid file with only script actions", async () => {
+    const yaml = "version: 1\nactions:\n  go:\n    description: d\n    run: echo hi\n";
+    expect(await resolver()(null, { actionsYaml: yaml }, { db: makeDb(rows()), user: { id: 7 } })).toBeNull();
+  });
+
   it("is null without request actions", async () => {
     const out = await resolver()(null, { actionsYaml: "version: 1\nactions: {}\n" }, { db: makeDb(rows()), user: { id: 7 } });
     expect(out).toBeNull();

@@ -26,11 +26,10 @@ import { fingerprintRequest } from "@EE/invoke-skills/skill-actions/request";
 import type { guardedFetch } from "@SRC/exulu/net/guarded-fetch";
 import { sendRequestAction, type SkillRequestAuditEvent } from "@EE/invoke-skills/skill-actions/request-sender";
 import {
-  displayFields,
   evaluateDefinitions,
   reviewSentences,
   summarizeReview,
-  type FingerprintedAction,
+  withDisplayFields,
   type RequestReview,
 } from "@EE/invoke-skills/skill-actions/review-summary";
 import { RUN_SKILL_ACTION_TOOL_ID } from "@EE/invoke-skills/skill-actions/tool";
@@ -61,7 +60,7 @@ export type SidekickIntegrationOutput =
       action: "updated";
       resource: { type: "skill"; id: string; label: string };
       changed: Array<"hosts" | "keys" | "definitions">;
-      requests: RequestReview<FingerprintedAction>;
+      requests: RequestReview;
       result: string;
     }
   | { type: "sidekick_unchanged"; result: string }
@@ -230,9 +229,13 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
         if (after.some((a) => grants(a) > grants(was(a)))) changed.push("keys");
         if (after.some((a) => a.definitionApproved && !was(a)?.definitionApproved)) changed.push("definitions");
         const review = summarizeReview(
-          after.map((a) => ({ ...a, ...displayFields(defs[a.action]!, requests[a.action]?.description ?? "") })),
+          withDisplayFields(
+            after,
+            defs,
+            Object.fromEntries(Object.entries(requests).map(([n, a]) => [n, a.description])),
+          ),
           user,
-        ) as RequestReview<FingerprintedAction>;
+        ) as RequestReview;
         const sentences = reviewSentences(review);
         if (changed.length === 0) {
           return {
