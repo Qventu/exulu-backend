@@ -1984,6 +1984,9 @@ export const processUiMessagesFlow = async ({
               approvedTools: respectToolApprovals
                 ? undefined
                 : tools.map((tool) => "tool-" + sanitizeToolName(tool.name)),
+              // The same decision for tools that ask through their own approval function
+              // (run_skill_action's changing request actions), which approvedTools does not reach.
+              autoApproveTools: !respectToolApprovals,
               instructions: agent.instructions,
               session: sessionId,
               previousMessages: messageHistory.messages,

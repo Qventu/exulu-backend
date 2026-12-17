@@ -9,7 +9,16 @@ import { postgresClient } from "@SRC/postgres/client";
 import { createSessionSandbox } from "@EE/invoke-skills/create-sandbox";
 import { resolveSandboxProjectId } from "@EE/invoke-skills/project-sync";
 import { createRunSkillActionTool } from "@EE/invoke-skills/skill-actions/tool";
-import { declarationFromBytes, type PinnedSkillActions } from "@EE/invoke-skills/skill-actions/load";
+import {
+  __clearRequestDeclarationCache,
+  declarationFromBytes,
+  type LoadedRequestActions,
+  type PinnedSkillActions,
+} from "@EE/invoke-skills/skill-actions/load";
+import { sendRequestAction } from "@EE/invoke-skills/skill-actions/request-sender";
+import { getS3ObjectBytesWithInfo, headS3ObjectExact } from "@SRC/uppy";
+import { getAuditLogger } from "@SRC/exulu/audit/logger";
+import { AUDIT_EVENT_TYPES } from "@SRC/exulu/audit/event";
 import { promises as fsp } from "node:fs";
 import os from "node:os";
 import { join as pathJoin } from "node:path";
@@ -34,7 +43,12 @@ jest.mock("@SRC/postgres/client", () => ({ postgresClient: jest.fn() }));
 // Additional mocks to prevent import-time failures from heavy side-effect modules
 jest.mock("@EE/invoke-skills/create-sandbox", () => ({ createSessionSandbox: jest.fn() }));
 jest.mock("@EE/invoke-skills/project-sync", () => ({ resolveSandboxProjectId: jest.fn(async () => null) }));
-jest.mock("@SRC/uppy", () => ({ getPresignedUrl: jest.fn() }));
+jest.mock("@SRC/uppy", () => ({
+  getPresignedUrl: jest.fn(),
+  headS3ObjectExact: jest.fn(),
+  getS3ObjectBytesWithInfo: jest.fn(),
+}));
+jest.mock("@EE/invoke-skills/skill-actions/request-sender", () => ({ sendRequestAction: jest.fn() }));
 jest.mock("@SRC/exulu/tool-output-offload", () => ({ guardToolOutput: jest.fn(async (v: unknown) => v) }));
 jest.mock("@SRC/exulu/statistics", () => ({ updateStatistic: jest.fn() }));
 jest.mock("@SRC/exulu/audit/logger", () => ({
@@ -906,6 +920,204 @@ actions:
     await skillFiles("a", { "actions.yaml": ACTIONS });
     await convert({ currentTools: [agenticEntry], disabledTools: ["agentic_context_search"] });
     expect([...createMock.mock.calls[0][0].connectedContextIds]).toEqual([]);
+  });
+});
+
+describe("run_skill_action with request actions", () => {
+  const createMock = createRunSkillActionTool as unknown as jest.Mock;
+  const sendMock = sendRequestAction as unknown as jest.Mock;
+  const headMock = headS3ObjectExact as unknown as jest.Mock;
+  const getMock = getS3ObjectBytesWithInfo as unknown as jest.Mock;
+  const loggerMock = getAuditLogger as unknown as jest.Mock;
+  const REFUSED_HERE =
+    "This action changes data in another system and cannot run here, because nobody can approve it.";
+
+  const SKILL = { id: "id-hub", name: "hub", version: 2, request_approvals: { actions: {} } };
+  const reqAction = (method: "GET" | "POST", changesData: boolean, description: string) => ({
+    kind: "request" as const,
+    description,
+    request: { method, url: "https://api.example.com/v1/contacts", headers: {}, query: {}, changesData },
+    result: { maxChars: 8000 },
+    timeoutSeconds: 30,
+    inputs: { email: { type: "text" as const, required: true } },
+  });
+  const REQUEST_ACTIONS: LoadedRequestActions = {
+    hub: {
+      skill: SKILL,
+      actions: { find: reqAction("GET", false, "Find a contact."), create: reqAction("POST", true, "Create a contact.") },
+    },
+  };
+  const YAML = `version: 1
+actions:
+  find:
+    description: Find a contact.
+    inputs:
+      email: { type: text }
+    request:
+      method: GET
+      url: https://api.example.com/v1/contacts
+`;
+
+  const agentWith = (extra: Record<string, unknown> = {}) =>
+    ({ id: "a1", name: "A", sandbox_enabled: false, tools: [], ...extra }) as never;
+
+  const convert = (opts: {
+    agent?: unknown;
+    req?: unknown;
+    requestActions?: LoadedRequestActions;
+    autoApproveTools?: boolean;
+    inRoutineRun?: boolean;
+    exuluConfig?: unknown;
+    disabledTools?: string[];
+    approvedTools?: string[];
+  } = {}) =>
+    convertExuluToolsToAiSdkTools(
+      [] as never,
+      [{ id: "id-hub", name: "hub", current_version: 2, request_approvals: { actions: {} } }] as never,
+      opts.approvedTools ?? [],
+      [],
+      [] as never,
+      [docsContext, otherContext] as never,
+      { id: 7 } as never,
+      (opts.exuluConfig ?? {}) as never,
+      "s1",
+      opts.req as never,
+      undefined,
+      undefined,
+      model,
+      (opts.agent ?? agentWith()) as never,
+      undefined,
+      undefined,
+      opts.disabledTools,
+      7,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      opts.inRoutineRun,
+      undefined,
+      undefined,
+      opts.autoApproveTools,
+      opts.requestActions,
+    ) as Promise<Record<string, any>>;
+
+  const ask = (tool: any, input: unknown) => tool.needsApproval(input, { toolCallId: "c1", messages: [] });
+  const drain = async (tool: any, input: unknown) => {
+    const out: any[] = [];
+    for await (const v of tool.execute(input, { toolCallId: "c1", messages: [] })) out.push(v);
+    return out[out.length - 1];
+  };
+  const CREATE = { skill: "hub", action: "create", inputs: { email: "a@b.example" } };
+  const FIND = { skill: "hub", action: "find", inputs: { email: "a@b.example" } };
+
+  beforeEach(() => {
+    __clearRequestDeclarationCache();
+    (createSessionSandbox as jest.Mock).mockReset();
+    (resolveSandboxProjectId as jest.Mock).mockReset().mockResolvedValue(null);
+    createMock.mockClear();
+    sendMock.mockReset().mockResolvedValue({ ok: true, status: 200, text: "{}", truncated: false });
+    headMock.mockReset();
+    getMock.mockReset();
+    loggerMock.mockReset().mockReturnValue({ shouldAuditTool: () => true, failClosed: false, record: jest.fn() });
+  });
+
+  it("the tool exists for an agent with sandbox_enabled false and a skill with request actions", async () => {
+    const tools = await convert({ requestActions: REQUEST_ACTIONS });
+    expect(createSessionSandbox).not.toHaveBeenCalled();
+    expect(tools.run_skill_action).toBeDefined();
+    expect(tools.run_skill_action.description).toContain("hub / find — Find a contact.");
+    expect(createMock.mock.calls[0][0].handle).toBeUndefined();
+    expect(tools.readFile).toBeUndefined();
+  });
+
+  it("no tool when no attached skill has request actions and there is no sandbox", async () => {
+    expect((await convert({ requestActions: {} })).run_skill_action).toBeUndefined();
+    expect((await convert()).run_skill_action).toBeUndefined();
+  });
+
+  it("the tool exists when the sandbox is required but cannot be created", async () => {
+    (createSessionSandbox as jest.Mock).mockRejectedValue(new Error("no user namespaces"));
+    const spy = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    const tools = await convert({ agent: agentWith({ sandbox_enabled: true }), requestActions: REQUEST_ACTIONS });
+    spy.mockRestore();
+    expect(tools.run_skill_action).toBeDefined();
+    expect(createMock.mock.calls[0][0].handle).toBeUndefined();
+  });
+
+  it("is absent when disabled for the turn, and storage is then not read", async () => {
+    const tools = await convert({
+      disabledTools: ["run_skill_action"],
+      exuluConfig: { fileUploads: { s3Bucket: "b" } },
+    });
+    expect(tools.run_skill_action).toBeUndefined();
+    expect(headMock).not.toHaveBeenCalled();
+  });
+
+  it("reads the declarations from storage itself when the caller passes none", async () => {
+    headMock.mockResolvedValue({ etag: '"e1"' });
+    getMock.mockResolvedValue({ bytes: Buffer.from(YAML), etag: '"e1"' });
+    const tools = await convert({ exuluConfig: { fileUploads: { s3Bucket: "b", s3prefix: "pre/" } } });
+    expect(headMock.mock.calls[0][0]).toBe("pre/skills/id-hub/v2/actions.yaml");
+    expect(tools.run_skill_action.description).toContain("hub / find — Find a contact.");
+  });
+
+  it("in a chat a changing action always asks, even when the tool is allowed for this chat; a read-only one never does", async () => {
+    const tools = await convert({ requestActions: REQUEST_ACTIONS, approvedTools: ["tool-run_skill_action"] });
+    expect(await ask(tools.run_skill_action, CREATE)).toBe(true);
+    expect(await ask(tools.run_skill_action, FIND)).toBe(false);
+  });
+
+  it("on a public surface or channel turn a changing action is not asked, refused, and sends nothing", async () => {
+    const req = { headers: { "x-public-surface": "1" } };
+    const tools = await convert({ requestActions: REQUEST_ACTIONS, req });
+    expect(await ask(tools.run_skill_action, CREATE)).toBe(false);
+    const out = await drain(tools.run_skill_action, CREATE);
+    expect(out).toEqual({ type: "skill_request_refused", reason: "no_approver", result: REFUSED_HERE });
+    expect(sendMock).not.toHaveBeenCalled();
+    expect((await drain(tools.run_skill_action, FIND)).type).toBe("skill_request_result");
+  });
+
+  it("in a routine with auto_approve_tools a changing action runs without waiting; in one that respects approvals the approval is requested", async () => {
+    const auto = await convert({ requestActions: REQUEST_ACTIONS, inRoutineRun: true, autoApproveTools: true });
+    expect(await ask(auto.run_skill_action, CREATE)).toBe(false);
+    expect((await drain(auto.run_skill_action, CREATE)).type).toBe("skill_request_result");
+    expect(sendMock).toHaveBeenCalledTimes(1);
+
+    const respecting = await convert({ requestActions: REQUEST_ACTIONS, inRoutineRun: true, autoApproveTools: false });
+    expect(await ask(respecting.run_skill_action, CREATE)).toBe(true);
+  });
+
+  it("sends with the database, the agent and an audit sink that records a skill request event", async () => {
+    const record = jest.fn();
+    loggerMock.mockReturnValue({ shouldAuditTool: (id: string) => id === "run_skill_action", failClosed: false, record });
+    const tools = await convert({ requestActions: REQUEST_ACTIONS });
+    await drain(tools.run_skill_action, FIND);
+    const args = sendMock.mock.calls[0][0];
+    expect(args.db).toBeDefined();
+    expect(args.agent).toEqual({ id: "a1", name: "A" });
+    expect(args.user).toEqual({ id: 7 });
+    expect(args.inputs).toEqual({ email: "a@b.example" });
+    args.audit({
+      skill: { id: "id-hub", name: "hub", version: 2 },
+      action: "find",
+      method: "GET",
+      host: "api.example.com",
+      path: "/v1/contacts",
+      httpStatus: 200,
+      durationMs: 5,
+      userId: 7,
+      agentId: "a1",
+    });
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record.mock.calls[0][0].type).toBe(AUDIT_EVENT_TYPES.SKILL_REQUEST_SENT);
+    expect(record.mock.calls[0][0].data.host).toBe("api.example.com");
+  });
+
+  it("no audit sink when tool calls of run_skill_action are not audited", async () => {
+    loggerMock.mockReturnValue({ shouldAuditTool: () => false, failClosed: false, record: jest.fn() });
+    const tools = await convert({ requestActions: REQUEST_ACTIONS });
+    await drain(tools.run_skill_action, FIND);
+    expect(sendMock.mock.calls[0][0].audit).toBeUndefined();
   });
 });
 

@@ -7,8 +7,11 @@ import { guardToolOutput } from "@SRC/exulu/tool-output-offload";
 import { truncateToolOutput } from "@SRC/utils/truncate-tool-output";
 import { appendArtifactsBlock } from "../artifact-filter";
 import { createRunSkillActionTool, deriveConnectedContextIds, RUN_SKILL_ACTION_TOOL_ID } from "./tool";
-import type { LoadedSkillActions } from "./load";
-import type { SkillAction } from "./schema";
+import { __clearRequestDeclarationCache, loadRequestActions, type LoadedRequestActions, type LoadedSkillActions } from "./load";
+import type { RequestDefinition, SkillAction } from "./schema";
+import { sendRequestAction } from "./request-sender";
+import { fingerprintRequest } from "./request";
+import { REQUEST_HOSTS_KEY } from "./approvals";
 
 jest.mock("@SRC/uppy", () => ({ uploadFile: jest.fn(async () => "key") }));
 jest.mock("@SRC/templates/tools/context-read-tools", () => ({
@@ -470,5 +473,261 @@ describe("deriveConnectedContextIds", () => {
     ],
   ])("%s", (_name, args, expected) => {
     expect(sorted(deriveConnectedContextIds(args))).toEqual(expected);
+  });
+});
+
+describe("request actions", () => {
+  type RequestAction = Extract<SkillAction, { kind: "request" }>;
+  const def = (over: Partial<RequestDefinition> = {}): RequestDefinition => ({
+    method: "GET",
+    url: "https://api.example.com/v1/contacts",
+    headers: {},
+    query: { email: "{{input:email}}" },
+    changesData: false,
+    ...over,
+  });
+  const requestAction = (over: Partial<RequestAction> = {}): RequestAction => ({
+    kind: "request",
+    description: "Find a contact.",
+    request: def(),
+    result: { maxChars: 8000 },
+    timeoutSeconds: 30,
+    inputs: { email: { type: "text", required: true }, note: { type: "text", required: false } },
+    ...over,
+  });
+  const SKILL = { id: "id-hub", name: "hub", version: 3, request_approvals: { actions: {} } };
+  const FIND = requestAction();
+  const CREATE = requestAction({
+    description: "Create a contact.",
+    request: def({ method: "POST", query: {}, body: { email: "{{input:email}}" }, changesData: true }),
+  });
+  const SEARCH_POST = requestAction({
+    description: "Search contacts.",
+    request: def({ method: "POST", query: {}, body: { q: "{{input:email}}" }, changesData: false }),
+  });
+  const requestActions: LoadedRequestActions = {
+    hub: { skill: SKILL, actions: { find: FIND, create: CREATE, search: SEARCH_POST } },
+  };
+  const REFUSED_HERE =
+    "This action changes data in another system and cannot run here, because nobody can approve it.";
+
+  let send: jest.Mock;
+  let runCommand: jest.Mock;
+  const make = (over: Partial<Parameters<typeof createRunSkillActionTool>[0]> = {}) =>
+    createRunSkillActionTool({
+      handle: { sessionDir, runCommand },
+      loaded: { bySkill: {}, problems: [] },
+      requestActions,
+      sendRequest: send,
+      contexts,
+      connectedContextIds: new Set(),
+      truncate,
+      resultCharLimit: LIMIT,
+      ...over,
+    });
+  const exec = (t: ReturnType<typeof createRunSkillActionTool>, input: Record<string, unknown>) =>
+    (t as any).tool.execute({ ...input, user: { id: 1 }, req: {} }, {}) as Promise<any>;
+  const ask = (t: ReturnType<typeof createRunSkillActionTool>, input: unknown, toolCallId = "c1", messages: unknown[] = []) =>
+    t.needsApprovalFn!(input, { toolCallId, messages });
+
+  beforeEach(() => {
+    send = jest.fn(async () => ({ ok: true, status: 200, text: '{"id":"c-1"}', truncated: false }));
+    runCommand = jest.fn();
+  });
+
+  test("a request action runs through sendRequestAction with the caller's text inputs", async () => {
+    const r = await exec(make(), { skill: "hub", action: "find", inputs: { email: "a@b.example" } });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith({
+      skill: SKILL,
+      actionName: "find",
+      action: FIND,
+      inputs: { email: "a@b.example" }, // the absent optional input is left out
+      user: { id: 1 },
+    });
+    expect(runCommand).not.toHaveBeenCalled();
+    expect(r).toEqual({
+      type: "skill_request_result",
+      skill: "hub",
+      action: "find",
+      status: 200,
+      truncated: false,
+      result: '{"id":"c-1"}',
+    });
+  });
+
+  test("an answer the sender refuses comes back as skill_request_refused", async () => {
+    send.mockResolvedValueOnce({ ok: false, reason: "waiting", message: "This action has not been reviewed yet." });
+    const r = await exec(make(), { skill: "hub", action: "find", inputs: { email: "a@b.example" } });
+    expect(r).toEqual({ type: "skill_request_refused", reason: "waiting", result: "This action has not been reviewed yet." });
+  });
+
+  test("unknown, missing and non-text inputs are refused before anything is sent", async () => {
+    const t = make();
+    const unknown = await exec(t, { skill: "hub", action: "find", inputs: { email: "x", phone: "1" } });
+    expect(unknown.result).toBe('Not run: unknown input "phone". Inputs of hub / find: email, note.');
+    const missing = await exec(t, { skill: "hub", action: "find", inputs: {} });
+    expect(missing.result).toBe('Not run: input "email" is required. Inputs of hub / find: email, note.');
+    const notText = await exec(t, { skill: "hub", action: "find", inputs: { email: { eq: "x" } } });
+    expect(notText.result).toBe('Not run: input "email" must be a string.');
+    const long = await exec(t, { skill: "hub", action: "find", inputs: { email: "x".repeat(10_001) } });
+    expect(long.result).toContain("the maximum is 10000");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  test("the definition from storage is what runs, not a request action in the sandbox's pinned copy", async () => {
+    const pinnedCopy: LoadedSkillActions = {
+      bySkill: {
+        hub: {
+          skillDir: join(sessionDir, "skills", "hub"),
+          actions: {
+            find: requestAction({ request: def({ url: "https://old.example.com/v1/contacts" }) }),
+            stale: requestAction(),
+          },
+        },
+      },
+      problems: [],
+    };
+    const t = make({ loaded: pinnedCopy });
+    await exec(t, { skill: "hub", action: "find", inputs: { email: "a" } });
+    expect(send.mock.calls[0][0].action).toBe(FIND);
+    const stale = await exec(t, { skill: "hub", action: "stale", inputs: { email: "a" } });
+    expect(stale.result).toBe('Not run: unknown action "stale" for skill "hub". Available: find, create, search.');
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  test("without a sandbox: request actions are offered, the description promises no sandbox, a script action runs nothing", async () => {
+    const t = make({ handle: undefined });
+    expect(t.description).toContain("hub / find — Find a contact.");
+    expect(t.description).not.toContain("sandbox");
+    const script = await exec(t, { skill: "a", action: "export" });
+    expect(script.result).toBe('Not run: unknown skill "a". Available: hub.');
+    const r = await exec(t, { skill: "hub", action: "find", inputs: { email: "a" } });
+    expect(r.type).toBe("skill_request_result");
+  });
+
+  test("script actions without a sandbox answer as they do today: never run", async () => {
+    // A script action handed in without a sandbox (the converter never does this) is refused, not crashed.
+    const t = make({ handle: undefined, loaded: loadedFor(sessionDir), requestActions: {} });
+    const r = await exec(t, { skill: "a", action: "note", inputs: { note: "x" } });
+    expect(r.result).toBe("Not run: a / note is a script action, which needs the session's file sandbox; it is not available here.");
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+
+  test("with a sandbox, script actions run as before next to request actions", async () => {
+    runCommand.mockResolvedValue({ stdout: "done", stderr: "", exitCode: 0, timedOut: false, artifacts: [] });
+    const t = make({ loaded: loadedFor(sessionDir) });
+    const r = await exec(t, { skill: "a", action: "note", inputs: { note: "x" } });
+    expect(runCommand).toHaveBeenCalledTimes(1);
+    expect(r.result).toContain("exit_code: 0");
+    expect(t.description).toContain("a / export —");
+    expect(t.description).toContain("hub / create — Create a contact.");
+  });
+
+  test("needsApprovalFn: true for a changing request action in a chat, false for a read-only one, false for a script action, false on a public surface", async () => {
+    const chat = make({ loaded: loadedFor(sessionDir) });
+    expect(await ask(chat, { skill: "hub", action: "create", inputs: { email: "a" } })).toBe(true);
+    expect(await ask(chat, { skill: "hub", action: "find", inputs: { email: "a" } })).toBe(false);
+    expect(await ask(chat, { skill: "hub", action: "search", inputs: { email: "a" } })).toBe(false);
+    expect(await ask(chat, { skill: "a", action: "note", inputs: { note: "x" } })).toBe(false);
+    expect(await ask(chat, { skill: "nope", action: "create" })).toBe(false);
+    expect(await ask(chat, undefined)).toBe(false);
+    const guest = make({ publicSurface: true });
+    expect(await ask(guest, { skill: "hub", action: "create", inputs: { email: "a" } })).toBe(false);
+  });
+
+  test("needsApprovalFn: a routine that approves its tools automatically does not ask; one that respects approvals does", async () => {
+    expect(await ask(make({ autoApproveTools: true }), { skill: "hub", action: "create", inputs: { email: "a" } })).toBe(false);
+    expect(await ask(make({ autoApproveTools: false }), { skill: "hub", action: "create", inputs: { email: "a" } })).toBe(true);
+  });
+
+  test("the same answer when the call is re-validated after the approval", async () => {
+    const t = make();
+    const input = { skill: "hub", action: "create", inputs: { email: "a" } };
+    const answered = [
+      { role: "assistant", content: [{ type: "tool-approval-request", approvalId: "ap1", toolCallId: "c9" }] },
+      { role: "tool", content: [{ type: "tool-approval-response", approvalId: "ap1", approved: true }] },
+    ];
+    expect(await ask(t, input, "c9")).toBe(true);
+    expect(await ask(t, input, "c9", answered)).toBe(true);
+    // A read-only action is never asked, before or after.
+    const readOnly = { skill: "hub", action: "find", inputs: { email: "a" } };
+    expect(await ask(t, readOnly, "c8")).toBe(false);
+    expect(await ask(t, readOnly, "c8", [])).toBe(false);
+    // An answered call keeps needing approval in a run that now approves automatically,
+    // so the SDK honours the answer instead of reading `false` as a denial.
+    expect(await ask(make({ autoApproveTools: true }), input, "c9", answered)).toBe(true);
+  });
+
+  test("a changing action on a public surface or channel turn is refused and sends nothing", async () => {
+    const t = make({ publicSurface: true });
+    const r = await exec(t, { skill: "hub", action: "create", inputs: { email: "a" } });
+    expect(r).toEqual({ type: "skill_request_refused", reason: "no_approver", result: REFUSED_HERE });
+    expect(send).not.toHaveBeenCalled();
+    // Read-only actions run there.
+    expect((await exec(t, { skill: "hub", action: "search", inputs: { email: "a" } })).type).toBe("skill_request_result");
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  test("declarations come from storage: a file changed in place is what runs, and its changed definition waits", async () => {
+    __clearRequestDeclarationCache();
+    const yaml = (path: string) => `version: 1
+actions:
+  find:
+    description: Find a contact.
+    inputs:
+      email: { type: text }
+    request:
+      method: GET
+      url: https://api.example.com${path}
+      query:
+        email: "{{input:email}}"
+`;
+    const key = "skills/id-hub/v3/actions.yaml";
+    let stored = { bytes: Buffer.from(yaml("/v1/contacts")), etag: '"e1"' };
+    const store = { head: async () => ({ etag: stored.etag }), get: async (k: string) => (k === key ? stored : Promise.reject(new Error("no"))) };
+    const approvedDef = (await loadRequestActions([{ id: "id-hub", name: "hub", current_version: 3 }], store)).hub!.actions.find!.request;
+    const approvals = {
+      actions: { find: { fingerprint: fingerprintRequest(approvedDef), approved: { by: "1", at: "2026-12-17T10:00:00.000Z" }, keys: {} } },
+    };
+    const db = {
+      from: (table: string) => {
+        const b: any = {
+          where: () => b,
+          first: async () =>
+            table === "platform_configurations"
+              ? { config_key: REQUEST_HOSTS_KEY, config_value: JSON.stringify({ hosts: [{ host: "api.example.com", by: "1", at: "x" }] }) }
+              : undefined,
+        };
+        return b;
+      },
+    };
+    const fetchImpl = jest.fn(async (url: string) => ({
+      finalUrl: url,
+      status: 200,
+      contentType: "application/json",
+      body: Buffer.from('{"ok":true}'),
+      truncated: false,
+    }));
+    const turn = async () => {
+      const loaded = await loadRequestActions(
+        [{ id: "id-hub", name: "hub", current_version: 3, request_approvals: approvals }],
+        store,
+      );
+      const t = make({
+        requestActions: loaded,
+        sendRequest: (a) => sendRequestAction({ ...a, db, fetchImpl: fetchImpl as any }),
+      });
+      return exec(t, { skill: "hub", action: "find", inputs: { email: "a@b.example" } });
+    };
+
+    expect((await turn()).type).toBe("skill_request_result");
+    expect(fetchImpl.mock.calls[0][0]).toBe("https://api.example.com/v1/contacts?email=a%40b.example");
+
+    // The same version's file is changed in place: the next turn runs the new definition, which waits.
+    stored = { bytes: Buffer.from(yaml("/v1/contacts/delete-all")), etag: '"e2"' };
+    const r = await turn();
+    expect(r).toEqual({ type: "skill_request_refused", reason: "waiting", result: "This action was changed and needs a new review." });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 });

@@ -42,7 +42,9 @@ import { sliceHistoryAtCheckpoint, deriveContextBudget, contextOccupancy, Contex
 import { guardExtractedFileText } from "./tool-output-offload";
 import { extractDocument } from "./attachment-text";
 import { credentialGuardrailBlock } from "./auth/guardrail";
-import { APPROVAL_GUARDRAIL, CONTEXT_CITATION_BLOCK, WEB_CITATION_BLOCK, buildSessionFilesIntro, buildSkillsBlock, buildSystemPrompt } from "./system-prompt";
+import { APPROVAL_GUARDRAIL, CONTEXT_CITATION_BLOCK, WEB_CITATION_BLOCK, buildSessionFilesIntro, buildSystemPrompt, skillsBlockFor } from "./system-prompt";
+import { loadTurnRequestActions } from "@EE/invoke-skills/skill-actions/load";
+import { RUN_SKILL_ACTION_TOOL_ID } from "@EE/invoke-skills/skill-actions/tool";
 import { attachTurnContext, buildTurnContext, withTurnContext } from "./turn-context";
 import { convertExuluToolsToAiSdkTools } from "@SRC/templates/tools/convert-exulu-tools-to-ai-sdk-tools.ts";
 import type { Request } from "express";
@@ -804,6 +806,7 @@ export const generateStream = async ({
     modelUpstream,
     optimization = OPTIMIZATION_OFF,
     sidekickContext,
+    autoApproveTools,
 }: {
     user?: User;
     session?: string;
@@ -837,6 +840,12 @@ export const generateStream = async ({
     optimization?: ResolvedOptimization;
     /** Sidekick turns only: where the user is in the app. */
     sidekickContext?: SidekickContext;
+    /**
+     * Set by the routine worker when the run approves its tools automatically (the same
+     * decision that fills `approvedTools`). Tools with their own approval function, which
+     * `approvedTools` does not reach, read it (convertExuluToolsToAiSdkTools).
+     */
+    autoApproveTools?: boolean;
 }): Promise<{
     stream: ReturnType<typeof streamText>;
     originalMessages: UIMessage[];
@@ -989,7 +998,12 @@ export const generateStream = async ({
     // Citation gate is evaluated AFTER convert (below), once convert has had
     // a chance to inject project-scoped tools into currentTools (spec §7.1).
 
-    const skillsBlock = currentSkills?.length ? buildSkillsBlock(currentSkills) : undefined;
+    // Read once for the converter (the run_skill_action tool) and the skills block below.
+    const requestActions = await loadTurnRequestActions(
+        currentSkills,
+        exuluConfig,
+        disabledTools?.includes(RUN_SKILL_ACTION_TOOL_ID) ?? false,
+    );
 
     const sessionFilesIntro = buildSessionFilesIntro(
         sessionFilesScopeSentence(resolvedProject, canRegisterSaveToProject({ sessionID: session, exuluConfig, project: resolvedProject, req, user, disabled: disabledTools })),
@@ -1061,8 +1075,18 @@ export const generateStream = async ({
             retrievalCapTokens: optimization.enabled && optimization.measures.search_result_cap_enabled ? optimization.measures.search_result_cap_tokens : undefined,
         },
         sidekickContext,
+        autoApproveTools,
+        requestActions,
     )
     console.log("[EXULU] Converted tools", Object.keys(tools));
+
+    // Decided after convert: only then is it known whether the agent has file tools
+    // (a sandbox) and whether run_skill_action was registered.
+    const skillsBlock = skillsBlockFor({
+        skills: currentSkills ?? [],
+        hasFileTools: "readFile" in tools,
+        requestActions: RUN_SKILL_ACTION_TOOL_ID in tools ? requestActions : {},
+    });
 
     // Citation gate: evaluated AFTER convert so injected tools are visible.
     const includesContextSearchTool = currentTools?.some(

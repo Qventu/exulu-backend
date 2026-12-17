@@ -33,7 +33,10 @@ import { collectSkillAuthorTools } from "./skill-author-tools";
 import { collectSidekickTools } from "@EE/sidekick/agent";
 import type { SidekickContext } from "@EE/sidekick/agent-changes";
 import { parseKbEditorConfig } from "./kb-editor-config";
-import { loadSkillActions } from "@EE/invoke-skills/skill-actions/load";
+import { loadSkillActions, loadTurnRequestActions, type LoadedRequestActions } from "@EE/invoke-skills/skill-actions/load";
+import { sendRequestAction, type SkillRequestAuditEvent } from "@EE/invoke-skills/skill-actions/request-sender";
+import { buildSkillRequestEvent } from "@SRC/exulu/audit/emitters/skill-request";
+import { isPublicSurface } from "@SRC/exulu/public-surface";
 import {
   createRunSkillActionTool,
   deriveConnectedContextIds,
@@ -240,6 +243,18 @@ export const convertExuluToolsToAiSdkTools = async (
   hooks?: RetrievalHooks,
   /** Sidekick turns only: where the user is in the app (ee/sidekick/context.ts). */
   sidekickContext?: SidekickContext,
+  /**
+   * A routine run that approves its tools automatically (auto_approve_tools, and the
+   * legacy blanket pre-approval). Read by tools with their own approval function,
+   * which `approvedTools` does not reach: a changing skill request action then runs
+   * without asking.
+   */
+  autoApproveTools?: boolean,
+  /**
+   * The turn's skill request actions, when the caller already loaded them (generate-stream
+   * also lists them in the prompt). Omit to have them loaded here.
+   */
+  requestActions?: LoadedRequestActions,
 ): Promise<Record<string, Tool>> => {
   if (!currentTools) return {};
 
@@ -523,26 +538,44 @@ export const convertExuluToolsToAiSdkTools = async (
     }
   }
 
-  // Skill actions (actions.yaml): one run_skill_action tool, only with a sandbox
-  // and at least one enabled skill whose downloaded version declares actions (or
-  // ships a broken actions.yaml worth telling the agent about). Pushed into currentTools, so
-  // it passes the approval, guard and audit wrapper below like every tool.
-  if (sharedSessionSandbox && !disabled.has(RUN_SKILL_ACTION_TOOL_ID)) {
-    // From the declarations pinned at download time, never from the session copy the agent can write.
-    const loadedActions = loadSkillActions(
-      sharedSessionSandbox.sessionDir,
-      currentSkills ?? [],
-      sharedSessionSandbox.skillActions,
+  // Skill actions (actions.yaml): one run_skill_action tool. Script actions need the
+  // sandbox and come from the declarations pinned at download time (never from the
+  // session copy the agent can write); a broken pinned actions.yaml is worth telling
+  // the agent about. Request actions are read from storage and sent by the backend,
+  // so they are offered with or without a sandbox. Pushed into currentTools, so the
+  // tool passes the approval, guard and audit wrapper below like every tool.
+  if (!disabled.has(RUN_SKILL_ACTION_TOOL_ID)) {
+    const loadedActions = sharedSessionSandbox
+      ? loadSkillActions(sharedSessionSandbox.sessionDir, currentSkills ?? [], sharedSessionSandbox.skillActions)
+      : { bySkill: {}, problems: [] };
+    const turnRequestActions =
+      requestActions ?? (await loadTurnRequestActions(currentSkills, exuluConfig, false));
+    const hasScriptActions = Object.values(loadedActions.bySkill).some((s) =>
+      Object.values(s.actions).some((a) => a.kind === "run"),
     );
-    const hasActions = Object.values(loadedActions.bySkill).some((s) => Object.keys(s.actions).length > 0);
-    if (hasActions || loadedActions.problems.length > 0) {
+    const hasRequestActions = Object.keys(turnRequestActions).length > 0;
+    if (hasScriptActions || hasRequestActions || loadedActions.problems.length > 0) {
       const contextIds = contexts.map((c) => c.id);
       const editor = parseKbEditorConfig(agent?.tools as any);
-      const sandbox = sharedSessionSandbox;
+      const auditLogger = getAuditLogger(exuluConfig ?? {});
+      // Gated like the tool-call audit of this tool.
+      const audit = auditLogger.shouldAuditTool(RUN_SKILL_ACTION_TOOL_ID)
+        ? (event: SkillRequestAuditEvent) => auditLogger.record(buildSkillRequestEvent(event))
+        : undefined;
       currentTools.push(
         createRunSkillActionTool({
-          handle: sandbox,
+          handle: sharedSessionSandbox,
           loaded: loadedActions,
+          requestActions: turnRequestActions,
+          sendRequest: async (args) =>
+            sendRequestAction({
+              ...args,
+              db: (await postgresClient()).db,
+              agent: agent ? { id: agent.id, name: agent.name } : undefined,
+              audit,
+            }),
+          publicSurface: isPublicSurface(req as any),
+          autoApproveTools: autoApproveTools === true,
           contexts,
           connectedContextIds: deriveConnectedContextIds({
             contextIds,

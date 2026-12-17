@@ -3,6 +3,8 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import type { ExuluAgentToolConfig } from "@EXULU_TYPES/models/exulu-agent-tool-config";
+import type { User } from "@EXULU_TYPES/models/user";
+import { answeredApprovalToolCallIds } from "@SRC/exulu/approval-revalidation";
 import type { ExuluContext } from "@SRC/exulu/context";
 import { ExuluTool } from "@SRC/exulu/tool";
 import { findContextItems, readContextItem } from "@SRC/templates/tools/context-read-tools";
@@ -10,8 +12,15 @@ import { contextToolSegment } from "@SRC/templates/tools/context-write-tools";
 import { ACTION_INPUTS_DIR, splitArtifactsBlock } from "../artifact-filter";
 import type { SessionSandboxHandle } from "../create-sandbox";
 import { ensureRealDirectory, removeEntryInside, writeFileInside } from "../safe-fs";
-import { describeActions, type LoadedSkillActions } from "./load";
-import type { ActionInput } from "./schema";
+import {
+  describeActions,
+  type LoadedRequestActions,
+  type LoadedSkillActions,
+  type RequestAction,
+  type RequestSkillRef,
+} from "./load";
+import type { RequestOutcome } from "./request-sender";
+import type { ActionInput, SkillAction } from "./schema";
 
 export const RUN_SKILL_ACTION_TOOL_ID = "run_skill_action";
 
@@ -24,6 +33,40 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 const listOrNone = (names: string[]) => (names.length ? names.join(", ") : "(none)");
+
+/** The sentence a changing request action answers where nobody can approve it (channels, guest pages). */
+export const NO_APPROVER_MESSAGE =
+  "This action changes data in another system and cannot run here, because nobody can approve it.";
+
+/** Sends one request action; the caller binds the database, the agent and the audit sink. */
+export type SendSkillRequest = (args: {
+  skill: RequestSkillRef;
+  actionName: string;
+  action: RequestAction;
+  inputs: Record<string, string>;
+  user?: User;
+}) => Promise<RequestOutcome>;
+
+/**
+ * The actions the tool offers, by skill: script actions from the sandbox's pinned
+ * declaration (a request action pinned there is dropped), request actions from
+ * storage. With both for one name, the stored request action wins.
+ */
+const mergeActions = (loaded: LoadedSkillActions, requestActions: LoadedRequestActions): LoadedSkillActions => {
+  const bySkill: LoadedSkillActions["bySkill"] = {};
+  for (const [name, entry] of Object.entries(loaded.bySkill)) {
+    const scripts: Record<string, SkillAction> = {};
+    for (const [actionName, action] of Object.entries(entry.actions)) {
+      if (action.kind === "run") scripts[actionName] = action;
+    }
+    bySkill[name] = { skillDir: entry.skillDir, actions: scripts };
+  }
+  for (const [name, entry] of Object.entries(requestActions)) {
+    const existing = Object.hasOwn(bySkill, name) ? bySkill[name]! : { skillDir: "", actions: {} };
+    bySkill[name] = { skillDir: existing.skillDir, actions: { ...existing.actions, ...entry.actions } };
+  }
+  return { bySkill, problems: loaded.problems };
+};
 
 type Resolved =
   | { name: string; type: "item"; context: ExuluContext; input: ActionInput & { type: "item" }; ref: { id?: string; external_id?: string } }
@@ -41,8 +84,18 @@ type Resolved =
  * written or run; any refusal means nothing runs.
  */
 export const createRunSkillActionTool = (deps: {
-  handle: Pick<SessionSandboxHandle, "sessionDir" | "runCommand">;
+  /** The session sandbox; absent when the agent has none (script actions then never run). */
+  handle?: Pick<SessionSandboxHandle, "sessionDir" | "runCommand">;
+  /** Script actions, from the declarations the sandbox pinned. */
   loaded: LoadedSkillActions;
+  /** Request actions, from storage (loadRequestActions). */
+  requestActions?: LoadedRequestActions;
+  /** Required when `requestActions` has any. */
+  sendRequest?: SendSkillRequest;
+  /** A channel turn or a guest page: nobody can approve, so a changing request action is refused. */
+  publicSurface?: boolean;
+  /** A routine run that approves its tools automatically: a changing request action runs without asking. */
+  autoApproveTools?: boolean;
   contexts: ExuluContext[];
   connectedContextIds: Set<string>;
   /** Cuts `text` to about `charLimit` characters (plus a truncation marker). */
@@ -53,16 +106,39 @@ export const createRunSkillActionTool = (deps: {
    */
   resultCharLimit: number;
 }): ExuluTool => {
-  const { handle, loaded, contexts, connectedContextIds, truncate, resultCharLimit } = deps;
+  const { handle, contexts, connectedContextIds, truncate, resultCharLimit } = deps;
+  const requestActions = deps.requestActions ?? {};
+  const hasRequestActions = Object.keys(requestActions).length > 0;
+  // A request action in the pinned copy is never used: only the stored one is.
+  const loaded = mergeActions(deps.loaded, requestActions);
 
-  const description =
-    "Run a declared action of a skill. The platform reads the knowledge-base items the action needs " +
-    "with the current user's rights, hands them to the skill's script as files, runs the script in the " +
-    "session sandbox and returns its exit code and output (files it creates come back as download links). " +
-    "Pass ids, filters and text only in `inputs`. Item inputs take an id string or { external_id }; " +
-    `items inputs take { where?, limit? } (default ${ITEMS_DEFAULT_LIMIT}, max ${ITEMS_MAX_LIMIT}); ` +
-    `text inputs take a string (max ${TEXT_MAX_CHARS} characters). Available actions:\n` +
-    describeActions(loaded);
+  const REQUEST_SENTENCE =
+    "A request action sends one request to another system and returns its status and answer; " +
+    "an action that changes data there asks the person before each call. ";
+  const description = handle
+    ? "Run a declared action of a skill. The platform reads the knowledge-base items the action needs " +
+      "with the current user's rights, hands them to the skill's script as files, runs the script in the " +
+      "session sandbox and returns its exit code and output (files it creates come back as download links). " +
+      (hasRequestActions ? REQUEST_SENTENCE : "") +
+      "Pass ids, filters and text only in `inputs`. Item inputs take an id string or { external_id }; " +
+      `items inputs take { where?, limit? } (default ${ITEMS_DEFAULT_LIMIT}, max ${ITEMS_MAX_LIMIT}); ` +
+      `text inputs take a string (max ${TEXT_MAX_CHARS} characters). Available actions:\n` +
+      describeActions(loaded)
+    : "Run a declared action of a skill. " +
+      REQUEST_SENTENCE +
+      `Pass the action's inputs by name in \`inputs\`; each takes a string (max ${TEXT_MAX_CHARS} characters). ` +
+      "Available actions:\n" +
+      describeActions(loaded);
+
+  /** The stored request action this input names, if it names one. Own properties only. */
+  const requestActionOf = (input: unknown): RequestAction | undefined => {
+    if (!isPlainObject(input)) return undefined;
+    const { skill, action } = input;
+    if (typeof skill !== "string" || typeof action !== "string") return undefined;
+    if (!Object.hasOwn(requestActions, skill)) return undefined;
+    const actions = requestActions[skill]!.actions;
+    return Object.hasOwn(actions, action) ? actions[action] : undefined;
+  };
 
   return new ExuluTool({
     id: RUN_SKILL_ACTION_TOOL_ID,
@@ -80,6 +156,16 @@ export const createRunSkillActionTool = (deps: {
     }),
     config: [],
     needsApproval: false,
+    // Asks exactly for a request action that changes data, where a person can answer.
+    // The answer depends only on the input, the surface and the routine's setting, all
+    // fixed for the turn, so the SDK's re-validation of an answered call gets the same
+    // answer; an answered call keeps needing approval even if the file changed since
+    // (approval-revalidation.ts). "Allow for this chat" never applies to a function form.
+    needsApprovalFn: async (input, { toolCallId, messages }) => {
+      if (answeredApprovalToolCallIds(messages as any).has(toolCallId)) return true;
+      if (deps.publicSurface || deps.autoApproveTools) return false;
+      return requestActionOf(input)?.request.changesData === true;
+    },
     execute: async (params: any) => {
       const refuse = (message: string) => ({ result: `Not run: ${message}` });
       const skillName = params?.skill;
@@ -99,7 +185,12 @@ export const createRunSkillActionTool = (deps: {
       }
       const action = skill.actions[actionName]!;
       const label = `${skillName} / ${actionName}`;
-      if (action.kind === "request") return refuse(`${label} is a request action, which is not available yet.`);
+      if (action.kind === "request" && action.request.changesData && deps.publicSurface) {
+        return { type: "skill_request_refused", reason: "no_approver", result: NO_APPROVER_MESSAGE };
+      }
+      if (action.kind === "run" && !handle) {
+        return refuse(`${label} is a script action, which needs the session's file sandbox; it is not available here.`);
+      }
       const declaredNames = Object.keys(action.inputs);
       const inputList = `Inputs of ${label}: ${listOrNone(declaredNames)}.`;
 
@@ -113,6 +204,44 @@ export const createRunSkillActionTool = (deps: {
           return refuse(`unknown input "${key}". ${inputList}`);
         }
       }
+
+      // ── Request action: text inputs only, sent by the backend, never through the sandbox ──
+      if (action.kind === "request") {
+        const inputs: Record<string, string> = {};
+        for (const [name, input] of Object.entries(action.inputs)) {
+          const value = Object.hasOwn(given, name) ? given[name] : undefined;
+          if (input.type !== "text") return refuse(`${label} declares a non-text input "${name}".`);
+          if (value === undefined || value === null) {
+            if (input.required) return refuse(`input "${name}" is required. ${inputList}`);
+            continue; // an absent optional input is left out; the renderer drops its parts
+          }
+          if (typeof value !== "string") return refuse(`input "${name}" must be a string.`);
+          if (value.length > TEXT_MAX_CHARS) {
+            return refuse(`input "${name}" is ${value.length} characters long; the maximum is ${TEXT_MAX_CHARS}.`);
+          }
+          inputs[name] = value;
+        }
+        if (!deps.sendRequest) return refuse(`${label} cannot be sent here.`);
+        const outcome = await deps.sendRequest({
+          skill: requestActions[skillName]!.skill,
+          actionName,
+          action,
+          inputs,
+          user: params?.user,
+        });
+        return outcome.ok
+          ? {
+              type: "skill_request_result",
+              skill: skillName,
+              action: actionName,
+              status: outcome.status,
+              truncated: outcome.truncated,
+              result: outcome.text,
+            }
+          : { type: "skill_request_refused", reason: outcome.reason, result: outcome.message };
+      }
+      const runHandle = handle!;
+
       const argsInput = Object.hasOwn(action.inputs, ARGS_FILE_STEM) ? action.inputs[ARGS_FILE_STEM] : undefined;
       if (argsInput && argsInput.type !== "text") {
         return refuse(
@@ -231,7 +360,7 @@ export const createRunSkillActionTool = (deps: {
       }
 
       // ── Write, run, always clean up ──
-      const sessionDir = handle.sessionDir;
+      const sessionDir = runHandle.sessionDir;
       const runId = randomUUID();
       const runRelative = `${ACTION_INPUTS_DIR}/${runId}`;
       try {
@@ -240,7 +369,7 @@ export const createRunSkillActionTool = (deps: {
         for (const { file, content } of files) {
           await writeFileInside(sessionDir, `${runRelative}/${file}`, JSON.stringify(content));
         }
-        const outcome = await handle.runCommand(action.run, {
+        const outcome = await runHandle.runCommand(action.run, {
           extraEnv: {
             EXULU_INPUTS_DIR: join(sessionDir, runRelative),
             EXULU_SKILL_DIR: skill.skillDir,

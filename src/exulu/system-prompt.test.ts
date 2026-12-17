@@ -1,4 +1,5 @@
-import { buildSystemPrompt, APPROVAL_GUARDRAIL, type SystemPromptParts } from "./system-prompt";
+import { buildSkillsBlock, buildSystemPrompt, skillsBlockFor, APPROVAL_GUARDRAIL, type SystemPromptParts } from "./system-prompt";
+import type { LoadedRequestActions } from "@EE/invoke-skills/skill-actions/load";
 
 const parts: SystemPromptParts = {
   instructions: "You are the NEWTON agent.",
@@ -54,5 +55,56 @@ describe("buildSystemPrompt", () => {
 
   test("a blank personal prompt adds no preferences line", () => {
     expect(buildSystemPrompt({ instructions: "A", personalPrompt: "   ", approvalGuardrail: "F" })).toBe("A\n\nF");
+  });
+});
+
+describe("skillsBlockFor", () => {
+  const skills = [
+    { name: "hub", description: "Contacts in the CRM." },
+    { name: "docx", description: "Writes Word files." },
+  ];
+  const action = (description: string, changesData: boolean, inputs: Record<string, unknown>) =>
+    ({
+      kind: "request",
+      description,
+      request: { method: changesData ? "POST" : "GET", url: "https://api.example.com/x", headers: {}, query: {}, changesData },
+      result: { maxChars: 8000 },
+      timeoutSeconds: 30,
+      inputs,
+    }) as never;
+  const requestActions: LoadedRequestActions = {
+    hub: {
+      skill: { id: "id-hub", name: "hub", version: 1 },
+      actions: {
+        find_contact: action("Find a contact by e-mail address.", false, {
+          email: { type: "text", required: true, description: "The address" },
+          limit: { type: "text", required: false },
+        }),
+        create_contact: action("Create a contact.", true, { email: { type: "text", required: true } }),
+      },
+    },
+  };
+
+  test("the system prompt lists request actions when the agent has no file tools, and is unchanged when it has them", () => {
+    expect(skillsBlockFor({ skills, hasFileTools: true, requestActions })).toBe(buildSkillsBlock(skills));
+    expect(skillsBlockFor({ skills, hasFileTools: false, requestActions: {} })).toBe(buildSkillsBlock(skills));
+
+    const block = skillsBlockFor({ skills, hasFileTools: false, requestActions })!;
+    expect(block).toContain("run_skill_action");
+    expect(block).toContain("- hub: Contacts in the CRM.");
+    expect(block).toContain("- find_contact: Find a contact by e-mail address. Inputs: email (text): The address; limit (text, optional).");
+    expect(block).toContain("- create_contact (changes data): Create a contact. Inputs: email (text).");
+    // It does not tell the agent to read files it cannot read, nor list skills it cannot use.
+    for (const absent of ["readFile", "SKILL.md", "bash", "skills/", "docx"]) expect(block).not.toContain(absent);
+  });
+
+  test("no skills, no block", () => {
+    expect(skillsBlockFor({ skills: [], hasFileTools: false, requestActions })).toBeUndefined();
+  });
+
+  test("the block is stable from turn to turn", () => {
+    expect(skillsBlockFor({ skills, hasFileTools: false, requestActions })).toBe(
+      skillsBlockFor({ skills: [...skills], hasFileTools: false, requestActions: { ...requestActions } }),
+    );
   });
 });
