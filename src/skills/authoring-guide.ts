@@ -70,7 +70,7 @@ Which contexts an action may read: only those the agent could read with its own 
 
 When the file is read: the platform takes \`${ACTIONS_FILE}\` from the saved skill version, when that version is downloaded into the session (the first turn, the first turn after a new version is saved, or a reload of the skills). ${ACTIONS_EDIT_NO_EFFECT} Save a new version instead; it is picked up on the next turn. Scripts still run from the session copy in \`skills/<name>/\`.
 
-Invalid file: a skill whose saved \`${ACTIONS_FILE}\` is invalid is ignored (its actions are not offered and the agent is shown the reason), and this authoring tool refuses to save one.
+Invalid file: a skill whose saved \`${ACTIONS_FILE}\` is invalid is ignored (its actions are not offered and the agent is shown the reason), and this authoring tool refuses to save one. The most common mistake is a plain value with a colon in it: a value that contains \`: \` or \` #\`, such as a description, must stand in double quotes (\`description: "Read one deal by its id: name, stage, amount."\`).
 
 Example:
 

@@ -144,7 +144,28 @@ const actionsFileError = (files: SkillFileInput[]): SkillToolOutput | null => {
   const file = files.find((f) => f.path === ACTIONS_FILE);
   if (!file) return null;
   const parsed = parseActionsYaml(file.content);
-  return parsed.ok ? null : err(`${ACTIONS_FILE} is invalid: ${parsed.error}. Nothing was saved; fix the file and call the tool again (skill_guide describes the format).`);
+  return parsed.ok
+    ? null
+    : err(
+        `${ACTIONS_FILE} is invalid: ${parsed.error}. Nothing was saved and the person was not asked; fix the file and call the tool again (skill_guide describes the format). ` +
+          `A value that contains ": " or " #", such as a description, must stand in double quotes.`,
+      );
+};
+
+/**
+ * True when the call carries an actions.yaml that does not parse. Such a call is
+ * not put on a card: the card could not be confirmed, and declining it would tell
+ * the model nothing. It runs instead, writes nothing (actionsFileError comes before
+ * every write) and hands the parse error back. The answer depends on the input
+ * alone, so it cannot change between the card and the approved call.
+ */
+const carriesInvalidActionsFile = (input: unknown): boolean => {
+  const raw = (input as { files?: unknown } | null | undefined)?.files;
+  if (!Array.isArray(raw)) return false;
+  return raw.some((entry) => {
+    const content = (entry as { content?: unknown } | null)?.content;
+    return safeSkillPath((entry as { path?: unknown } | null)?.path as string) === ACTIONS_FILE && typeof content === "string" && !parseActionsYaml(content).ok;
+  });
 };
 
 /** The request definitions of an actions.yaml text (already validated, or stored: an unusable one has none). */
@@ -245,7 +266,9 @@ export const createSkillAuthorTools = (agent: ExuluAgent, deps: SkillToolDeps = 
   const category = `${agent.name}_skills`;
   // Like the memory tools: when a card is wanted, it is wanted every time —
   // "approve for this chat" must not skip the visibility choice.
-  const approvalFn = config.skipApproval ? undefined : async () => true;
+  // A call with an actions.yaml that does not parse is the one exception: see
+  // carriesInvalidActionsFile.
+  const approvalFn = config.skipApproval ? undefined : async (input: unknown) => !carriesInvalidActionsFile(input);
   const tools: ExuluTool[] = [];
 
   tools.push(
