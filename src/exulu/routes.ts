@@ -79,6 +79,7 @@ import { sessionOptimizationLicensed } from "@EE/session-optimization/licence";
 import { isSidekickAgentId, isSidekickLicensed, SIDEKICK_AGENT_ID } from "@EE/sidekick/access";
 import { parseSidekickContext, sidekickContextPrompt } from "@EE/sidekick/context";
 import { sidekickRunGate, sidekickSessionGate } from "@EE/sidekick/gates";
+import { resolveSidekickSettings } from "@EE/sidekick/settings";
 import { recordLedgerStatistics, snapshotSafely } from "./optimization-ledger.ts";
 import { generateStream,
   generateSync,
@@ -795,7 +796,7 @@ export const createExpressRoutes = async (
       // new Sidekick session preselects, and its agent id.
       sidekick: {
         enabled: isSidekickLicensed(),
-        recommendedModel: config?.sidekick?.recommendedModel ?? null,
+        recommendedModel: (await resolveSidekickSettings(config)).recommendedModel,
         agentId: SIDEKICK_AGENT_ID,
       },
     });
@@ -855,7 +856,7 @@ export const createExpressRoutes = async (
         user,
         publicSurface: isPublicSurface(req),
         overrideModelId: req.headers["x-exulu-model-override"] as string | undefined,
-        recommendedModel: config?.sidekick?.recommendedModel,
+        recommendedModel: (await resolveSidekickSettings(config)).recommendedModel ?? undefined,
       });
       if (!sidekickGate.ok) {
         res.status(sidekickGate.status).json({ detail: sidekickGate.detail });
@@ -1483,7 +1484,7 @@ export const createExpressRoutes = async (
         user,
         publicSurface: isPublicSurface(req),
         overrideModelId: req.headers["x-exulu-model-override"] as string | undefined,
-        recommendedModel: config?.sidekick?.recommendedModel,
+        recommendedModel: (await resolveSidekickSettings(config)).recommendedModel ?? undefined,
       });
       if (!sidekickGate.ok) {
         res.status(sidekickGate.status).json({ detail: sidekickGate.detail });

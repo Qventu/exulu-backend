@@ -36,6 +36,8 @@ import { RBACResolver } from "../../../ee/rbac-resolver.ts";
 import { checkLicense } from "@EE/entitlements.ts";
 import { isSidekickLicensed } from "@EE/sidekick/access";
 import { buildSidekickAgent } from "@EE/sidekick/agent";
+import { resolveSidekickSettings } from "@EE/sidekick/settings";
+import { resolveCodeAgent } from "./code-agent";
 import { fileUploadsConfigured } from "@SRC/utils/file-uploads-configured";
 import { createWorkers } from "@EE/workers.ts";
 import { reportSystemDependencies } from "@SRC/exulu/system-dependencies.ts";
@@ -586,19 +588,11 @@ export class ExuluApp {
     // First check if the agent is defined as code
     // and provided to the ExuluApp constructor.
     if (this._agents.length > 0 && include.source.code) {
-      agentInstance = this._agents.find((x) => x.id === id);
+      // The Sidekick is rebuilt here from its stored settings on every lookup.
+      agentInstance = await resolveCodeAgent(this._agents, id, async () =>
+        buildSidekickAgent(this._config as ExuluConfig, await resolveSidekickSettings(this._config)),
+      );
       if (agentInstance) {
-        if (!agentInstance.RBAC) {
-          // Set default RBAC for agents that are defined
-          // as code in the ExuluApp constructor to public.
-          agentInstance.RBAC = {
-            type: "public",
-            users: [],
-            roles: [],
-          }
-          agentInstance.rights_mode = "public";
-        }
-        agentInstance.source = "code";
         return agentInstance;
       }
     }

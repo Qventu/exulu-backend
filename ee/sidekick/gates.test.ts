@@ -220,7 +220,7 @@ describe("wiring: agent run route", () => {
     expect(call).toContain("agentId: agent.id");
     expect(call).toMatch(/\buser,/);
     expect(call).toContain("publicSurface: isPublicSurface(req)");
-    expect(call).toContain("recommendedModel: config?.sidekick?.recommendedModel");
+    expect(call).toContain("recommendedModel: (await resolveSidekickSettings(config)).recommendedModel");
   });
 
   it("returns the gate's refusal right after the gate, before the guest gate and any generation", () => {
@@ -285,7 +285,7 @@ describe("wiring: agent run route", () => {
   it("puts the sidekick block in the config payload", () => {
     const payload = routes.split('app.get("/config"')[1]!.split("const registerAgentRunRoute")[0]!;
     expect(payload).toMatch(
-      /sidekick: \{\s*enabled: isSidekickLicensed\(\),\s*recommendedModel: config\?\.sidekick\?\.recommendedModel \?\? null,\s*agentId: SIDEKICK_AGENT_ID,\s*\}/,
+      /sidekick: \{\s*enabled: isSidekickLicensed\(\),\s*recommendedModel: \(await resolveSidekickSettings\(config\)\)\.recommendedModel,\s*agentId: SIDEKICK_AGENT_ID,\s*\}/,
     );
   });
 });
