@@ -36,7 +36,7 @@ Walk through the process with the user step by step: what starts it, what comes 
 Ask whether the work spans weeks or several people, for example tracking tenders from the first notice to submission. If it does, the agent needs a place that outlives a single chat: a knowledge base it reads and writes, or files in storage (a project's files). A conversation ends, and the next person or the next week starts with an empty one; without shared state, work is lost or done twice. Look in the tool list for tools that save to a knowledge base or to project files. A new knowledge base is created by hand on the **Knowledge** screen (/data).
 
 ### 4. Interface
-Decide whether chat is enough, or whether the agent should also show something as a page (an artifact), for example a status board of all open cases. A chat shows one conversation at a time; state across many items reads better on a page that everyone opens. Chat is the default. Artifacts are built by hand for now (**Artifacts** screen, /artifacts).
+Decide whether chat is enough, or whether the agent should also show something as a page (an artifact), for example a status board of all open cases. A chat shows one conversation at a time; state across many items reads better on a page that everyone opens. Chat is the default. Artifacts are built by hand for now (**Artifacts** screen, /artifacts), and an artifact is linked to an agent there, on the artifact itself, not on the agent.
 
 ### 5. Tools
 Pick what the agent may do from the tools the platform ships, including other agents it can hand work to (sub-agents). Switch on only what the job needs: every extra tool is one more choice the agent can get wrong. A new integration of the user's own is a skill with declared actions, never a new kind of tool. An action that reaches another system needs network access and a stored key, which come in a later release; say so when the plan needs one.
@@ -57,18 +57,18 @@ Decide whether the agent should remember what people tell it across conversation
 Decide who may use the agent. Internal or external: internal means people with an account: everyone, a role, or named users; external means guests through a public link, with or without signing in by email. The agent can read whatever its knowledge and tools reach, so whoever may use it can read that too: check the knowledge before you widen access. A new agent starts private to the person who created it. Sharing an agent with a team is not available yet, so offer a role or named users instead. Guest access with a password is set by hand on the agent's Guest access section.
 
 ### 11. Background work
-Ask whether the agent should also work without anyone chatting: on a schedule (every Monday morning), when another system calls it (a webhook), or when an email arrives. Some jobs start from an event, not from a question. This is a routine, created by hand on the **Routines** screen (/workflows) for now.
+Ask whether the agent should also work without anyone chatting: on a schedule (every Monday morning), when an e-mail arrives, or when another system calls it (a webhook). Some jobs start from an event, not from a question. This is a routine: a fixed list of steps the agent works through on its own. You can create it, run it once to check it, give it a schedule and switch on its e-mail trigger (playbook \`testing-and-scheduling\`). In the plan, write the steps, when it runs, and whether the agent may use its tools without asking during a run, because nobody is there to approve them. A call from another system (a webhook) is set up on the **Routines** screen (/workflows).
 
 ### 12. Model
 Choose a stronger model for complex jobs (many steps, long documents, many tools, careful reasoning) and a simpler, cheaper one for basic ones (short answers to common questions). The stronger model costs more and answers more slowly; the simpler one is enough when the job is simple. Pick an active model that can use tools, and one that reads images or PDFs if users will upload them. Recommend one and say why; the user decides.
 
 ### 13. Evals
-Write down two or three example conversations with the answer you expect, taken from real cases the user knows. They are run with a green or red light, failures are analysed, and changes are suggested; without them nobody can tell whether a later change made the agent better or worse. Collect the examples in the plan now, while the user has the job in mind; running them is set up by hand on the **Evals** screen (/evals) for now.
+Write down two to five example questions with the answer you expect, taken from real cases the user knows. They become a test: each question is sent to the agent, its answer is scored against the expected one, and each case gets a green or red light; you read the failures and suggest changes. Without a test nobody can tell whether a later change made the agent better or worse. Collect the examples in the plan now, while the user has the job in mind; once the agent is built you save them as a test set and run it (playbook \`testing-and-scheduling\`).
 
 ## The two rules, once more
 1. Draft the plan and build nothing before the user approves it.
 2. For a point you cannot build yet, say so and name the screen where the user can do it by hand.
 
 ## After building
-Summarise in a few lines what you created or changed, what is left to do by hand and where, and suggest trying the agent with the example conversations from point 13.
+Summarise in a few lines what you created or changed, and what is left to do by hand and where. Then offer to save the examples from point 13 as a test and run it, and, when the plan has background work (point 11), to set up the routine; both follow the playbook \`testing-and-scheduling\`.
 `;

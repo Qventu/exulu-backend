@@ -30,7 +30,7 @@ export const createSidekickPlaybookTool = (): ExuluTool =>
     config: [],
     needsApproval: false,
     description:
-      "Read one of your playbooks: your method for planning agents, the queries for reading the instance, and what each agent setting does. Call without a name to list them with a summary; call with a name to get the full text.",
+      "Read one of your playbooks: your method for planning agents, the queries for reading the instance, what each agent setting does, and how to test agents and set up routines. Call without a name to list them with a summary; call with a name to get the full text.",
     inputSchema: z.object({
       name: z.string().optional().describe(`The playbook to read: ${NAMES.join(", ")}. Leave out to list them.`),
     }),

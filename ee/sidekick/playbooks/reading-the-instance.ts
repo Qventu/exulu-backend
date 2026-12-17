@@ -165,6 +165,68 @@ export const READ_QUERIES: ReadQuery[] = [
 }`,
     variables: { page: 1, limit: 50 },
   },
+  {
+    title: "Test sets",
+    when: "Before you save a test set, to see whether the agent already has one you should extend instead. A test set is not tied to an agent; the agent is chosen when it is run.",
+    source: "queries/queries.ts GET_EVAL_SETS",
+    query: `query SidekickEvalSets($page: Int!, $limit: Int!, $filters: [FilterEval_set]) {
+  eval_setsPagination(page: $page, limit: $limit, filters: $filters, sort: { field: "updatedAt", direction: DESC }) {
+    pageInfo { itemCount hasNextPage }
+    items { id name description updatedAt }
+  }
+}`,
+    variables: { page: 1, limit: 20, filters: [{ name: { contains: "support" } }] },
+  },
+  {
+    title: "Test cases of one test set",
+    when: "Before you change a test set: the case ids to send with a change, each case's conversation (`inputs`: the user messages are the question) and its expected answer.",
+    source: "queries/queries.ts GET_TEST_CASES",
+    query: `query SidekickTestCases($page: Int!, $limit: Int!, $filters: [FilterTest_case]) {
+  test_casesPagination(page: $page, limit: $limit, filters: $filters) {
+    pageInfo { itemCount hasNextPage }
+    items { id name description inputs expected_output updatedAt }
+  }
+}`,
+    variables: { page: 1, limit: 50, filters: [{ eval_set_id: { eq: "<test set id>" } }] },
+  },
+  {
+    title: "Test runs of one test set",
+    when: "To find an earlier run to run again (its id, agent, pass mark and cases). The scores of each run are on the test set's page (/evals/<test set id>).",
+    source: "queries/queries.ts GET_EVAL_RUNS",
+    query: `query SidekickEvalRuns($page: Int!, $limit: Int!, $filters: [FilterEval_run]) {
+  eval_runsPagination(page: $page, limit: $limit, filters: $filters, sort: { field: "createdAt", direction: DESC }) {
+    pageInfo { itemCount hasNextPage }
+    items { id name agent_id pass_threshold test_case_ids createdAt }
+  }
+}`,
+    variables: { page: 1, limit: 20, filters: [{ eval_set_id: { eq: "<test set id>" } }] },
+  },
+  {
+    title: "Routines (list, or those of one agent)",
+    when: "For the Background work point, before you create a routine: whether one already does the job. `variables` lists the placeholders in its steps; `queue` empty means it cannot run yet. Filter by `agent` to see one agent's routines.",
+    source: "app/(application)/workflows/queries.ts GET_WORKFLOW_TEMPLATES",
+    query: `query SidekickRoutines($page: Int!, $limit: Int!, $filters: [FilterWorkflow_template]) {
+  workflow_templatesPagination(page: $page, limit: $limit, filters: $filters, sort: { field: "updatedAt", direction: DESC }) {
+    pageInfo { itemCount hasNextPage }
+    items { id name description agent queue auto_approve_tools variables updatedAt }
+  }
+}`,
+    variables: { page: 1, limit: 20, filters: [{ agent: { eq: "<agent id>" } }] },
+  },
+  {
+    title: "One routine, with its schedule and triggers",
+    when: "Before you change, schedule, run or trigger a routine: its steps (`steps_json`; messages marked as placeholder are not steps), its schedule (cron in the server's timezone, and the next run) and its triggers (an e-mail trigger has `type` \"email\", and `config.allowed_senders` says who may send). The e-mail address is never readable here; the user copies it from the routine's Triggers section.",
+    source: "app/(application)/workflows/queries.ts GET_WORKFLOW_TEMPLATE_BY_ID, GET_WORKFLOW_SCHEDULE, GET_WORKFLOW_TRIGGERS (without webhook_url and has_signing_secret)",
+    query: `query SidekickRoutine($id: ID!) {
+  workflow_templateById(id: $id) {
+    id name description agent queue auto_approve_tools
+    steps_json variables rights_mode updatedAt
+  }
+  workflowSchedule(workflow: $id) { schedule next }
+  workflowTriggers(workflow: $id) { id type enabled last_fired_at config run_as_user }
+}`,
+    variables: { id: "<routine id>" },
+  },
 ];
 
 const renderQuery = (q: ReadQuery): string =>

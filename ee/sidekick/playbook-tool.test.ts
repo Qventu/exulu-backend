@@ -1,7 +1,7 @@
 import { parse, validate } from "graphql";
 
 import { createSDL } from "@SRC/graphql/schemas/index";
-import { rolesSchema } from "@EE/schemas";
+import { evalRunsSchema, evalSetsSchema, rolesSchema, testCasesSchema, workflowTemplatesSchema } from "@EE/schemas";
 import { addCoreFields, coreSchemas } from "@SRC/postgres/core-schema";
 
 import { findCustomerName } from "@SRC/__tests__/sidekick/customer-names";
@@ -13,14 +13,14 @@ import { assertQueryOnly } from "./read-tool";
 const exec = (params: Record<string, unknown>) =>
   (createSidekickPlaybookTool() as any).tool.execute({ user: { id: 1 }, ...params }, {}) as Promise<SidekickPlaybookOutput>;
 
-const NAMES = ["method", "reading-the-instance", "agent-settings"];
+const NAMES = ["method", "reading-the-instance", "agent-settings", "testing-and-scheduling"];
 
 describe("sidekick_playbook", () => {
   it("needs no approval", () => {
     expect(createSidekickPlaybookTool().needsApproval).toBe(false);
   });
 
-  it("lists the three playbooks with their summaries when no name is given", async () => {
+  it("lists the four playbooks with their summaries when no name is given", async () => {
     const out = await exec({});
     expect(out.type).toBe("sidekick_playbook_list");
     if (out.type !== "sidekick_playbook_list") return;
@@ -79,16 +79,87 @@ describe("playbook content", () => {
     expect(body).toContain("say so and name the screen");
   });
 
-  it("agent-settings names what is out of reach", () => {
+  /** The text of one "### n. Heading" point of the method, up to the next heading. */
+  const methodPoint = (n: number) => {
+    const body = PLAYBOOKS.method.body;
+    const start = body.indexOf(`### ${n}. `);
+    const end = body.indexOf("\n#", start + 1);
+    return body.slice(start, end);
+  };
+
+  it("method: routines and evals are built with the tools, no longer by hand", () => {
+    for (const n of [11, 13]) {
+      expect(methodPoint(n)).not.toContain("by hand");
+      expect(methodPoint(n)).toContain("testing-and-scheduling");
+    }
+    const after = PLAYBOOKS.method.body.slice(PLAYBOOKS.method.body.indexOf("## After building"));
+    expect(after).toContain("testing-and-scheduling");
+    expect(after).not.toMatch(/by hand[^.]*(routine|eval|test)/i);
+  });
+
+  /** The "Out of reach" section of agent-settings. */
+  const outOfReach = () => {
     const body = PLAYBOOKS["agent-settings"].body;
-    for (const thing of ["knowledge bases", "Variables", "Routines", "Evals", "Artifacts", "avatar", "guest password"]) {
-      expect(body).toContain(thing);
+    return body.slice(body.indexOf("## Out of reach"));
+  };
+
+  it("agent-settings names what is out of reach, and routines and evals are no longer among it", () => {
+    const section = outOfReach();
+    for (const thing of ["knowledge bases", "Variables", "Artifacts", "avatar", "guest password"]) {
+      expect(section).toContain(thing);
+    }
+    expect(section).not.toMatch(/Routines|Evals|\/workflows|\/evals/);
+  });
+
+  it("agent-settings documents the knowledge base editor and how an artifact is linked", () => {
+    const body = PLAYBOOKS["agent-settings"].body;
+    expect(body).toContain("knowledge_editor");
+    expect(body).toContain("skip_approval");
+    expect(body).toContain(
+      "An artifact is linked to an agent on the artifact itself, on the **Artifacts** screen (/artifacts); an agent has no artifact section. Never tell the user otherwise.",
+    );
+    // The sentence about tools added with empty settings excludes the knowledge base editor.
+    expect(body).toMatch(/added with empty settings[^.]*except the knowledge base editor/);
+  });
+
+  it("testing-and-scheduling covers cost, tools without asking, the pass mark and the rest", () => {
+    const body = PLAYBOOKS["testing-and-scheduling"].body;
+    for (const thing of [
+      "cost",
+      "without asking",
+      "pass mark",
+      "not started",
+      "placeholder",
+      "timezone",
+      "auto-approve",
+      "Triggers section",
+      "evalRunId",
+      "does not see the question",
+      "Never claim",
+    ]) {
+      expect([thing, body.includes(thing)]).toEqual([thing, true]);
     }
   });
 
   it("reading-the-instance covers agents, skills, tools, contexts, memory bases, roles, users and models", () => {
     const fields = READ_QUERIES.map((q) => q.query).join("\n");
-    for (const root of ["agentsPagination", "skillsPagination", "tools(", "contexts", "memoryBases", "rolesPagination", "usersPagination", "litellmCatalog"]) {
+    for (const root of [
+      "agentsPagination",
+      "skillsPagination",
+      "tools(",
+      "contexts",
+      "memoryBases",
+      "rolesPagination",
+      "usersPagination",
+      "litellmCatalog",
+      "eval_setsPagination",
+      "test_casesPagination",
+      "eval_runsPagination",
+      "workflow_templatesPagination",
+      "workflow_templateById",
+      "workflowSchedule(",
+      "workflowTriggers(",
+    ]) {
       expect(fields).toContain(root);
     }
     for (const q of READ_QUERIES) expect(PLAYBOOKS["reading-the-instance"].body).toContain(q.query);
@@ -118,6 +189,10 @@ describe("reading-the-instance queries", () => {
     expect(assertQueryOnly(query)).toEqual({ ok: true });
   });
 
+  it("no query selects a trigger's webhook address or a secret", () => {
+    for (const q of READ_QUERIES) expect([q.title, /webhook_url|secret/.test(q.query)]).toEqual([q.title, false]);
+  });
+
   /*
    * The tables routes.ts builds the schema from that these queries touch
    * (roles taken directly, as coreSchemas only lists it with a licence), plus a stand-in knowledge base with id "products" for
@@ -134,6 +209,10 @@ describe("reading-the-instance queries", () => {
       core.agentsSchema(),
       core.variablesSchema(),
       core.transcriptionJobsSchema(),
+      addCoreFields(evalSetsSchema),
+      addCoreFields(testCasesSchema),
+      addCoreFields(evalRunsSchema),
+      addCoreFields(workflowTemplatesSchema),
     ],
     [products],
     [],

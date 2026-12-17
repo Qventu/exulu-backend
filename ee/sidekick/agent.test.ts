@@ -123,24 +123,39 @@ describe("SIDEKICK_PROMPT", () => {
     expect(SIDEKICK_PROMPT).toContain('sidekick_playbook (name "method")');
     expect(SIDEKICK_PROMPT).toContain('"reading-the-instance"');
     expect(SIDEKICK_PROMPT).toContain('"agent-settings"');
+    expect(SIDEKICK_PROMPT).toContain('"testing-and-scheduling"');
   });
 });
 
 describe("collectSidekickTools", () => {
+  const SIDEKICK_TOOL_IDS = [
+    "sidekick_read",
+    "sidekick_playbook",
+    "sidekick_agent_create",
+    "sidekick_agent_update",
+    "sidekick_eval_set_save",
+    "sidekick_eval_run",
+    "sidekick_routine_save",
+    "sidekick_routine_schedule",
+    "sidekick_routine_run",
+    "sidekick_routine_email_trigger",
+  ];
+
   it("returns nothing for another agent", () => {
     expect(collectSidekickTools({ id: "another" } as any, {})).toEqual([]);
     expect(collectSidekickTools(undefined, {})).toEqual([]);
   });
 
-  it("returns the four Sidekick tools when the id comes in upper case", () => {
-    expect(collectSidekickTools({ id: SIDEKICK_AGENT_ID.toUpperCase() } as any, {})).toHaveLength(4);
+  it("returns the ten Sidekick tools when the id comes in upper case", () => {
+    expect(collectSidekickTools({ id: SIDEKICK_AGENT_ID.toUpperCase() } as any, {}).map((t) => t.id).sort()).toEqual(
+      [...SIDEKICK_TOOL_IDS].sort(),
+    );
   });
 
-  it("returns the four Sidekick tools for the Sidekick", () => {
+  it("returns the ten Sidekick tools for the Sidekick, each once", () => {
     const tools = collectSidekickTools(buildSidekickAgent(withoutUploads), { approvedTools: [], context: { route: "/agents" } });
-    expect(tools.map((t) => t.id).sort()).toEqual(
-      ["sidekick_agent_create", "sidekick_agent_update", "sidekick_playbook", "sidekick_read"].sort(),
-    );
+    expect(tools.map((t) => t.id).sort()).toEqual([...SIDEKICK_TOOL_IDS].sort());
+    expect(new Set(tools.map((t) => t.id)).size).toBe(SIDEKICK_TOOL_IDS.length);
   });
 });
 
