@@ -1,6 +1,5 @@
 import { parse } from "graphql";
 import { parseKbEditorConfig } from "@SRC/templates/tools/kb-editor-config";
-import { agentChangesSchema } from "./agent-changes";
 import {
   CREATE_AGENT,
   createSidekickAgentTools,
@@ -266,11 +265,24 @@ describe("sidekick_agent_update", () => {
         update.alwaysAskWhen?.({ agentId: "a1", changes: { knowledge_editor: { contexts: {}, skip_approval: true } } }),
       ).toBe(true);
     });
-    it("is false for a knowledge_editor change without skip_approval when the scoped key is present", () => {
+    it("is true for a knowledge_editor change that grants a write, even when both allow keys are present", () => {
+      const { update } = tools({ approvedTools: both });
+      expect(
+        update.alwaysAskWhen?.({ agentId: "a1", changes: { knowledge_editor: { contexts: { leads: { create: false, update: true } } } } }),
+      ).toBe(true);
+    });
+    it("is false for a remove-only knowledge_editor change when the scoped key is present", () => {
       const { update } = tools({ approvedTools: ["tool-sidekick_agent_update:a1"] });
       expect(
-        update.alwaysAskWhen?.({ agentId: "a1", changes: { knowledge_editor: { contexts: { leads: { create: true, update: false } } } } }),
+        update.alwaysAskWhen?.({
+          agentId: "a1",
+          changes: { knowledge_editor: { contexts: { leads: { create: false, update: false } }, skip_approval: false } },
+        }),
       ).toBe(false);
+    });
+    it("is true for skip_approval: true alone, even when both allow keys are present", () => {
+      const { update } = tools({ approvedTools: both });
+      expect(update.alwaysAskWhen?.({ agentId: "a1", changes: { knowledge_editor: { contexts: {}, skip_approval: true } } })).toBe(true);
     });
     it("is true for another agent than the allowed one", () => {
       const { update } = tools({ approvedTools: both });
@@ -431,6 +443,13 @@ describe("documents and access mapping", () => {
     expect(out.type).toBe("sidekick_changed");
   });
 
+  it("a declared knowledge.settings key passes the record walk", async () => {
+    const stub = stubRun({ read: () => ({ data: { agentById: { id: "a1", name: "Helper", tools: [] } } }) });
+    const { update } = tools({ run: stub.run, readStoredToolIds: async () => [] });
+    const out = await exec(update, { agentId: "a1", changes: { knowledge: { settings: { logging: true } } } });
+    expect(out).toMatchObject({ type: "sidekick_changed", changed: ["knowledge"] });
+  });
+
   it("knowledge_editor.contexts takes context ids as free keys", async () => {
     const stub = stubRun({
       read: () => ({ data: { agentById: { id: "a1", name: "Helper", tools: [] } } }),
@@ -440,12 +459,6 @@ describe("documents and access mapping", () => {
     const { update } = tools({ run: stub.run, readStoredToolIds: async () => [] });
     const out = await exec(update, { agentId: "a1", changes: { knowledge_editor: { contexts: { leads: { create: true, update: false } } } } });
     expect(out.type).toBe("sidekick_changed");
-  });
-
-  it("agentChangesSchema accepts knowledge_editor", () => {
-    const input = { knowledge_editor: { contexts: { leads: { create: true, update: false } }, skip_approval: true } };
-    const parsed = agentChangesSchema.safeParse(input);
-    expect(parsed.success && parsed.data).toEqual(input);
   });
 
   it("an unreadable skill gives sidekick_no_access and no mutation", async () => {

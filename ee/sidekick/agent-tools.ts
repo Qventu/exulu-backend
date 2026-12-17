@@ -17,6 +17,7 @@ import {
   agentChangesObject,
   applyAgentChanges,
   SEARCH_TOOL_ID,
+  grantsKnowledgeWrite,
   touchesAccess,
   touchesUnattendedWrite,
   type AgentChangeRefs,
@@ -497,7 +498,8 @@ export const createSidekickAgentTools = (
     needsApproval: true,
     alwaysAskWhen: (input) => {
       const { agentId, changes } = (input ?? {}) as { agentId?: string; changes?: AgentChanges };
-      return touchesAccess(changes ?? {}) || touchesUnattendedWrite(changes ?? {}) || !approvedTools.includes(`tool-sidekick_agent_update:${agentId}`);
+      const c = changes ?? {};
+      return touchesAccess(c) || touchesUnattendedWrite(c) || grantsKnowledgeWrite(c) || !approvedTools.includes(`tool-sidekick_agent_update:${agentId}`);
     },
     description:
       "Change an existing agent as the current user, after their approval. Send only the fields to change; the change is applied to the agent as it is when approved. Refused when the agent has unsaved edits on screen.",

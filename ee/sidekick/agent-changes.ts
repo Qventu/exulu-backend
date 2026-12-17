@@ -175,6 +175,14 @@ export const touchesAccess = (c: AgentChanges): boolean => c?.access !== undefin
 /** True when the change lets the agent write to knowledge bases without asking. */
 export const touchesUnattendedWrite = (c: AgentChanges): boolean => c?.knowledge_editor?.skip_approval === true;
 
+/**
+ * True when the change grants create or update on at least one knowledge base.
+ * Always asks again: on an agent that already writes without asking, a new
+ * grant extends unattended writing even when skip_approval is left out.
+ */
+export const grantsKnowledgeWrite = (c: AgentChanges): boolean =>
+  Object.values(c?.knowledge_editor?.contexts ?? {}).some((p) => p?.create === true || p?.update === true);
+
 const SCALAR_KEYS = [
   "name",
   "description",
@@ -336,10 +344,14 @@ const applyKnowledgeEditor = (
   }
   const current = next[index]!;
   const entry: AgentToolEntry = { ...current, config: (Array.isArray(current.config) ? current.config : []).map((row) => ({ ...row })) };
+  // parseKbEditorConfig reads `value` before `variable`; a stale `value`
+  // would hide what is written here, so it is dropped.
   const upsert = (name: string, variable: string, type: string) => {
     const at = entry.config.findIndex((row) => row.name === name);
-    if (at >= 0) entry.config[at] = { ...entry.config[at]!, variable, type };
-    else entry.config.push({ name, variable, type });
+    if (at >= 0) {
+      const { value: _stale, ...rest } = entry.config[at]!;
+      entry.config[at] = { ...rest, variable, type };
+    } else entry.config.push({ name, variable, type });
   };
 
   const stored = asObject(entry.config.find((row) => row.name === "knowledge_bases")?.variable, "knowledge base editor selection");
@@ -352,10 +364,10 @@ const applyKnowledgeEditor = (
   const granted: Record<string, unknown> = {};
   for (const [id, value] of Object.entries(stored)) {
     if (!visible.has(id)) granted[id] = value;
-    else if (requested[id]) granted[id] = requested[id];
+    else if (Object.hasOwn(requested, id)) granted[id] = requested[id];
   }
   for (const [id, value] of Object.entries(requested)) {
-    if (!(id in granted)) granted[id] = value;
+    if (!Object.hasOwn(granted, id)) granted[id] = value;
   }
   upsert("knowledge_bases", JSON.stringify(granted), "json");
   if (editor.skip_approval !== undefined) upsert("skip_approval", editor.skip_approval ? "true" : "false", "boolean");

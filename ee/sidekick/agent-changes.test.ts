@@ -2,6 +2,7 @@ import { parseKbEditorConfig } from "@SRC/templates/tools/kb-editor-config";
 import {
   agentChangesSchema,
   applyAgentChanges,
+  grantsKnowledgeWrite,
   touchesAccess,
   touchesUnattendedWrite,
   type AgentChangeRefs,
@@ -327,6 +328,40 @@ describe("applyAgentChanges knowledge_editor", () => {
     expect(out.changed).toEqual([]);
   });
 
+  it("drops a stored value key from the rows it writes, so the new variable is what is read", () => {
+    const current = {
+      id: "a1",
+      tools: [editorEntry([
+        { name: "knowledge_bases", variable: "", value: "{}", type: "json" } as any,
+        { name: "skip_approval", variable: "", value: "false", type: "boolean" } as any,
+      ])],
+    };
+    const contexts = { leads: { create: true, update: false } };
+    const out = applyAgentChanges(current, { knowledge_editor: { contexts, skip_approval: true } }, refs());
+    const entry = findEditor(out.patch.tools);
+    expect(row(entry, "knowledge_bases")).not.toHaveProperty("value");
+    expect(row(entry, "skip_approval")).not.toHaveProperty("value");
+    expect(parseKbEditorConfig(out.patch.tools)).toEqual({ enabled: true, knowledgeBases: contexts, skipApproval: true });
+  });
+
+  it("a visible context id named constructor is granted as asked and nothing else changes", () => {
+    const current = {
+      id: "a1",
+      tools: [editorEntry([{ name: "knowledge_bases", variable: '{"leads":{"create":true,"update":false}}', type: "json" }])],
+    };
+    const out = applyAgentChanges(
+      current,
+      { knowledge_editor: { contexts: { leads: { create: true, update: false }, constructor: { create: false, update: true } } } },
+      refs(["leads", "constructor"]),
+    );
+    expect(JSON.parse(row(findEditor(out.patch.tools), "knowledge_bases").variable)).toEqual({
+      leads: { create: true, update: false },
+      constructor: { create: false, update: true },
+    });
+    const unchanged = applyAgentChanges(current, { knowledge_editor: { contexts: { leads: { create: true, update: false } } } }, refs(["leads", "constructor"]));
+    expect(unchanged.changed).toEqual([]);
+  });
+
   it("keeps a stored grant on a knowledge base the user cannot see", () => {
     const current = {
       id: "a1",
@@ -347,6 +382,18 @@ describe("applyAgentChanges knowledge_editor", () => {
     expect(parseKbEditorConfig(out.patch.tools)).toEqual({ enabled: true, knowledgeBases: contexts, skipApproval: true });
     // As stored: the tools column goes through the mutation as a JSON string.
     expect(parseKbEditorConfig(JSON.stringify(out.patch.tools))).toEqual({ enabled: true, knowledgeBases: contexts, skipApproval: true });
+  });
+});
+
+describe("grantsKnowledgeWrite", () => {
+  it("is true when any context gets create or update", () => {
+    expect(grantsKnowledgeWrite({ knowledge_editor: { contexts: { a: { create: false, update: false }, b: { create: true, update: false } } } })).toBe(true);
+    expect(grantsKnowledgeWrite({ knowledge_editor: { contexts: { a: { create: false, update: true } } } })).toBe(true);
+  });
+  it("is false for a remove-only change or no knowledge_editor", () => {
+    expect(grantsKnowledgeWrite({ knowledge_editor: { contexts: { a: { create: false, update: false } } } })).toBe(false);
+    expect(grantsKnowledgeWrite({ knowledge_editor: { contexts: {} } })).toBe(false);
+    expect(grantsKnowledgeWrite({ instructions: "x" })).toBe(false);
   });
 });
 
