@@ -148,3 +148,22 @@ test("the request example in the guide parses and shows a key, an input and a ch
   expect(fences[1]).toContain("{{key:");
   expect(fences[1]).toContain("{{input:");
 });
+
+test("every yaml example in the guide parses and every input has a description", () => {
+  const fences = [...SKILL_AUTHORING_GUIDE.matchAll(/```yaml\n([\s\S]*?)```/g)].map((m) => m[1]!);
+  expect(fences.length).toBeGreaterThanOrEqual(2);
+  for (const yaml of fences) {
+    const parsed = parseActionsYaml(yaml);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) continue;
+    for (const action of Object.values(parsed.actions)) {
+      for (const [name, input] of Object.entries(action.inputs)) expect([name, !!input.description]).toEqual([name, true]);
+    }
+  }
+});
+
+test("the guide says what an agent without a sandbox sees, and no longer says a missing sandbox hides request actions", () => {
+  expect(SKILL_AUTHORING_GUIDE).toContain("An agent without a file sandbox is shown only the skill's description");
+  expect(SKILL_AUTHORING_GUIDE).toContain("changed while a conversation is running");
+  expect(SKILL_AUTHORING_GUIDE).not.toContain("the agent has no sandbox or the file is invalid");
+});

@@ -93,6 +93,10 @@ describe("the Integrations section of the method", () => {
     const section = integrations();
     const fences = [...section.matchAll(/```yaml\n([\s\S]*?)```/g)];
     expect(fences).toHaveLength(1);
+    const described = parseActionsYaml(fences[0]![1]!);
+    if (described.ok) {
+      for (const a of Object.values(described.actions)) for (const i of Object.values(a.inputs)) expect(i.description).toBeTruthy();
+    }
     const parsed = parseActionsYaml(fences[0]![1]!);
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
@@ -110,6 +114,35 @@ describe("the Integrations section of the method", () => {
     }
     expect(get.url).toContain("{{input:");
     expect(post.body).toBeDefined();
+  });
+});
+
+describe("what an agent without a file sandbox sees", () => {
+  it("step 4 and step 9 say the descriptions must work on their own", () => {
+    const section = integrations();
+    expect(section).toContain("an agent without one sees only the skill's description");
+    expect(section).toContain("never told to read");
+    expect(section).toContain("work on their own");
+    expect(section).toContain("An agent without a sandbox sees only the descriptions");
+  });
+
+  it("point 2 limits the sandbox rule to scripts and names what is really unavailable", () => {
+    const start = method.indexOf("### 2. ");
+    const point = method.slice(start, method.indexOf("\n#", start + 1));
+    expect(point).not.toContain("Skills run in the agent's file sandbox");
+    expect(point).not.toContain("without a working sandbox");
+    expect(point).toContain("needs no sandbox");
+    expect(point).toContain("file storage is not set up");
+    expect(PLAYBOOKS["agent-settings"].body).toContain("sees only the skill's, each action's and each input's description");
+  });
+
+  it("step 7 says a changed key name needs the card again, step 8 says ready, the limits and the refresh rule are stated", () => {
+    const section = integrations();
+    expect(section).toContain("the person has to approve the card again");
+    expect(section).toContain("only once the action is ready");
+    expect(section).toContain("never in the path or the body");
+    expect(section).toContain("empty value for an input used in the path is refused");
+    expect(section).toContain("changed while a conversation is running, the call is refused");
   });
 });
 

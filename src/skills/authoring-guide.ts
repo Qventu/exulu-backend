@@ -89,6 +89,7 @@ actions:
         description: The contract to summarize.
       amendments:
         type: items
+        description: The active amendments of the contract.
         context: amendments
         where: { status: { eq: active }, archived: { eq: false } }
       focus:
@@ -122,7 +123,9 @@ Keys of an action: \`description\`, \`request\` (below), \`inputs\` (text inputs
 
 Approval. A request action cannot run until it is approved. The approval covers the method, the address, every header and query entry, the body and \`changes_data\`; any change to these needs a new review. A new address needs a super admin, once per instance; a key's use needs a person whose role may manage variables; approving the skill card applies what that person may approve and the rest waits. An approved skill card reviews the actions of the version it shows.
 
-Where it runs. A read-only request action runs wherever the agent runs. One that changes data asks the person in a chat every time, and in a queued routine follows the routine's approval setting (it waits for a person, or runs if the routine approves its tools automatically). Everywhere else (test runs, the API without streaming, channels, guest pages, an agent called by another agent) it is refused.
+An agent without a file sandbox is shown only the skill's description and, for each request action, its name, a "(changes data)" marker, its description and each input's name, type, optional flag and description; it is never told to read \`SKILL.md\`. Write those descriptions so each works on its own: when to use the action, what each input means and the format of its values, and that it changes data. With a sandbox the agent also reads \`SKILL.md\`.
+
+Where it runs. A read-only request action runs wherever the agent runs. If an action is changed while a conversation is running, the call is refused and the person asks again in a new message. One that changes data asks the person in a chat every time, and in a queued routine follows the routine's approval setting (it waits for a person, or runs if the routine approves its tools automatically). Everywhere else (test runs, the API without streaming, channels, guest pages, an agent called by another agent) it is refused.
 
 Example:
 
@@ -166,8 +169,10 @@ actions:
     inputs:
       ticket_id:
         type: text
+        description: The number of the ticket.
       comment:
         type: text
+        description: The text of the comment.
     request:
       method: POST
       url: "https://api.example.com/v1/tickets/{{input:ticket_id}}/comments"
@@ -178,7 +183,7 @@ actions:
 \`\`\`
 
 ## 7. Stay usable elsewhere
-Describe in SKILL.md a manual path that works without actions (for example: read the item with the read tools and follow the same steps by hand). Other hosts ignore \`${ACTIONS_FILE}\`, and on this platform an agent may not have the action available (the agent has no sandbox or the file is invalid; an action whose knowledge base is not connected is listed but refused when called).
+Describe in SKILL.md a manual path that works without actions (for example: read the item with the read tools and follow the same steps by hand). Other hosts ignore \`${ACTIONS_FILE}\`, and on this platform an agent may not have the action available (a script action needs the agent's file sandbox, and the file may be invalid; an action whose knowledge base is not connected is listed but refused when called).
 
 ## 8. Limits
 - At most ${MAX_FILES} files per call to the authoring tools, each at most ${MAX_FILE_BYTES / 1024} KB; the \`${ACTIONS_FILE}\` limit is ${ACTIONS_MAX_BYTES / 1024} KB.
