@@ -106,6 +106,37 @@ describe("buildRequestReview", () => {
 });
 
 describe("reviewSentences", () => {
+  it("marks a POST declared read-only and asks the reviewer to check it; a GET and a changing POST are not marked", async () => {
+    const yaml = `version: 1
+actions:
+  search:
+    description: Search
+    request:
+      method: POST
+      url: https://api.example.com/v1/search
+      changes_data: false
+      body:
+        q: x
+  create:
+    description: Create
+    request:
+      method: POST
+      url: https://api.example.com/v1/items
+  lookup:
+    description: Look up
+    request:
+      method: GET
+      url: https://api.example.com/v1/items
+`;
+    const db = makeDb({ variables: [], platform_configurations: [approvedHosts] });
+    const review = (await buildRequestReview(db, { actionsYaml: yaml, user: superAdmin }))!;
+    const flag = Object.fromEntries(review.actions.map((a) => [a.action, a.declaredReadOnly]));
+    expect(flag).toEqual({ search: true, create: false, lookup: false });
+    const sentences = reviewSentences(review);
+    expect(sentences).toContain("search is a POST declared read-only: check that it changes nothing.");
+    expect(sentences.filter((t) => t.includes("declared read-only"))).toHaveLength(1);
+  });
+
   it("names what is ready and what waits for whom", async () => {
     const db = makeDb({ variables: [], platform_configurations: [] });
     const review = (await buildRequestReview(db, { actionsYaml: YAML, user: user() }))!;

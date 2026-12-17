@@ -21,19 +21,20 @@ import { parseActionsYaml, type RequestDefinition, type SkillAction } from "./sc
 
 /**
  * An action's state with what a card needs to show it: the fingerprint of the definition it
- * was evaluated from, the author's description and the URL's path as written (placeholders
- * unrendered, no query string). A key value can be in none of them.
+ * was evaluated from, the author's description, the URL's path as written (placeholders
+ * unrendered, no query string) and whether it is a POST declared read-only (`changes_data:
+ * false`: the one non-GET that runs unasked, so the reviewer is the only check that it
+ * changes nothing). A key value can be in none of them.
  */
-export type FingerprintedAction = ActionState & { fingerprint: string; description: string; path: string };
+export type DisplayFields = { fingerprint: string; description: string; path: string; declaredReadOnly: boolean };
+export type FingerprintedAction = ActionState & DisplayFields;
 
 /** The display fields of one action; `description` is the author's text from actions.yaml. */
-export const displayFields = (
-  def: RequestDefinition,
-  description: string,
-): { fingerprint: string; description: string; path: string } => ({
+export const displayFields = (def: RequestDefinition, description: string): DisplayFields => ({
   fingerprint: fingerprintRequest(def),
   description,
   path: requestPath(def),
+  declaredReadOnly: def.method.toUpperCase() === "POST" && !def.changesData,
 });
 
 export type RequestReview = {
@@ -88,6 +89,9 @@ export const reviewSentences = (review: RequestReview): string[] => {
   for (const key of review.waiting.keys) out.push(`The key ${key} still needs to be granted by a person who may manage keys.`);
   const notStored = unique(review.actions.flatMap((a) => a.keys.filter((k) => !k.stored).map((k) => k.name)));
   for (const key of notStored) out.push(`The key ${key} has not been stored yet.`);
+  for (const a of review.actions) {
+    if (a.declaredReadOnly) out.push(`${a.action} is a POST declared read-only: check that it changes nothing.`);
+  }
   return out;
 };
 
