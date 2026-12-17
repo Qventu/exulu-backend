@@ -1,0 +1,289 @@
+import CryptoJS from "crypto-js";
+import type { User } from "@EXULU_TYPES/models/user";
+import { guardedFetch, GuardedFetchError } from "@SRC/exulu/net/guarded-fetch";
+import { BlockedAddressError } from "@SRC/exulu/net/public-address";
+import type { AuditSkillRequestInput } from "@SRC/exulu/audit/event";
+import { evaluateAction, loadApprovedHosts, parseApprovals, storedKeyNames } from "./approvals";
+import { renderRequest, requestKeyNames, RequestTemplateError } from "./request";
+import type { ResultRules, SkillAction } from "./schema";
+
+export type SkillRequestAuditEvent = AuditSkillRequestInput;
+
+export type RequestOutcome =
+  | { ok: true; status: number; text: string; truncated: boolean }
+  | {
+      ok: false;
+      reason: "waiting" | "missing_key" | "blocked" | "bad_input" | "failed";
+      message: string;
+    };
+
+const READ_LIMIT_BYTES = 2 * 1024 * 1024;
+const REMOVED = "[key removed]";
+
+/** Every form of a secret that is scrubbed: raw, base64, base64url (padded and not), percent-encoded, JSON-escaped. */
+const formsOf = (secret: string): string[] => {
+  const b = Buffer.from(secret, "utf8");
+  const b64 = b.toString("base64");
+  const b64url = b.toString("base64url");
+  const forms = new Set<string>([
+    secret,
+    b64,
+    b64.replace(/=+$/, ""),
+    b64url,
+    b64url + "=".repeat((4 - (b64url.length % 4)) % 4),
+    encodeURIComponent(secret),
+    JSON.stringify(secret).slice(1, -1),
+  ]);
+  return [...forms].filter((f) => f.length > 0);
+};
+
+/** Replaces every form of every secret, longest first. No secret is too short to scrub. */
+const scrub = (text: string, secrets: string[]): string => {
+  const forms = [...new Set(secrets.filter((s) => s.length > 0).flatMap(formsOf))].sort((a, b) => b.length - a.length);
+  let out = text;
+  for (const f of forms) out = out.split(f).join(REMOVED);
+  return out;
+};
+
+const baseType = (contentType: string): string => contentType.split(";")[0]!.trim().toLowerCase();
+
+const isReadable = (contentType: string): boolean => {
+  const type = baseType(contentType);
+  return (
+    type.startsWith("text/") ||
+    type === "application/json" ||
+    type.endsWith("+json") ||
+    type === "application/xml" ||
+    type.endsWith("+xml")
+  );
+};
+const isJson = (contentType: string): boolean => {
+  const type = baseType(contentType);
+  return type === "application/json" || type.endsWith("+json");
+};
+
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** The part of `value` at a dotted path, keeping the nesting; arrays are walked element by element. */
+const pick = (value: unknown, segs: string[]): unknown => {
+  if (segs.length === 0) return value;
+  if (Array.isArray(value)) {
+    const items = value.map((v) => pick(v, segs)).filter((v) => v !== undefined);
+    return items.length ? items : undefined;
+  }
+  if (!isObject(value) || !Object.hasOwn(value, segs[0]!)) return undefined;
+  const inner = pick(value[segs[0]!], segs.slice(1));
+  return inner === undefined ? undefined : { [segs[0]!]: inner };
+};
+
+const merge = (a: unknown, b: unknown): unknown => {
+  if (Array.isArray(a) && Array.isArray(b)) return a.map((x, i) => (i < b.length ? merge(x, b[i]) : x));
+  if (isObject(a) && isObject(b)) {
+    const out: Record<string, unknown> = { ...a };
+    for (const [k, v] of Object.entries(b)) {
+      Object.defineProperty(out, k, {
+        value: Object.hasOwn(out, k) ? merge(out[k], v) : v,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return out;
+  }
+  return b;
+};
+
+const mapStrings = (v: unknown, f: (s: string) => string): unknown => {
+  if (typeof v === "string") return f(v);
+  if (Array.isArray(v)) return v.map((x) => mapStrings(x, f));
+  if (isObject(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [f(k), mapStrings(x, f)]));
+  return v;
+};
+
+/**
+ * What the model reads. `fields` narrows a JSON answer (an unparsable or non-JSON
+ * answer is returned whole). Keys are scrubbed BEFORE the cut, so the cut cannot
+ * leave half of one.
+ */
+export const shapeAnswer = (
+  body: Buffer,
+  contentType: string,
+  rules: ResultRules,
+  secrets: string[],
+  bodyTruncated = false,
+): { text: string; truncated: boolean } => {
+  let text = body.toString("utf8");
+  if (rules.fields?.length && isJson(contentType)) {
+    try {
+      const parsed = JSON.parse(text);
+      let kept: unknown = undefined;
+      for (const path of rules.fields) {
+        const part = pick(parsed, path.split("."));
+        if (part !== undefined) kept = kept === undefined ? part : merge(kept, part);
+      }
+      // Scrub the decoded strings too, so an escaped form (\/ or \uXXXX) in the raw text cannot hide a key.
+      text = JSON.stringify(mapStrings(kept ?? {}, (s) => scrub(s, secrets)));
+    } catch {
+      // not parsable: the text goes on as it is
+    }
+  }
+  text = scrub(text, secrets);
+  let truncated = bodyTruncated;
+  if (text.length > rules.maxChars) {
+    text = text.slice(0, rules.maxChars);
+    const last = text.charCodeAt(text.length - 1);
+    if (last >= 0xd800 && last <= 0xdbff) text = text.slice(0, -1);
+    truncated = true;
+  }
+  return { text, truncated };
+};
+
+const fail = (reason: Extract<RequestOutcome, { ok: false }>["reason"], message: string): RequestOutcome => ({
+  ok: false,
+  reason,
+  message,
+});
+
+/** Loads and decrypts one stored key. Selects only the columns it needs: the skill-access switch is never read. */
+const loadKey = async (db: any, name: string): Promise<string | undefined> => {
+  const row = await db.from("variables").where({ name }).select("value", "encrypted").first();
+  if (!row || typeof row.value !== "string") return undefined;
+  if (!row.encrypted) return row.value === "" ? undefined : row.value;
+  try {
+    const secret = process.env.NEXTAUTH_SECRET;
+    if (!secret) return undefined;
+    const value = CryptoJS.AES.decrypt(row.value, secret).toString(CryptoJS.enc.Utf8);
+    return value === "" ? undefined : value;
+  } catch {
+    return undefined;
+  }
+};
+
+const waitingMessage = (state: ReturnType<typeof evaluateAction>, hadApproval: boolean): string => {
+  const parts: string[] = [];
+  if (!state.hostApproved) {
+    parts.push(`The address ${state.host} has not been approved for this instance yet; a super admin can approve it.`);
+  }
+  if (!state.definitionApproved) {
+    parts.push(hadApproval ? "This action was changed and needs a new review." : "This action has not been reviewed yet.");
+  }
+  for (const k of state.keys) {
+    // A key grant belongs to an approved definition; until the review, it is not asked for.
+    if (state.definitionApproved && !k.granted) {
+      parts.push(`The key ${k.name} has not been granted to this action; a person who may manage keys can grant it.`);
+    }
+    if (!k.stored) parts.push(`The key ${k.name} has not been stored yet.`);
+  }
+  return parts.join(" ");
+};
+
+export const sendRequestAction = async (input: {
+  db: any;
+  skill: { id: string; name: string; version: number; request_approvals?: unknown };
+  actionName: string;
+  action: Extract<SkillAction, { kind: "request" }>;
+  inputs: Record<string, string>;
+  user?: User;
+  agent?: { id: string; name?: string };
+  fetchImpl?: typeof guardedFetch;
+  audit?: (event: SkillRequestAuditEvent) => void;
+}): Promise<RequestOutcome> => {
+  const { db, skill, actionName, action } = input;
+  const def = action.request;
+  const secrets: string[] = [];
+  const safe = (text: string) => scrub(text, secrets);
+
+  try {
+    // 1. Approvals
+    const approvals = parseApprovals(skill.request_approvals);
+    let state: ReturnType<typeof evaluateAction>;
+    try {
+      const hosts = (await loadApprovedHosts(db)).map((h) => h.host);
+      const stored = await storedKeyNames(db, requestKeyNames(def));
+      state = evaluateAction(actionName, def, approvals, hosts, stored);
+    } catch (e) {
+      if (e instanceof RequestTemplateError) return fail("failed", e.message);
+      throw e;
+    }
+    if (!state.ready) {
+      return fail("waiting", waitingMessage(state, Object.hasOwn(approvals.actions, actionName)));
+    }
+
+    // 2. Keys, at the last moment
+    const keys: Record<string, string> = {};
+    for (const name of requestKeyNames(def)) {
+      const value = await loadKey(db, name);
+      if (value === undefined) return fail("missing_key", `The key ${name} could not be read.`);
+      keys[name] = value;
+      secrets.push(value);
+    }
+
+    // 3. Render
+    const optional = Object.entries(action.inputs)
+      .filter(([, i]) => i.type === "text" && i.required === false)
+      .map(([n]) => n);
+    let rendered;
+    try {
+      rendered = renderRequest(def, input.inputs, keys, optional);
+    } catch (e) {
+      if (e instanceof RequestTemplateError) return fail("bad_input", safe(e.message));
+      throw e;
+    }
+
+    // 4. Send
+    const started = Date.now();
+    const path = new URL(rendered.url).pathname;
+    const emit = (httpStatus?: number) => {
+      if (!input.audit) return;
+      try {
+        input.audit({
+          skill: { id: skill.id, name: skill.name, version: skill.version },
+          action: actionName,
+          method: rendered.method,
+          host: state.host,
+          path,
+          httpStatus,
+          durationMs: Date.now() - started,
+          userId: input.user?.id,
+          agentId: input.agent?.id,
+        });
+      } catch {
+        // an audit sink must never fail the call
+      }
+    };
+    let response;
+    try {
+      response = await (input.fetchImpl ?? guardedFetch)(rendered.url, {
+        method: rendered.method,
+        headers: rendered.headers,
+        body: rendered.body,
+        followRedirects: false,
+        timeoutMs: action.timeoutSeconds * 1000,
+        maxBytes: READ_LIMIT_BYTES,
+      });
+    } catch (e) {
+      emit(undefined);
+      if (e instanceof BlockedAddressError) return fail("blocked", safe(e.message));
+      if (e instanceof GuardedFetchError) return fail("failed", safe(e.message));
+      return fail("failed", "The request could not be sent.");
+    }
+    emit(response.status);
+
+    // 5. Shape
+    if (response.redirectedTo !== undefined) {
+      return fail("blocked", "The service answered with a redirect, which is not followed.");
+    }
+    if (response.body.length > 0 && !isReadable(response.contentType)) {
+      const type = safe(baseType(response.contentType).slice(0, 100)) || "unknown";
+      return fail(
+        "failed",
+        `The service answered with content of type ${type}, which cannot be read; only JSON and text are supported.`,
+      );
+    }
+    const shaped = shapeAnswer(response.body, response.contentType, action.result, secrets, response.truncated);
+    return { ok: true, status: response.status, text: shaped.text, truncated: shaped.truncated };
+  } catch {
+    // An unexpected error may carry anything: report none of it.
+    return fail("failed", "The request could not be completed.");
+  }
+};

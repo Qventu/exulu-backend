@@ -11,6 +11,7 @@ export type AuditClient = {
 export const AUDIT_EVENT_TYPES = {
   TOOL_CALL: "tool.call",
   SKILL_SANDBOX_CREATED: "skill.sandbox.created",
+  SKILL_REQUEST_SENT: "skill.request.sent",
 } as const;
 
 export type AuditEvent = {
@@ -77,4 +78,20 @@ export type AuditSkillSandboxInput = {
   strippedSecretCount: number;
   degradedSandbox: boolean;
   client?: AuditClient;
+};
+
+// Context handed to the skill-request emitter (see emitters/skill-request.ts).
+// Deliberately closed: no header, query string, body, input or answer text.
+export type AuditSkillRequestInput = {
+  skill: { id: string; name: string; version: number };
+  action: string;
+  method: string;
+  host: string;
+  /** The path only: never the query string. */
+  path: string;
+  /** The HTTP status the service answered; absent when the call did not get an answer. */
+  httpStatus?: number;
+  durationMs: number;
+  userId?: unknown;
+  agentId?: string;
 };
