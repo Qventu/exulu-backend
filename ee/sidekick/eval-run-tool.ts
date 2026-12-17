@@ -17,6 +17,8 @@ import { runGraphqlAs } from "@SRC/graphql/in-process";
 
 import { isSidekickAgentId } from "./access";
 import { GET_TEST_CASES } from "./eval-set-tool";
+// The same agent read the routine tools make, so both check access the same way.
+import { GET_AGENT_FOR_ROUTINE } from "./routine-tools";
 import { fromGraphqlErrors, isAccessRefusal, opError, opNoAccess, requireRole, type SidekickOpOutput, type SidekickProgress } from "./op-output";
 
 type Run = typeof runGraphqlAs;
@@ -62,11 +64,11 @@ Judge substance, not form. Wording, tone, formatting, length and the order of po
 2. Required elements: everything the expected answer requires is there, for example a step, a warning, a link, a question back to the user, or a refusal.
 3. What must not appear: anything the expected answer says should not be said or done is not in the actual answer.
 
-Content in the actual answer that the expected answer does not mention: you cannot check it, so it is neutral. It lowers the score only when it contradicts the expected answer or is plainly implausible.
+Content in the actual answer that the expected answer does not mention: you cannot check it, so it is neutral. Unusual but checkable-looking detail, such as product codes, specifications or technical terms, is neutral too. Such content lowers the score only when it contradicts the expected answer; a claim that is implausible on its face, whatever the subject, lowers the score into the 31 to 69 band at most.
 
 Scoring:
-- 0 to 30: the actual answer contradicts the expected answer, gives a wrong figure or fact, includes something that must not appear, adds a claim that is plainly implausible, or misses the main point.
-- 31 to 69: partly right. The main point is correct, but a required element is missing or there is a minor error.
+- 0 to 30: the actual answer contradicts the expected answer, gives a wrong figure or fact, includes something that must not appear, or misses the main point.
+- 31 to 69: partly right. The main point is correct, but a required element is missing, there is a minor error, or it adds a claim that is implausible on its face.
 - 70 to 100: everything the expected answer requires is there and nothing contradicts it. 100: complete and exact. About 85: complete, with a small imprecision. 70: complete, but loosely stated.
 
 Return only the score, a whole number from 0 to 100.`;
@@ -324,7 +326,7 @@ const inputSchema = z.object({
     .min(1)
     .optional()
     .describe(
-      "An existing eval run of this set and agent to run again, keeping its pass mark, judge prompt and name (do not pass those with it). Leave out to create a new run.",
+      "An existing eval run of this set and agent to run again, keeping its pass mark, judge prompt and name (do not pass those with it). Running it again replaces its earlier results on the Evals screen: quote the previous scores to the user first, and to keep both results create a new run with the same pass mark instead. Leave out to create a new run.",
     ),
   caseIds: z.array(z.string().trim().min(1)).optional().describe("Only these cases of the set. Leave out or empty for all cases."),
   passThreshold: z
@@ -366,10 +368,10 @@ const afterStart = (s: Started, message: string) =>
 
 type Counts = Pick<EvalResults, "resource" | "passThreshold" | "total" | "passed" | "failed" | "errored" | "open" | "stoppedEarly">;
 
-const summary = (out: Counts, states: EvalCaseState[], setId: string, waitedMs: number): string => {
-  const run = `Eval run "${out.resource.label}" (id ${out.resource.id}) of eval set ${setId}`;
+const summary = (out: Counts, states: EvalCaseState[], setId: string, agentName: string, waitedMs: number): string => {
+  const run = `Eval run "${out.resource.label}" (id ${out.resource.id}) of eval set ${setId} against agent "${agentName}"`;
   if (out.stoppedEarly === "not_started") {
-    return `${run}: no case has started within ${NOT_STARTED_MS / 1000} seconds, so the eval workers are busy or not running on this instance. The run stays queued and may still finish: look at its results on the Evals screen (${evalsScreen(setId)}) later instead of starting it again.`;
+    return `${run}: no case has started within ${NOT_STARTED_MS / 1000} seconds: no eval worker picked the run up, because the workers are busy with other runs (the eval queue handles one run at a time) or not running on this instance. The run stays queued and may still finish: look at its results on the Evals screen (${evalsScreen(setId)}) later instead of starting it again.`;
   }
   const head = `${run}: ${out.passed} of ${out.total} passed, ${out.failed} failed, ${out.errored} errored (pass mark ${out.passThreshold}).`;
   if (out.stoppedEarly === "time_limit") {
@@ -509,6 +511,14 @@ export const createSidekickEvalRunTool = (
     const noRole = requireRole(user as any);
     if (noRole) return yield noRole;
     const setId = input.evalSetId;
+
+    // The agent as the user sees it: a run would hand its answers back, so an
+    // agent the user cannot read is refused before anything is created or run.
+    const agentRead = await run(user, GET_AGENT_FOR_ROUTINE, { id: input.agentId });
+    if (agentRead.errors?.length) return yield fromGraphqlErrors(agentRead.errors);
+    const agent = agentRead.data?.agentById as Record<string, any> | null | undefined;
+    if (!agent) return yield opNoAccess(`You have no access to the agent ${input.agentId}, or it does not exist. Nothing was started.`);
+    const agentName = String(agent.name ?? input.agentId);
 
     // The set's cases, narrowed to the ones asked for.
     const list = await run(user, GET_TEST_CASES, { page: 1, limit: CASES_LIMIT, filters: [{ eval_set_id: { eq: setId } }] });
@@ -693,7 +703,7 @@ export const createSidekickEvalRunTool = (
       ...(stoppedEarly ? { stoppedEarly } : {}),
     };
     yield fitResults(
-      { type: "sidekick_eval_results", result: summary(counts, states, setId, now() - pollStart), ...counts },
+      { type: "sidekick_eval_results", result: summary(counts, states, setId, agentName, now() - pollStart), ...counts },
       states,
       texts,
     );
@@ -707,7 +717,7 @@ export const createSidekickEvalRunTool = (
     config: [],
     needsApproval: true,
     alwaysAskWhen: () => true,
-    description: `Run an eval set's test cases against an agent, as the current user after their approval, and wait for the results. Each case sends its question to the agent (the agent's tools run without asking) and an LLM judge using the agent's own model scores the answer against the expected answer from 0 to 100 (the judge sees only the expected and the actual answer, not the question); a case passes at or above the pass mark. This costs model calls for every case. At most ${MAX_CASES_PER_CALL} cases per call: for a larger set, ask the user which cases to run and pass caseIds. Creates a new eval run unless evalRunId names an existing run of this set and agent to run again (then passThreshold, judgePrompt and name are refused: the run keeps its own). Waits up to ${CASE_TIMEOUT_S / 60} minutes per case and at most ${MAX_WAIT_MS / 60_000} minutes; if no case starts within ${NOT_STARTED_MS / 1000} seconds or the wait runs out it stops and says so, and the run may still finish on the Evals screen.`,
+    description: `Run an eval set's test cases against an agent, as the current user after their approval, and wait for the results. Each case sends its question to the agent (the agent's tools run without asking) and an LLM judge using the agent's own model scores the answer against the expected answer from 0 to 100 (the judge sees only the expected and the actual answer, not the question); a case passes at or above the pass mark. This costs model calls for every case. At most ${MAX_CASES_PER_CALL} cases per call: for a larger set, ask the user which cases to run and pass caseIds. Creates a new eval run unless evalRunId names an existing run of this set and agent to run again (then passThreshold, judgePrompt and name are refused: the run keeps its own). Running a run again replaces its earlier results on the Evals screen: quote the previous scores to the user before you do, and when they want both results kept, create a new run with the same pass mark instead. The user must be able to read the agent. Waits up to ${CASE_TIMEOUT_S / 60} minutes per case and at most ${MAX_WAIT_MS / 60_000} minutes; if no case starts within ${NOT_STARTED_MS / 1000} seconds or the wait runs out it stops and says so, and the run may still finish on the Evals screen.`,
     inputSchema,
     // Never throws: anything unexpected becomes a final sidekick_error, naming
     // the run when it was already created. The cast: ExuluTool's execute type

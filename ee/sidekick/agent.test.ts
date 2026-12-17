@@ -114,6 +114,11 @@ describe("SIDEKICK_PROMPT", () => {
     expect(findCustomerName(SIDEKICK_NO_WEB_SEARCH_SENTENCE)).toBeNull();
   });
 
+  it("says routines are created, scheduled and run, and only their e-mail trigger is switched on", () => {
+    expect(SIDEKICK_PROMPT).toContain("create, schedule and run routines, and switch on a routine's e-mail trigger");
+    expect(SIDEKICK_PROMPT).not.toMatch(/trigger routines by e-mail/);
+  });
+
   it("describes the tools truthfully", () => {
     expect(SIDEKICK_PROMPT).toContain("sidekick_read");
     expect(SIDEKICK_PROMPT).toMatch(/no fragments, aliases or directives/);

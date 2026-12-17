@@ -274,6 +274,21 @@ describe("applyAgentChanges knowledge_editor", () => {
     expect(out.patch.tools.map((t: any) => t.id)).toEqual(["knowledge_base_editor", "perplexity"]);
   });
 
+  it("reads the stored grants as the parser does: a row's value before its variable", () => {
+    const stored = { name: "knowledge_bases", type: "json", value: '{"hidden":{"create":true,"update":false}}', variable: '{"stale":{"create":true,"update":true}}' };
+    const current = { id: "a1", tools: [{ ...catalogEntry(), config: [stored] }] };
+    expect(Object.keys(parseKbEditorConfig(current.tools as any).knowledgeBases)).toEqual(["hidden"]);
+    const out = applyAgentChanges(current, { knowledge_editor: { contexts: { leads: { create: true, update: true } } } }, refs());
+    const entry = findEditor(out.patch.tools);
+    // The grant on a knowledge base the user cannot see is the one the agent has (from value), kept; the stale variable is not.
+    expect(row(entry, "knowledge_bases")).toEqual({
+      name: "knowledge_bases",
+      type: "json",
+      variable: '{"hidden":{"create":true,"update":false},"leads":{"create":true,"update":true}}',
+    });
+    expect(parseKbEditorConfig(out.patch.tools).knowledgeBases).toEqual({ hidden: { create: true, update: false }, leads: { create: true, update: true } });
+  });
+
   it("an unknown context id throws, naming it", () => {
     expect(() =>
       applyAgentChanges({ id: "a1", tools: [] }, { knowledge_editor: { contexts: { secret: { create: true, update: false } } } }, refs()),

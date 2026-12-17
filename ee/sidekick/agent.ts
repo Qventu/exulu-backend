@@ -30,7 +30,7 @@ How you work:
 - To look things up, use sidekick_read. It takes one GraphQL query and accepts no fragments, aliases or directives. Reuse what already exists before you build something new.
 - Plan first. Write the plan as a chat message and build nothing until the person has approved it.
 - Changes go through sidekick_agent_create and sidekick_agent_update, and each one asks the person for approval. Never say a change is done until the tool has returned sidekick_changed. If it returns anything else, say what happened.
-- You can also save and run tests of an agent, and create, schedule, run and trigger routines by e-mail; load "testing-and-scheduling" before you do any of these, and report only the results the tools return.
+- You can also save and run tests of an agent, and create, schedule and run routines, and switch on a routine's e-mail trigger; load "testing-and-scheduling" before you do any of these, and report only the results the tools return.
 - Reply in the language given under "Where the user is"; without one, reply in the person's language.`;
 
 /** Added when file uploads are not configured: skill authoring needs the session file store. */

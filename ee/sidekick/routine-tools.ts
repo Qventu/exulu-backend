@@ -468,7 +468,7 @@ const saveSchema = z.object({
   }
 });
 
-const createSaveTool = (run: Run): ExuluTool =>
+const createSaveTool = (run: Run, timezone: () => string): ExuluTool =>
   new ExuluTool({
     id: "sidekick_routine_save",
     name: "sidekick_routine_save",
@@ -477,18 +477,18 @@ const createSaveTool = (run: Run): ExuluTool =>
     config: [],
     needsApproval: true,
     alwaysAskWhen: () => true,
-    description: `Create a routine (an agent working through a fixed list of steps, unattended), or change an existing one, as the current user after their approval. A routine needs a queue to run: left out, the instance's only routine queue is used. With routineId only the fields that differ are written; leave out steps to keep them, and the steps are replaced only when their texts differ. Steps that contain attachments or agent messages, more than 10 steps, or a step over 8000 characters are edited on the Routines screen; the other fields of such a routine can still be changed here without steps. autoApproveTools: true means ${AUTO_APPROVE_MEANS}.`,
+    description: `Create a routine (an agent working through a fixed list of steps, unattended), or change an existing one, as the current user after their approval. A routine needs a queue to run: left out, the instance's only routine queue is used. With routineId only the fields that differ are written; leave out steps to keep them, and the steps are replaced only when their texts differ. Steps that contain attachments or agent messages, more than 10 steps, or a step over 8000 characters are edited on the Routines screen; the other fields of such a routine can still be changed here without steps. autoApproveTools: true means ${AUTO_APPROVE_MEANS}. When the agent, the steps or automatic approval of a routine with a schedule or an enabled e-mail trigger change, the next unattended run uses the change: the result says what is live. The queue of a routine with a schedule cannot be changed here: remove the schedule, change the queue, then set the schedule again.`,
     inputSchema: saveSchema,
     execute: async (params: any): Promise<SidekickOpOutput> => {
       try {
-        return await save(run, params);
+        return await save(run, timezone, params);
       } catch (e) {
         return opError(e instanceof Error ? e.message : String(e));
       }
     },
   });
 
-const save = async (run: Run, params: any): Promise<SidekickOpOutput> => {
+const save = async (run: Run, timezone: () => string, params: any): Promise<SidekickOpOutput> => {
   const user = params.user as ActingUser;
   if (!user?.id) return opError("Saving a routine requires a signed-in user.");
   if (isSidekickAgentId(typeof params.agentId === "string" ? params.agentId.trim() : params.agentId)) {
@@ -609,6 +609,31 @@ const save = async (run: Run, params: any): Promise<SidekickOpOutput> => {
   if (!changed.length) {
     return { type: "sidekick_changed", action: "updated", resource, changed: [], result: `Routine "${input.name}" already has these values; nothing was changed.` };
   }
+
+  // The schedule lives in the routine's current queue and is found only there:
+  // moving a scheduled routine to another queue would leave its scheduler
+  // behind, still firing, and out of reach. So a queue change waits until the
+  // routine has no schedule.
+  let knownSchedule: ScheduleRead | undefined;
+  if (data.queue !== undefined && stored.queue) {
+    const current = await readSchedule(run, user, id);
+    if ("output" in current) {
+      return opError(
+        `Routine "${stored.name}" would move from the queue "${stored.queue}" to "${data.queue}", but whether it has a schedule could not be checked (${current.output.result}). A scheduled routine cannot change its queue, so nothing was changed.`,
+      );
+    }
+    if (current.schedule) {
+      return opError(
+        `Routine "${stored.name}" has a schedule ("${current.schedule}"), and its queue cannot change while it has one: the schedule would stay behind in the queue "${stored.queue}", keep running and no longer be reachable. Nothing was changed. To move it: remove the schedule (sidekick_routine_schedule with remove: true), change the queue, then set the schedule again.`,
+      );
+    }
+    knownSchedule = current;
+  }
+  // What runs unattended with these changes: said in the result, never blocking the save.
+  const live = ["agent", "steps_json", "auto_approve_tools"].some((key) => key in data)
+    ? await liveNote(run, user, id, timezone(), knownSchedule)
+    : "";
+
   const updated = await run(user, UPDATE_WORKFLOW_TEMPLATE, { id, ...data });
   if (updated.errors?.length) return fromGraphqlErrors(updated.errors);
   const autoApprove = data.auto_approve_tools !== undefined ? data.auto_approve_tools === true : stored.auto_approve_tools === true;
@@ -617,8 +642,35 @@ const save = async (run: Run, params: any): Promise<SidekickOpOutput> => {
     action: "updated",
     resource,
     changed,
-    result: `Updated routine "${input.name}" (id ${id}): ${changed.join(", ")}. ${notes(placeholdersIn(given ?? steps.parts), autoApprove)}`,
+    result: `Updated routine "${input.name}" (id ${id}): ${changed.join(", ")}. ${notes(placeholdersIn(given ?? steps.parts), autoApprove)}${live ? ` ${live}` : ""}`,
   };
+};
+
+/**
+ * What of a routine runs unattended (its schedule, its enabled e-mail
+ * trigger), as sentences for a save result. A failed or refused read is said,
+ * not raised: the save goes through either way.
+ */
+const liveNote = async (run: Run, user: ActingUser, id: string, zone: string, known?: ScheduleRead): Promise<string> => {
+  const scheduleRead = known ?? (await readSchedule(run, user, id));
+  const triggers = await run(user, GET_WORKFLOW_TRIGGERS, { workflow: id });
+  const parts: string[] = [];
+  if (!("output" in scheduleRead) && scheduleRead.schedule) {
+    parts.push(
+      `This routine runs on schedule "${scheduleRead.schedule}" (server time, ${zone})${scheduleRead.next ? `, next run ${scheduleRead.next} (UTC)` : ""}: the next scheduled run uses these changes.`,
+    );
+  }
+  if (!triggers.errors?.length) {
+    const email = (((triggers.data?.workflowTriggers as any[]) ?? []) as any[]).find((t) => t?.type === "email" && t?.enabled === true);
+    if (email) parts.push("Its e-mail trigger is on: the next e-mail starts a run with these changes.");
+  }
+  if ("output" in scheduleRead || triggers.errors?.length) {
+    const reason = "output" in scheduleRead ? scheduleRead.output.result : (triggers.errors![0]?.message ?? "the request failed.");
+    parts.push(
+      `The Sidekick could not check whether this routine is scheduled or triggered by e-mail (${reason}); look at its Schedule and Triggers on the Routines screen (${routinesScreen(id)}).`,
+    );
+  }
+  return parts.join(" ");
 };
 
 /* ---------------------------------------------------------------------------
@@ -669,7 +721,9 @@ const createScheduleTool = (run: Run, timezone: () => string): ExuluTool =>
     },
   });
 
-const readSchedule = async (run: Run, user: ActingUser, id: string): Promise<{ schedule: string | null; next: string | null } | { output: SidekickOpOutput }> => {
+type ScheduleRead = { schedule: string | null; next: string | null } | { output: SidekickOpOutput };
+
+const readSchedule = async (run: Run, user: ActingUser, id: string): Promise<ScheduleRead> => {
   const read = await run(user, GET_WORKFLOW_SCHEDULE, { workflow: id });
   if (read.errors?.length) return { output: fromGraphqlErrors(read.errors) };
   const found = read.data?.workflowSchedule as { schedule?: unknown; next?: unknown } | null | undefined;
@@ -692,7 +746,8 @@ const schedule = async (run: Run, timezone: () => string, params: any): Promise<
   const read = await readRoutine(run, user, input.routineId);
   if ("output" in read) return read.output;
   const routine = read.routine;
-  if (isSidekickAgentId(routine.agent)) return opError(SIDEKICK_ROUTINE);
+  // Only setting is refused: a schedule found on such a routine must stay readable and removable.
+  if (input.cron !== undefined && isSidekickAgentId(routine.agent)) return opError(SIDEKICK_ROUTINE);
   const resource = resourceOf(routine);
   const out = (action: ScheduleOutput["action"], value: string | null, next: string | null, result: string): ScheduleOutput => ({
     type: "sidekick_schedule",
@@ -714,7 +769,8 @@ const schedule = async (run: Run, timezone: () => string, params: any): Promise<
       null,
       status === "deleted"
         ? `The schedule of routine "${resource.label}" was removed; it no longer runs on its own.`
-        : `Routine "${resource.label}" had no schedule; nothing was removed.`,
+        : // The frontend's sidekick-op-card.tsx (isNothingRemoved) recognises this exact ending; keep them in step.
+          `Routine "${resource.label}" had no schedule; nothing was removed.`,
     );
   }
 
@@ -726,7 +782,7 @@ const schedule = async (run: Run, timezone: () => string, params: any): Promise<
       current.schedule,
       current.next,
       current.schedule
-        ? `Routine "${resource.label}" runs on the schedule "${current.schedule}" in ${serverTime}${current.next ? `; next run ${current.next}` : ""}.`
+        ? `Routine "${resource.label}" runs on the schedule "${current.schedule}" in ${serverTime}${current.next ? `; next run ${current.next} (UTC)` : ""}.`
         : `Routine "${resource.label}" has no schedule; it runs only when started.`,
     );
   }
@@ -771,7 +827,7 @@ const schedule = async (run: Run, timezone: () => string, params: any): Promise<
     "set",
     after.schedule ?? value,
     after.next,
-    `Routine "${resource.label}" now runs on the schedule "${after.schedule ?? value}" in ${serverTime}${after.next ? `; next run ${after.next}` : ""}. Each run starts ${who}. ${approvals}`,
+    `Routine "${resource.label}" now runs on the schedule "${after.schedule ?? value}" in ${serverTime}${after.next ? `; next run ${after.next} (UTC)` : ""}. Each run starts ${who}. ${approvals}`,
   );
 };
 
@@ -941,7 +997,9 @@ const triggerSchema = z.object({
   allowedSenders: z
     .array(z.string().trim().min(1))
     .optional()
-    .describe("Who may start a run by e-mail: addresses or *@domain. An empty list means anyone who knows the address. Leave out to keep the current list."),
+    .describe(
+      "Who may start a run by e-mail: addresses or *@domain. An empty list means anyone who knows the address. Left out, a routine that already has a trigger keeps its current list, and a routine without a trigger starts with an empty list (anyone may send): pass a list when switching it on for the first time, unless the user chose to leave it open.",
+    ),
 });
 
 const createTriggerTool = (run: Run): ExuluTool =>
@@ -954,7 +1012,7 @@ const createTriggerTool = (run: Run): ExuluTool =>
     needsApproval: true,
     alwaysAskWhen: () => true,
     description:
-      "Switch a routine's inbound e-mail trigger on or off, as the current user after their approval; optionally replace who may send (allowedSenders, empty = anyone who knows the address). Each accepted e-mail starts a run as the user who approved this, with {email_from}, {email_subject} and {email_body} filled in; other placeholders block switching it on. The address is never shown here: the user copies it from the routine's Triggers section on the Routines screen.",
+      "Switch a routine's inbound e-mail trigger on or off, as the current user after their approval; optionally replace who may send (allowedSenders, empty = anyone who knows the address). The first time a routine's trigger is switched on, leaving allowedSenders out means anyone who knows the address may send: pass a list then, unless the user chose to leave it open. Each accepted e-mail starts a run as the user who approved this, with {email_from}, {email_subject} and {email_body} filled in; other placeholders block switching it on. The address is never shown here: the user copies it from the routine's Triggers section on the Routines screen.",
     inputSchema: triggerSchema,
     execute: async (params: any): Promise<SidekickOpOutput> => {
       try {
@@ -975,7 +1033,8 @@ const emailTrigger = async (run: Run, params: any): Promise<SidekickOpOutput> =>
   const read = await readRoutine(run, user, input.routineId);
   if ("output" in read) return read.output;
   const routine = read.routine;
-  if (isSidekickAgentId(routine.agent)) return opError(SIDEKICK_ROUTINE);
+  // Only switching on is refused: switching such a trigger off must stay possible.
+  if (input.enabled && isSidekickAgentId(routine.agent)) return opError(SIDEKICK_ROUTINE);
   const resource = resourceOf(routine);
 
   if (input.enabled) {
@@ -1048,5 +1107,5 @@ export const createSidekickRoutineTools = (deps: Deps = {}): ExuluTool[] => {
       return { errors: [{ message: e instanceof Error ? e.message : String(e) }] };
     }
   };
-  return [createSaveTool(run), createScheduleTool(run, timezone), createRunTool(run, sleep, now), createTriggerTool(run)];
+  return [createSaveTool(run, timezone), createScheduleTool(run, timezone), createRunTool(run, sleep, now), createTriggerTool(run)];
 };

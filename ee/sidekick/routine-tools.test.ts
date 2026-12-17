@@ -312,6 +312,88 @@ describe("sidekick_routine_save", () => {
     expect(out).toMatchObject({ type: "sidekick_changed", action: "updated", changed: ["name"] });
   });
 
+  describe("queue change of a routine with a schedule", () => {
+    const withSchedule = () => ({ data: { workflowSchedule: { id: ROUTINE, schedule: "0 8 * * *", next: "2026-12-18T07:00:00.000Z", iteration: 3 } } });
+
+    it("with a schedule → error saying how to proceed, no mutation", async () => {
+      const stub = stubRun({ queues: ["workflows", "other"], scheduleRead: withSchedule });
+      const out = await call(stub, "sidekick_routine_save", { routineId: ROUTINE, name: "Morning digest", agentId: AGENT, queue: "other" });
+      expect(out.type).toBe("sidekick_error");
+      expect(out.result).toContain("has a schedule");
+      expect(out.result).toMatch(/remove the schedule[^.]*, change the queue, then set the schedule again/);
+      expect(out.result).toContain("Nothing was changed");
+      expect(stub.mutations()).toHaveLength(0);
+      expect(stub.calls.find((c) => c.source.includes("workflowSchedule("))?.variables).toEqual({ workflow: ROUTINE });
+    });
+
+    it("a schedule read that fails → error saying why, no mutation", async () => {
+      const stub = stubRun({ queues: ["workflows", "other"], scheduleRead: () => ({ errors: [{ message: "Access denied" }] }) });
+      const out = await call(stub, "sidekick_routine_save", { routineId: ROUTINE, name: "Morning digest", agentId: AGENT, queue: "other" });
+      expect(out.type).toBe("sidekick_error");
+      expect(out.result).toMatch(/could not be checked/);
+      expect(out.result).toContain("nothing was changed");
+      expect(stub.mutations()).toHaveLength(0);
+    });
+
+    it("without a schedule → the queue change goes through", async () => {
+      const stub = stubRun({ queues: ["workflows", "other"] });
+      const out = await call(stub, "sidekick_routine_save", { routineId: ROUTINE, name: "Morning digest", agentId: AGENT, queue: "other" });
+      expect(stub.calls.some((c) => c.source.includes("workflowSchedule("))).toBe(true);
+      expect(stub.mutations()[0]?.variables).toEqual({ id: ROUTINE, queue: "other" });
+      expect(out).toMatchObject({ type: "sidekick_changed", changed: ["queue"] });
+    });
+
+    it("an update that keeps the queue does not read the schedule", async () => {
+      const stub = stubRun({ queues: ["workflows", "other"], scheduleRead: withSchedule });
+      const out = await call(stub, "sidekick_routine_save", { routineId: ROUTINE, name: "Renamed", agentId: AGENT, queue: "workflows" });
+      expect(stub.calls.some((c) => c.source.includes("workflowSchedule("))).toBe(false);
+      expect(out).toMatchObject({ type: "sidekick_changed", changed: ["name"] });
+    });
+  });
+
+  describe("an update to a routine that runs unattended says what is live", () => {
+    const withSchedule = () => ({ data: { workflowSchedule: { id: ROUTINE, schedule: "0 8 * * 1-5", next: "2026-12-18T07:00:00.000Z", iteration: 3 } } });
+    const enabledTrigger = () => ({ data: { workflowTriggers: [{ id: "t1", workflow: ROUTINE, type: "email", enabled: true, config: {} }] } });
+
+    it("new steps on a routine with a schedule name the schedule", async () => {
+      const stub = stubRun({ scheduleRead: withSchedule });
+      const out = await call(stub, "sidekick_routine_save", { routineId: ROUTINE, name: "Morning digest", agentId: AGENT, steps: ["Summarise the weather"] });
+      expect(out.type).toBe("sidekick_changed");
+      expect(out.result).toContain('This routine runs on schedule "0 8 * * 1-5" (server time, Europe/Berlin), next run 2026-12-18T07:00:00.000Z (UTC)');
+      expect(out.result).toMatch(/next scheduled run uses these changes/);
+      expect(out.result).not.toMatch(/e-mail trigger is on/);
+    });
+
+    it("new steps on a routine with an enabled e-mail trigger name the trigger", async () => {
+      const stub = stubRun({ triggers: enabledTrigger });
+      const out = await call(stub, "sidekick_routine_save", { routineId: ROUTINE, name: "Morning digest", agentId: AGENT, steps: ["Summarise the weather"] });
+      expect(out.result).toContain("Its e-mail trigger is on: the next e-mail starts a run with these changes.");
+      expect(out.result).not.toMatch(/runs on schedule/);
+    });
+
+    it("a disabled e-mail trigger and no schedule add nothing", async () => {
+      const stub = stubRun({ triggers: () => ({ data: { workflowTriggers: [{ id: "t1", type: "email", enabled: false, config: {} }] } }) });
+      const out = await call(stub, "sidekick_routine_save", { routineId: ROUTINE, name: "Morning digest", agentId: AGENT, autoApproveTools: true });
+      expect(out.result).not.toMatch(/runs on schedule|e-mail trigger is on|could not check/);
+    });
+
+    it("an agent change reads both; failing reads still save and say it could not check", async () => {
+      const OTHER = "33333333-3333-4333-8333-333333333333";
+      const stub = stubRun({ scheduleRead: () => ({ errors: [{ message: "Access denied" }] }), triggers: () => ({ errors: [{ message: "Access denied" }] }) });
+      const out = await call(stub, "sidekick_routine_save", { routineId: ROUTINE, name: "Morning digest", agentId: OTHER });
+      expect(stub.mutations()[0]?.variables).toEqual({ id: ROUTINE, agent: OTHER });
+      expect(out.type).toBe("sidekick_changed");
+      expect(out.result).toMatch(/could not check whether this routine is scheduled or triggered by e-mail/);
+    });
+
+    it("a name-only update does not read the schedule or the triggers", async () => {
+      const stub = stubRun({ scheduleRead: withSchedule, triggers: enabledTrigger });
+      const out = await call(stub, "sidekick_routine_save", { routineId: ROUTINE, name: "Renamed", agentId: AGENT });
+      expect(stub.calls.some((c) => c.source.includes("workflowSchedule(") || c.source.includes("workflowTriggers"))).toBe(false);
+      expect(out.result).not.toMatch(/runs on schedule|e-mail trigger is on/);
+    });
+  });
+
   it("update without steps: a queue-only change", async () => {
     const stub = stubRun({ queues: ["workflows", "other"] });
     await call(stub, "sidekick_routine_save", { routineId: ROUTINE, name: "Morning digest", agentId: AGENT, queue: "other" });
@@ -406,6 +488,7 @@ describe("sidekick_routine_schedule", () => {
       timezone: "Europe/Berlin",
       result: expect.stringContaining("server time (Europe/Berlin)"),
     });
+    expect(out.result).toContain("next run 2026-12-18T07:00:00.000Z (UTC)");
     expect(stub.mutations()).toHaveLength(0);
   });
 
@@ -471,6 +554,7 @@ describe("sidekick_routine_schedule", () => {
       timezone: "Europe/Berlin",
     });
     expect(out.result).toContain("server time (Europe/Berlin)");
+    expect(out.result).toContain("next run 2026-12-18T06:30:00.000Z (UTC)");
     expect(out.result).toMatch(/as you/);
   });
 
@@ -494,7 +578,11 @@ describe("sidekick_routine_schedule", () => {
     const stub = stubRun({ scheduleDelete: () => ({ data: { deleteWorkflowSchedule: { status: "not found" } } }) });
     const out = await call(stub, "sidekick_routine_schedule", { routineId: ROUTINE, remove: true });
     expect(out).toMatchObject({ type: "sidekick_schedule", action: "removed" });
-    expect(out.result).toMatch(/had no schedule/);
+    // The frontend's sidekick-op-card.tsx (isNothingRemoved) recognises a removal that
+    // found nothing by this exact ending, with action "removed"; change both together.
+    expect(out.action).toBe("removed");
+    expect(out.result).toBe('Routine "Morning digest" had no schedule; nothing was removed.');
+    expect(out.result.endsWith(" had no schedule; nothing was removed.")).toBe(true);
   });
 
   it("cron and remove together are refused", async () => {
@@ -504,11 +592,24 @@ describe("sidekick_routine_schedule", () => {
     expect(stub.mutations()).toHaveLength(0);
   });
 
-  it("a routine of the Sidekick is refused", async () => {
+  it("a routine of the Sidekick is refused a schedule", async () => {
     const stub = stubRun({ routine: () => ({ data: { workflow_templateById: storedRoutine({ agent: SIDEKICK_AGENT_ID.toUpperCase() }) } }) });
     const out = await call(stub, "sidekick_routine_schedule", { routineId: ROUTINE, cron: "0 8 * * *" });
     expect(out.type).toBe("sidekick_error");
     expect(stub.mutations()).toHaveLength(0);
+  });
+
+  it("a routine of the Sidekick can still have its schedule read and removed", async () => {
+    const sidekickRoutine = () => ({ data: { workflow_templateById: storedRoutine({ agent: SIDEKICK_AGENT_ID }) } });
+    const stub = stubRun({
+      routine: sidekickRoutine,
+      scheduleRead: () => ({ data: { workflowSchedule: { id: ROUTINE, schedule: "0 8 * * *", next: null, iteration: null } } }),
+    });
+    const read = await call(stub, "sidekick_routine_schedule", { routineId: ROUTINE });
+    expect(read).toMatchObject({ type: "sidekick_schedule", action: "read", schedule: "0 8 * * *" });
+    const removed = await call(stub, "sidekick_routine_schedule", { routineId: ROUTINE, remove: true });
+    expect(removed).toMatchObject({ type: "sidekick_schedule", action: "removed" });
+    expect(stub.mutations().map((m) => m.source.includes("deleteWorkflowSchedule"))).toEqual([true]);
   });
 });
 
@@ -784,17 +885,36 @@ describe("sidekick_routine_email_trigger", () => {
     expect(bad.mutations()).toHaveLength(0);
   });
 
+  it("says that on a first switch-on leaving allowedSenders out means anyone may send", () => {
+    const t = toolOf(tools(stubRun()), "sidekick_routine_email_trigger");
+    const field = (t.inputSchema as any).shape.allowedSenders.description as string;
+    expect(field).toMatch(/a routine without a trigger starts with an empty list \(anyone may send\)/);
+    expect(field).not.toMatch(/^[^.]*\. Leave out to keep the current list\.$/);
+    expect(t.description).toMatch(/The first time a routine's trigger is switched on, leaving allowedSenders out means anyone who knows the address may send/);
+  });
+
+  it("the save description says an update to a live routine names it, and a scheduled routine's queue stays", () => {
+    const t = toolOf(tools(stubRun()), "sidekick_routine_save");
+    expect(t.description).toMatch(/the result says what is live/);
+    expect(t.description).toMatch(/remove the schedule, change the queue, then set the schedule again/);
+  });
+
   it("a GraphQL refusal of the upsert is mapped", async () => {
     const stub = stubRun({ triggerUpsert: () => ({ errors: [{ message: "Email triggers require the queues entitlement." }] }) });
     const out = await call(stub, "sidekick_routine_email_trigger", { routineId: ROUTINE, enabled: true });
     expect(out).toEqual({ type: "sidekick_error", result: "Email triggers require the queues entitlement." });
   });
 
-  it("a routine of the Sidekick is refused", async () => {
-    const stub = stubRun({ routine: () => ({ data: { workflow_templateById: storedRoutine({ agent: SIDEKICK_AGENT_ID }) } }) });
-    const out = await call(stub, "sidekick_routine_email_trigger", { routineId: ROUTINE, enabled: false });
-    expect(out.type).toBe("sidekick_error");
-    expect(stub.mutations()).toHaveLength(0);
+  it("a routine of the Sidekick is refused switching the trigger on, but may switch it off", async () => {
+    const sidekickRoutine = () => ({ data: { workflow_templateById: storedRoutine({ agent: SIDEKICK_AGENT_ID }) } });
+    const on = stubRun({ routine: sidekickRoutine });
+    const refused = await call(on, "sidekick_routine_email_trigger", { routineId: ROUTINE, enabled: true });
+    expect(refused.type).toBe("sidekick_error");
+    expect(on.mutations()).toHaveLength(0);
+    const off = stubRun({ routine: sidekickRoutine, triggers: () => existingTrigger(DEFAULT_EMAIL_TRIGGER_CONFIG, { enabled: true }) });
+    const out = await call(off, "sidekick_routine_email_trigger", { routineId: ROUTINE, enabled: false });
+    expect(out.type).toBe("sidekick_changed");
+    expect(off.mutations()[0]?.variables).toMatchObject({ workflow: ROUTINE, enabled: false });
   });
 });
 

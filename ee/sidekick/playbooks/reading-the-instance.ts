@@ -214,14 +214,22 @@ export const READ_QUERIES: ReadQuery[] = [
     variables: { page: 1, limit: 20, filters: [{ agent: { eq: "<agent id>" } }] },
   },
   {
-    title: "One routine, with its schedule and triggers",
-    when: "Before you change, schedule, run or trigger a routine: its steps (`steps_json`; messages marked as placeholder are not steps), its schedule (cron in the server's timezone, and the next run) and its triggers (an e-mail trigger has `type` \"email\", and `config.allowed_senders` says who may send). The e-mail address is never readable here; the user copies it from the routine's Triggers section.",
-    source: "app/(application)/workflows/queries.ts GET_WORKFLOW_TEMPLATE_BY_ID, GET_WORKFLOW_SCHEDULE, GET_WORKFLOW_TRIGGERS (without webhook_url and has_signing_secret)",
+    title: "One routine",
+    when: "Before you change, schedule, run or trigger a routine: its steps (`steps_json`; messages marked as placeholder are not steps), its agent, queue and automatic approval. Read access to the routine is enough.",
+    source: "app/(application)/workflows/queries.ts GET_WORKFLOW_TEMPLATE_BY_ID",
     query: `query SidekickRoutine($id: ID!) {
   workflow_templateById(id: $id) {
     id name description agent queue auto_approve_tools
     steps_json variables rights_mode updatedAt
   }
+}`,
+    variables: { id: "<routine id>" },
+  },
+  {
+    title: "Schedule and triggers of one routine",
+    when: "Before you change the agent, steps or automatic approval of a routine, or schedule or trigger it: its schedule (cron in the server's timezone; the next run is in UTC) and its triggers (an e-mail trigger has `type` \"email\", and `config.allowed_senders` says who may send). This needs write access to the routine: for a user who may only read it the query is refused, so ask it separately from the routine itself. The e-mail address is never readable here; the user copies it from the routine's Triggers section.",
+    source: "app/(application)/workflows/queries.ts GET_WORKFLOW_SCHEDULE, GET_WORKFLOW_TRIGGERS (without webhook_url and has_signing_secret)",
+    query: `query SidekickRoutineScheduleAndTriggers($id: ID!) {
   workflowSchedule(workflow: $id) { schedule next }
   workflowTriggers(workflow: $id) { id type enabled last_fired_at config run_as_user }
 }`,

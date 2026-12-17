@@ -238,7 +238,8 @@ const readSetAndCases = async (
   if (needCases) {
     const list = await run(user, GET_TEST_CASES, { page: 1, limit: CASES_LIMIT, filters: [{ eval_set_id: { eq: id } }] });
     if (list.errors?.length) return { output: fromGraphqlErrors(list.errors) };
-    for (const item of ((list.data?.test_casesPagination as any)?.items ?? []) as any[]) cases.set(String(item.id), item);
+    // Keyed lower-cased, like the duplicate check: ids are uuids, compared case-insensitively.
+    for (const item of ((list.data?.test_casesPagination as any)?.items ?? []) as any[]) cases.set(String(item.id).toLowerCase(), item);
   }
   return { set, cases };
 };
@@ -306,13 +307,13 @@ export const createSidekickEvalSetTool = (deps: { run?: Run } = {}): ExuluTool =
         if ("output" in read) return read.output;
         stored = read.cases;
         // Every id must belong to this set before anything is written.
-        const foreign = cases.filter((c) => c.id && !stored.has(c.id)).map((c) => c.id);
+        const foreign = cases.filter((c) => c.id && !stored.has(c.id.toLowerCase())).map((c) => c.id);
         if (foreign.length) {
           return opError(
             `Not a case of eval set ${evalSetId}: ${foreign.join(", ")}. Nothing was changed; leave out the id to add a new case.`,
           );
         }
-        const multiTurn = cases.filter((c) => c.id && c.question !== undefined && questionOf(stored.get(c.id)!.inputs) === undefined);
+        const multiTurn = cases.filter((c) => c.id && c.question !== undefined && questionOf(stored.get(c.id.toLowerCase())!.inputs) === undefined);
         if (multiTurn.length) {
           return opError(
             `Case${multiTurn.length > 1 ? "s" : ""} ${multiTurn.map((c) => `"${c.name}" (${c.id})`).join(", ")} ${multiTurn.length > 1 ? "have" : "has"} several turns or attachments; such a conversation can only be edited on the Evals screen. Nothing was changed. Retry without question for ${multiTurn.length > 1 ? "these cases" : "this case"} to change the name, description or expected answer.`,
@@ -346,9 +347,10 @@ export const createSidekickEvalSetTool = (deps: { run?: Run } = {}): ExuluTool =
       for (const c of cases) {
         const outcome = c.id
           ? await (async () => {
-              const data = caseChanges(c, stored.get(c.id!)!);
+              const storedCase = stored.get(c.id!.toLowerCase())!;
+              const data = caseChanges(c, storedCase);
               if (!Object.keys(data).length) return null;
-              return run(user, UPDATE_TEST_CASE, { id: c.id, data });
+              return run(user, UPDATE_TEST_CASE, { id: String(storedCase.id), data });
             })()
           : await run(user, CREATE_TEST_CASE, { data: newCaseData(c, setId) });
         if (outcome?.errors?.length) {

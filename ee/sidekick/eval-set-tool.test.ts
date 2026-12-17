@@ -232,6 +232,19 @@ describe("sidekick_eval_set_save", () => {
       expect(stub.mutations()).toHaveLength(0);
     });
 
+    it("a case id in another letter case is the stored case, like the duplicate check: updated by its stored id", async () => {
+      const stub = stubRun({ setRead: existingSet, cases: existingCases });
+      const out = await exec(createSidekickEvalSetTool({ run: stub.run }), {
+        evalSetId: "set1",
+        name: "Support",
+        cases: [{ id: "C1", name: "Greeting", expected: "Hello, in a friendly tone" }],
+      });
+      expect(out.type).toBe("sidekick_changed");
+      expect(stub.mutations()).toHaveLength(1);
+      expect(stub.mutations()[0]?.source).toContain("test_casesUpdateOneById");
+      expect(stub.mutations()[0]?.variables).toEqual({ id: "c1", data: { expected_output: "Hello, in a friendly tone" } });
+    });
+
     it("the same case id twice is refused before anything is read or written", async () => {
       const stub = stubRun({ setRead: existingSet, cases: existingCases });
       const out = await exec(createSidekickEvalSetTool({ run: stub.run }), {

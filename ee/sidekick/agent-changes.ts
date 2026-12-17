@@ -354,7 +354,10 @@ const applyKnowledgeEditor = (
     } else entry.config.push({ name, variable, type });
   };
 
-  const stored = asObject(entry.config.find((row) => row.name === "knowledge_bases")?.variable, "knowledge base editor selection");
+  // Read as parseKbEditorConfig reads it (`value` before `variable`), so the
+  // grants kept here are the grants the agent really has.
+  const storedRow = entry.config.find((row) => row.name === "knowledge_bases");
+  const stored = asObject(storedRow?.value ?? storedRow?.variable, "knowledge base editor selection");
   const requested = Object.fromEntries(
     Object.entries(editor.contexts)
       .filter(([, p]) => p.create || p.update)

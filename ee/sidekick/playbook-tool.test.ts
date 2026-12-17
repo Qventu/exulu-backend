@@ -141,6 +141,48 @@ describe("playbook content", () => {
     }
   });
 
+  it("testing-and-scheduling: a re-run replaces the earlier results, so quote them first or start a new run", () => {
+    const body = PLAYBOOKS["testing-and-scheduling"].body;
+    expect(body).toMatch(/it replaces that run's earlier results/);
+    expect(body).toMatch(/quote the previous scores to the user/);
+    expect(body).toMatch(/start a NEW run with the same pass mark/);
+    expect(body).not.toMatch(/so the results compare like for like/);
+  });
+
+  it("testing-and-scheduling: on a first switch-on, leaving the senders out means anyone may send", () => {
+    const body = PLAYBOOKS["testing-and-scheduling"].body;
+    expect(body).toMatch(/On a routine with no trigger yet, leaving it out means anyone who knows the address may send/);
+    expect(body).toMatch(/on the first switch-on always pass a list, unless the user chose to leave it open/);
+  });
+
+  it("testing-and-scheduling: before changing a routine that runs on its own, say what is live", () => {
+    const body = PLAYBOOKS["testing-and-scheduling"].body;
+    expect(body).toMatch(/Before you change the agent, the steps or automatic approval of an existing routine, read the routine with its schedule and its triggers/);
+    expect(body).toMatch(/queue of a routine with a schedule cannot be changed/);
+  });
+
+  it("testing-and-scheduling: schedule cost, roles and access, workers, and the Sidekick refusal", () => {
+    const body = PLAYBOOKS["testing-and-scheduling"].body;
+    expect(body).toMatch(/say how often it will run[^.]*each run costs the model calls of a full agent run/);
+    expect(body).toMatch(/Running once also needs the user to have a role/);
+    expect(body).toMatch(/Reading a schedule needs write access to the routine/);
+    expect(body).toMatch(/busy with other runs \(the test queue handles one run at a time\)/);
+    expect(body).toMatch(/Suggest the user waits/);
+    expect(body).toMatch(/every tool that names an agent refuses you/);
+    expect(body).not.toMatch(/plainly implausible/);
+  });
+
+  it("reading-the-instance: the routine and its schedule and triggers are separate queries, the latter saying it needs write access", () => {
+    const routine = READ_QUERIES.find((q) => q.title === "One routine")!;
+    const live = READ_QUERIES.find((q) => q.title === "Schedule and triggers of one routine")!;
+    expect(routine.query).toContain("workflow_templateById");
+    expect(routine.query).not.toMatch(/workflowSchedule|workflowTriggers/);
+    expect(live.query).toContain("workflowSchedule(");
+    expect(live.query).toContain("workflowTriggers(");
+    expect(live.query).not.toContain("workflow_templateById");
+    expect(live.when).toMatch(/needs write access/);
+  });
+
   it("reading-the-instance covers agents, skills, tools, contexts, memory bases, roles, users and models", () => {
     const fields = READ_QUERIES.map((q) => q.query).join("\n");
     for (const root of [
