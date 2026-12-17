@@ -2142,7 +2142,8 @@ export function createMutations(
       (mutations as Record<string, any>)[key] = async (parent: any, args: any, context: any, info: any) => {
         if (context?.user?.super_admin !== true) {
           if (isProtectedConfigKey(args?.input?.config_key)) refuse();
-          if ((await rowKeys(context, args)).some(isProtectedConfigKey)) refuse();
+          // A create has no stored row to judge: the input key above and the upsert check below are its guard.
+          if (!key.endsWith("CreateOne") && (await rowKeys(context, args)).some(isProtectedConfigKey)) refuse();
           // An upsert lands on the row named by id or by key.
           if (key.endsWith("CreateOne") && args?.upsert) {
             const { db } = context;

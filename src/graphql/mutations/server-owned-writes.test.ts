@@ -243,6 +243,17 @@ describe("protected platform_configurations rows are super-admin only", () => {
     }
   });
 
+  it.each(PROTECTED)("with %s present, an ordinary user can still create an unrelated key", async (key) => {
+    const { db, captured } = makeDb({ platform_configurations: [row(key)] });
+    await mutations.platform_configurationsCreateOne(null, { input: input("other_setting") }, ctx(db, ordinary), {});
+    expect(captured.inserted).toHaveLength(1);
+    await expect(mutations.platform_configurationsCreateOne(null, { input: input(key) }, ctx(db, ordinary), {})).rejects.toThrow(refusal);
+    await expect(
+      mutations.platform_configurationsCreateOne(null, { upsert: true, input: { id: "c1", config_key: "other_setting", config_value: "{}" } }, ctx(db, ordinary), {}),
+    ).rejects.toThrow(refusal);
+    expect(captured.inserted).toHaveLength(1);
+  });
+
   it("UpdateOne with no filter is fine when no row is protected", async () => {
     const { db } = makeDb({ platform_configurations: [row("harmless")] });
     const outcome = await mutations.platform_configurationsUpdateOne(null, { input: { description: "x" } }, ctx(db, ordinary), {}).then(() => "ok", (e: Error) => e.message);
