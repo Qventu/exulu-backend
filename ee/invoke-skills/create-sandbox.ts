@@ -5,8 +5,7 @@ import {
 import { mkdir, rm, readdir, stat, lstat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join, dirname, resolve, relative, posix } from 'node:path'
-import { exec, spawn } from 'node:child_process'
-import { promisify } from 'node:util'
+import { spawn } from 'node:child_process'
 import { listS3ObjectsByPrefix, getS3ObjectBytes, uploadFile, getPresignedUrl, type S3FileObject } from '@SRC/uppy/index.ts'
 import { isIgnoredArtifactPath, isActionInputsPath, capArtifacts, needsDownload, appendArtifactsBlock } from './artifact-filter'
 import { getNpmGlobalRoot } from '@SRC/exulu/system-dependencies.ts'
@@ -84,7 +83,12 @@ const getAllExuluVariables = async (): Promise<{
     return { granted, withheldNames: deriveWithheldNames(rows, granted) };
 }
 
-const execAsync = promisify(exec);
+/** How long one agent `bash` command may run. Read per call; EXULU_SANDBOX_BASH_TIMEOUT_MS overrides the 10 minutes. */
+const SANDBOX_BASH_DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
+const sandboxBashTimeoutMs = (): number => {
+    const configured = Number(process.env.EXULU_SANDBOX_BASH_TIMEOUT_MS);
+    return Number.isFinite(configured) && configured > 0 ? configured : SANDBOX_BASH_DEFAULT_TIMEOUT_MS;
+};
 
 /** Dotenv files of the running backend that a sandboxed command must not read. */
 export const backendSecretFiles = (): string[] => {
@@ -968,22 +972,57 @@ export async function createSessionSandbox(
     // real stdout/stderr/exitCode. The third arg passes the per-session
     // policy so the kernel only allows this session's dir, not whatever
     // baseline the singleton was initialized with.
+    // stdin is closed ('ignore'): nobody ever writes to it, so a command that reads it (`grep x`
+    // with no file, `cat`, `jq .`) must see end-of-input instead of waiting forever. With an open
+    // pipe such a command never returned and the chat turn hung without an error (2026-12-17).
+    // The timeout is the second guard, for commands that never end for any other reason; the child
+    // gets its own process group so the whole pipeline is killed, not only the shell.
     const runWrapped = async (command: string): Promise<{ stdout: string; stderr: string; exitCode: number }> => {
         const wrapped = await wrapIfNeeded(command);
-        try {
-            const { stdout, stderr } = await execAsync(wrapped, {
-                maxBuffer: EXEC_MAX_BUFFER,
-                shell: '/bin/bash',
+        const timeoutMs = sandboxBashTimeoutMs();
+        return await new Promise((resolvePromise) => {
+            const child = spawn('/bin/bash', ['-c', wrapped], {
                 env: sandboxedExecEnv,
+                stdio: ['ignore', 'pipe', 'pipe'],
+                detached: true,
             });
-            return { stdout, stderr, exitCode: 0 };
-        } catch (error: any) {
-            return {
-                stdout: error?.stdout ?? "",
-                stderr: error?.stderr ?? (typeof error?.message === "string" ? error.message : String(error)),
-                exitCode: typeof error?.code === "number" ? error.code : 1,
+            let stdout = '';
+            let stderr = '';
+            let timedOut = false;
+            let settled = false;
+            const append = (cur: string, chunk: string) =>
+                cur.length >= EXEC_MAX_BUFFER ? cur : (cur + chunk).slice(0, EXEC_MAX_BUFFER);
+            child.stdout?.setEncoding('utf8');
+            child.stderr?.setEncoding('utf8');
+            child.stdout?.on('data', (c: string) => { stdout = append(stdout, c); });
+            child.stderr?.on('data', (c: string) => { stderr = append(stderr, c); });
+            const timer = setTimeout(() => {
+                timedOut = true;
+                console.error(`[SKILLS] Session ${sessionId}: bash command killed after ${timeoutMs} ms: ${command.slice(0, 300)}`);
+                try {
+                    if (child.pid) process.kill(-child.pid, 'SIGKILL');
+                } catch {
+                    child.kill('SIGKILL');
+                }
+            }, timeoutMs);
+            const finish = (exitCode: number) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (timedOut) {
+                    const notice = `Command timed out after ${Math.round(timeoutMs / 1000)} s and was killed. ` +
+                        `Do not retry it unchanged: make it finish on its own (name the input file, limit the work).`;
+                    resolvePromise({ stdout, stderr: stderr ? `${stderr}\n${notice}` : notice, exitCode: 124 });
+                    return;
+                }
+                resolvePromise({ stdout, stderr, exitCode });
             };
-        }
+            child.on('error', (err) => {
+                stderr = `${stderr}${err.message}`;
+                finish(1);
+            });
+            child.on('close', (code, signal) => finish(typeof code === 'number' ? code : signal ? 128 : 1));
+        });
     };
 
     const shellQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -1389,7 +1428,8 @@ export async function createSessionSandbox(
             const callEnv = { ...sandboxedExecEnv, ...(options.extraEnv ?? {}) }
             return await new Promise<{ stdout: string; stderr: string; exitCode: number; timedOut: boolean }>((resolvePromise) => {
                 // detached: own process group, so a timeout can kill the whole tree.
-                const child = spawn('/bin/bash', ['-c', wrapped], { env: callEnv, cwd: sessionDir, detached: true })
+                // stdin closed, as in runWrapped: a command that reads it gets end-of-input.
+                const child = spawn('/bin/bash', ['-c', wrapped], { env: callEnv, cwd: sessionDir, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
                 let stdout = ''
                 let stderr = ''
                 let timedOut = false
