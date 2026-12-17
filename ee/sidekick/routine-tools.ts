@@ -34,7 +34,10 @@ export const ROUTINE_NOT_STARTED_MS = 60_000;
 /** The longest the run tool waits. */
 export const ROUTINE_MAX_WAIT_MS = 5 * 60_000;
 const MAX_POLL_FAILURES = 3;
-const RUNS_LIMIT = 20;
+/** The most runs a page lists (the resolver caps it at 100). */
+const RUNS_LIMIT = 100;
+/** How far before the call the run list starts, for clock skew between this process and the database. */
+const RUNS_FROM_MARGIN_MS = 5 * 60_000;
 const TEXT_LIMIT = 1500;
 
 /** The routine editor's placeholder text (frontend workflows/components/routine-editor-dialog.tsx). */
@@ -422,17 +425,6 @@ const errorText = (error: unknown): string | undefined => {
   return JSON.stringify(value).slice(0, TEXT_LIMIT);
 };
 
-const timeOf = (value: unknown): number => {
-  if (typeof value === "number") return value;
-  if (value instanceof Date) return value.getTime();
-  if (typeof value === "string") {
-    if (/^\d+$/.test(value)) return Number(value);
-    const parsed = Date.parse(value);
-    return Number.isNaN(parsed) ? 0 : parsed;
-  }
-  return 0;
-};
-
 /** A wait that ends early when the signal aborts. */
 const abortableWait = (sleep: (ms: number) => Promise<void>, ms: number, signal?: AbortSignal): Promise<void> => {
   if (!signal) return sleep(ms);
@@ -461,14 +453,19 @@ const saveSchema = z.object({
     .array(z.string().trim().min(1).max(8000))
     .min(1)
     .max(10)
+    .optional()
     .describe(
-      "1 to 10 steps, each a message sent to the agent in turn. {name} in a step is a placeholder filled with a value when the routine is run once; a routine with placeholders cannot be scheduled. When changing a routine, give its current steps to keep them.",
+      "1 to 10 steps, each a message sent to the agent in turn. {name} in a step is a placeholder filled with a value when the routine is run once; a routine with placeholders cannot be scheduled. Required for a new routine. When changing a routine, leave out to keep its steps as they are.",
     ),
   queue: z.string().trim().min(1).optional().describe("The queue the routine runs on. Leave out to use the instance's only routine queue (or, when changing, to keep the current one)."),
   autoApproveTools: z
     .boolean()
     .optional()
     .describe(`true: ${AUTO_APPROVE_MEANS}. false or left out on create: a run pauses at the first tool that asks for approval.`),
+}).superRefine((input, ctx) => {
+  if (!input.routineId && input.steps === undefined) {
+    ctx.addIssue({ code: "custom", path: ["steps"], message: "a new routine (no routineId) needs 1 to 10 steps" });
+  }
 });
 
 const createSaveTool = (run: Run): ExuluTool =>
@@ -480,7 +477,7 @@ const createSaveTool = (run: Run): ExuluTool =>
     config: [],
     needsApproval: true,
     alwaysAskWhen: () => true,
-    description: `Create a routine (an agent working through a fixed list of steps, unattended), or change an existing one, as the current user after their approval. A routine needs a queue to run: left out, the instance's only routine queue is used. With routineId only the fields that differ are written; the steps are replaced only when their texts differ, and steps with attachments can only be changed on the Routines screen. autoApproveTools: true means ${AUTO_APPROVE_MEANS}.`,
+    description: `Create a routine (an agent working through a fixed list of steps, unattended), or change an existing one, as the current user after their approval. A routine needs a queue to run: left out, the instance's only routine queue is used. With routineId only the fields that differ are written; leave out steps to keep them, and the steps are replaced only when their texts differ. Steps that contain attachments or agent messages, more than 10 steps, or a step over 8000 characters are edited on the Routines screen; the other fields of such a routine can still be changed here without steps. autoApproveTools: true means ${AUTO_APPROVE_MEANS}.`,
     inputSchema: saveSchema,
     execute: async (params: any): Promise<SidekickOpOutput> => {
       try {
@@ -546,10 +543,9 @@ const save = async (run: Run, params: any): Promise<SidekickOpOutput> => {
     queue = queues.names[0];
   }
 
-  const placeholders = placeholdersIn(input.steps);
   const description = input.description?.trim();
   /** What the result adds after its first sentence: the placeholders, and what happens at a tool that asks. */
-  const notes = (autoApprove: boolean): string =>
+  const notes = (placeholders: string[], autoApprove: boolean): string =>
     [
       placeholders.length
         ? `Its steps use the placeholders ${braces(placeholders)}: running it once needs a value for each, and it cannot be scheduled while they are there.`
@@ -562,13 +558,14 @@ const save = async (run: Run, params: any): Promise<SidekickOpOutput> => {
       .join(" ");
 
   if (!stored) {
+    const steps = input.steps!; // required on create by the schema
     const variables: Record<string, unknown> = {
       name: input.name,
       ...(description !== undefined ? { description: description || null } : {}),
       rights_mode: "private",
       RBAC: { users: [{ id: String(user.id), rights: "write" }], roles: [] },
       agent: input.agentId,
-      steps_json: routineSteps(input.steps),
+      steps_json: routineSteps(steps),
       queue,
       ...(input.autoApproveTools !== undefined ? { auto_approve_tools: input.autoApproveTools } : {}),
     };
@@ -577,29 +574,31 @@ const save = async (run: Run, params: any): Promise<SidekickOpOutput> => {
     const item = (created.data?.workflow_templatesCreateOne as any)?.item;
     if (item?.id == null) return opError("Creating the routine failed: no id was returned.");
     const id = String(item.id);
-    const changed = ["name", ...(description ? ["description"] : []), "agent", "steps", "queue", ...(input.autoApproveTools ? ["auto_approve_tools"] : [])];
+    const changed = ["name", ...(description ? ["description"] : []), "agent", "steps", "queue", ...(input.autoApproveTools !== undefined ? ["auto_approve_tools"] : [])];
     return {
       type: "sidekick_changed",
       action: "created",
       resource: { type: "routine", id, label: input.name },
       changed,
-      result: `Created routine "${input.name}" (id ${id}) with ${plural(input.steps.length, "step")} for agent "${agentName}", on the queue "${queue}". Only you can see it. It runs only when started: run it once, give it a schedule or switch on its e-mail trigger. ${notes(input.autoApproveTools === true)}`,
+      result: `Created routine "${input.name}" (id ${id}) with ${plural(steps.length, "step")} for agent "${agentName}", on the queue "${queue}". Only you can see it. It runs only when started: run it once, give it a schedule or switch on its e-mail trigger. ${notes(placeholdersIn(steps), input.autoApproveTools === true)}`,
     };
   }
 
   const id = String(stored.id);
   const steps = storedSteps(stored.steps_json);
-  const stepsDiffer = steps.texts.length !== input.steps.length || steps.texts.some((text, i) => text !== input.steps[i]);
+  // The input is trimmed, so the stored texts are compared trimmed too.
+  const given = input.steps;
+  const stepsDiffer = given !== undefined && (steps.texts.length !== given.length || steps.texts.some((text, i) => text.trim() !== given[i]));
   if (stepsDiffer && !steps.plain) {
     return opError(
-      `The steps of routine "${stored.name}" contain attachments or agent messages, which only the Routines screen can edit (${routinesScreen(id)}). Nothing was changed. To change other fields, give its current step texts unchanged: ${JSON.stringify(steps.texts)}.`,
+      `The steps of routine "${stored.name}" contain attachments or agent messages, which only the Routines screen can edit (${routinesScreen(id)}). Nothing was changed. To change other fields, leave out steps.`,
     );
   }
   const data: Record<string, unknown> = {};
   if (input.name !== stored.name) data.name = input.name;
   if (description !== undefined && (description || null) !== (stored.description || null)) data.description = description || null;
   if (!sameId(input.agentId, stored.agent)) data.agent = input.agentId;
-  if (stepsDiffer) data.steps_json = routineSteps(input.steps);
+  if (stepsDiffer) data.steps_json = routineSteps(given!);
   if (queue !== undefined && queue !== stored.queue) data.queue = queue;
   if (input.autoApproveTools !== undefined && input.autoApproveTools !== (stored.auto_approve_tools === true)) {
     data.auto_approve_tools = input.autoApproveTools;
@@ -618,7 +617,7 @@ const save = async (run: Run, params: any): Promise<SidekickOpOutput> => {
     action: "updated",
     resource,
     changed,
-    result: `Updated routine "${input.name}" (id ${id}): ${changed.join(", ")}. ${notes(autoApprove)}`,
+    result: `Updated routine "${input.name}" (id ${id}): ${changed.join(", ")}. ${notes(placeholdersIn(given ?? steps.parts), autoApprove)}`,
   };
 };
 
@@ -825,10 +824,20 @@ const createRunTool = (run: Run, sleep: (ms: number) => Promise<void>, now: () =
     let state = "queued";
     yield progress(state);
 
-    // This call's run: the row of the job it queued (exact), or without a job
-    // id the newest run created since the call began (the list is newest first).
-    const ours = (rows: RunRow[]): RunRow | undefined =>
-      jobId ? rows.find((r) => String(r.job_id ?? "") === jobId) : rows.find((r) => timeOf(r.createdAt) >= callStart);
+    if (!jobId) {
+      // Without the job id there is no exact way to tell this run from others started at the same time.
+      return yield {
+        type: "sidekick_routine_run",
+        resource,
+        state: "running",
+        result: `${head} was started, but it cannot be followed from here (no job id came back). Look at its result on the Routines screen (${screen}).`,
+      } satisfies RunOutput;
+    }
+    // This call's run: the row of the job it queued.
+    const ours = (rows: RunRow[]): RunRow | undefined => rows.find((r) => String(r.job_id ?? "") === jobId);
+    // Only runs created around this call are listed, so a busy routine cannot push this one off the page. The
+    // margin covers a database clock behind this process's clock; the job id keeps the match exact.
+    const from = new Date(callStart - RUNS_FROM_MARGIN_MS).toISOString();
 
     let row: RunRow | undefined;
     let failures = 0;
@@ -837,7 +846,7 @@ const createRunTool = (run: Run, sleep: (ms: number) => Promise<void>, now: () =
       if (signal?.aborted) {
         return yield opError(`The Sidekick stopped watching ${head}. The run may still finish: look at its runs on the Routines screen (${screen}).`);
       }
-      const read = await run(user, ROUTINE_RUNS, { workflow: resource.id, page: 1, limit: RUNS_LIMIT });
+      const read = await run(user, ROUTINE_RUNS, { workflow: resource.id, from, page: 1, limit: RUNS_LIMIT });
       if (read.errors?.length) {
         // A passing hiccup should not end the wait; a refusal or a lasting failure does.
         const message = read.errors[0]?.message ?? "the request failed.";
@@ -988,6 +997,16 @@ const emailTrigger = async (run: Run, params: any): Promise<SidekickOpOutput> =>
   const triggers = await run(user, GET_WORKFLOW_TRIGGERS, { workflow: resource.id });
   if (triggers.errors?.length) return fromGraphqlErrors(triggers.errors);
   const existing = (((triggers.data?.workflowTriggers as any[]) ?? []) as any[]).find((t) => t?.type === "email");
+  if (!existing && !input.enabled) {
+    // Switching off what does not exist: creating a disabled trigger would mint an address nobody asked for.
+    return {
+      type: "sidekick_changed",
+      action: "updated",
+      resource,
+      changed: [],
+      result: `Routine "${resource.label}" has no e-mail trigger, so e-mails cannot start it; nothing was changed.${input.allowedSenders !== undefined ? " The senders were not saved: they are set when the trigger is switched on." : ""}`,
+    };
+  }
   const storedConfig = existing ? parseJson(existing.config) : undefined;
   const base = storedConfig && typeof storedConfig === "object" && !Array.isArray(storedConfig) ? (storedConfig as Record<string, unknown>) : DEFAULT_EMAIL_TRIGGER_CONFIG;
   const config = input.allowedSenders !== undefined ? { ...base, allowed_senders: input.allowedSenders } : { ...base };

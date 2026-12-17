@@ -297,6 +297,42 @@ describe("sidekick_routine_save", () => {
     expect(stub.mutations()[0]?.variables).toEqual({ id: ROUTINE, queue: "workflows" });
   });
 
+  it("update: stored steps that differ only by surrounding whitespace are not rewritten", async () => {
+    const stub = stubRun({ routine: () => ({ data: { workflow_templateById: storedRoutine({ steps_json: routineSteps(["  Summarise the news \n"]) }) } }) });
+    await call(stub, "sidekick_routine_save", { routineId: ROUTINE, name: "Renamed", agentId: AGENT, steps: ["Summarise the news"] });
+    expect(stub.mutations()[0]?.variables).toEqual({ id: ROUTINE, name: "Renamed" });
+  });
+
+  it("update without steps on a routine with an attachment step: name-only change, steps_json untouched", async () => {
+    const steps = [{ id: "u1", role: "user", parts: [{ type: "text", text: "Read this" }, { type: "file", url: "s3://x" }] }];
+    const stub = stubRun({ routine: () => ({ data: { workflow_templateById: storedRoutine({ steps_json: steps }) } }) });
+    const out = await call(stub, "sidekick_routine_save", { routineId: ROUTINE, name: "Renamed", agentId: AGENT });
+    expect(stub.mutations()).toHaveLength(1);
+    expect(stub.mutations()[0]?.variables).toEqual({ id: ROUTINE, name: "Renamed" });
+    expect(out).toMatchObject({ type: "sidekick_changed", action: "updated", changed: ["name"] });
+  });
+
+  it("update without steps: a queue-only change", async () => {
+    const stub = stubRun({ queues: ["workflows", "other"] });
+    await call(stub, "sidekick_routine_save", { routineId: ROUTINE, name: "Morning digest", agentId: AGENT, queue: "other" });
+    expect(stub.mutations()[0]?.variables).toEqual({ id: ROUTINE, queue: "other" });
+  });
+
+  it("create without steps → validation error, nothing read or written", async () => {
+    const stub = stubRun();
+    const out = await call(stub, "sidekick_routine_save", { name: "R", agentId: AGENT });
+    expect(out.type).toBe("sidekick_error");
+    expect(out.result).toMatch(/steps: a new routine \(no routineId\) needs 1 to 10 steps/);
+    expect(stub.run).not.toHaveBeenCalled();
+  });
+
+  it("create with autoApproveTools: false lists it as changed, since it is sent", async () => {
+    const stub = stubRun();
+    const out = await call(stub, "sidekick_routine_save", { name: "R", agentId: AGENT, steps: ["a"], autoApproveTools: false });
+    expect(stub.mutations()[0]?.variables?.auto_approve_tools).toBe(false);
+    expect(out).toMatchObject({ changed: ["name", "agent", "steps", "queue", "auto_approve_tools"] });
+  });
+
   it("update: changed steps are rewritten in the editor's shape", async () => {
     const stub = stubRun();
     await call(stub, "sidekick_routine_save", { routineId: ROUTINE, name: "Morning digest", agentId: AGENT, steps: ["Summarise sport"] });
@@ -532,7 +568,7 @@ describe("sidekick_routine_run", () => {
       result: expect.stringContaining("completed"),
     });
     const poll = stub.calls.find((c) => c.source.includes("routineRuns"));
-    expect(poll?.variables).toMatchObject({ workflow: ROUTINE });
+    expect(poll?.variables).toMatchObject({ workflow: ROUTINE, from: expect.any(String) });
   });
 
   it("matches its own run by job id, not an older run of the routine", async () => {
@@ -543,16 +579,30 @@ describe("sidekick_routine_run", () => {
     expect(finalOf(values)).toMatchObject({ type: "sidekick_routine_run", state: "completed" });
   });
 
-  it("without a job id, the newest run created at or after the call started counts", async () => {
+  it("without a job id: started but not followed, ends as running pointing to the Routines screen, nothing polled", async () => {
     const stub = stubRun({
       runWorkflow: () => ({ data: { runWorkflow: { result: null, job: null, metadata: null } } }),
-      runs: [
-        [runRow({ id: "old", job_id: "x", state: "failed", createdAt: "2026-12-17T11:59:00.000Z" })],
-        [runRow({ id: "new", job_id: "y", state: "completed", createdAt: "2026-12-17T12:00:03.000Z" }), runRow({ id: "old", job_id: "x", state: "failed", createdAt: "2026-12-17T11:59:00.000Z" })],
-      ],
+      runs: [[runRow({ id: "other", job_id: "y", state: "completed", createdAt: "2026-12-17T12:00:03.000Z" })]],
     });
-    const values = await drain(runTool(stub), { routineId: ROUTINE });
-    expect(finalOf(values)).toMatchObject({ state: "completed" });
+    const out = finalOf(await drain(runTool(stub), { routineId: ROUTINE }));
+    expect(out).toEqual({
+      type: "sidekick_routine_run",
+      resource: { type: "routine", id: ROUTINE, label: "Morning digest" },
+      state: "running",
+      result: expect.stringContaining("cannot be followed from here"),
+    });
+    expect(out.result).toContain(`/workflows/${ROUTINE}`);
+    expect(stub.calls.some((c) => c.source.includes("routineRuns"))).toBe(false);
+  });
+
+  it("lists only runs created from shortly before the call, so a busy routine cannot push this run off the page", async () => {
+    const stub = stubRun({ runs: [[runRow({ state: "completed" })]] });
+    await drain(runTool(stub), { routineId: ROUTINE });
+    const poll = stub.calls.find((c) => c.source.includes("routineRuns"));
+    const from = Date.parse(poll?.variables?.from);
+    const start = Date.parse("2026-12-17T12:00:00.000Z");
+    expect(from).toBeLessThan(start);
+    expect(start - from).toBeLessThanOrEqual(5 * 60_000);
   });
 
   it("drains to failed with the row's error message", async () => {
@@ -699,6 +749,21 @@ describe("sidekick_routine_email_trigger", () => {
     expect(out.result).toMatch(/anyone who knows the address/);
     expect(out.result).toMatch(/Triggers section of the routine on the Routines screen/);
     expect(out.result).toMatch(/as you/);
+  });
+
+  it("switching off a routine without a trigger sends no mutation and says nothing was changed", async () => {
+    const stub = stubRun();
+    const out = await call(stub, "sidekick_routine_email_trigger", { routineId: ROUTINE, enabled: false });
+    expect(stub.mutations()).toHaveLength(0);
+    expect(out).toEqual({
+      type: "sidekick_changed",
+      action: "updated",
+      resource: { type: "routine", id: ROUTINE, label: "Morning digest" },
+      changed: [],
+      result: expect.stringContaining("has no e-mail trigger"),
+    });
+    expect(out.result).toMatch(/nothing was changed/);
+    expect(out.result).not.toMatch(/no longer|switched on again/);
   });
 
   it("switching off keeps the config and says it is off", async () => {

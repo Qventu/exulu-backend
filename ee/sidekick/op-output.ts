@@ -69,8 +69,14 @@ export type SidekickProgress =
     }
   | { type: "sidekick_routine_progress"; routineId: string; state: string };
 
-/** Messages the access checks in src/graphql/mutations/index.ts and utilities/access-control.ts throw. */
-const ACCESS_DENIED = /Insufficient (user |role |team )?permissions|Only the creator|Access control error|Only the owners/i;
+/**
+ * Messages the access checks in src/graphql/mutations/index.ts and
+ * utilities/access-control.ts throw, and the routine resolvers' refusals in
+ * src/graphql/schemas/index.ts ("You don't have access to this workflow
+ * template.", "You don't have permission to manage routine triggers. …").
+ */
+const ACCESS_DENIED =
+  /Insufficient (user |role |team )?permissions|Only the creator|Access control error|Only the owners|You don't have (write )?(access|permission)/i;
 
 export const isAccessRefusal = (message: string): boolean => ACCESS_DENIED.test(message);
 
