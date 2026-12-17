@@ -180,6 +180,18 @@ describe("sidekick_eval_set_save", () => {
     expect(stub.run).not.toHaveBeenCalled();
   });
 
+  it("a case id without evalSetId is refused naming the case, before anything is written", async () => {
+    const stub = stubRun({});
+    const out = await exec(createSidekickEvalSetTool({ run: stub.run }), {
+      name: "Support",
+      cases: [twoCases[0], { id: "c9", name: "Hours", question: "When are you open?", expected: "Weekdays 9 to 5" }],
+    });
+    expect(out.type).toBe("sidekick_error");
+    expect(out.result).toContain('"Hours" (c9)');
+    expect(out.result).toContain("evalSetId");
+    expect(stub.run).not.toHaveBeenCalled();
+  });
+
   it("requires a signed-in user", async () => {
     const stub = stubRun({});
     const out = await exec(createSidekickEvalSetTool({ run: stub.run }), { name: "Support", cases: twoCases }, null);

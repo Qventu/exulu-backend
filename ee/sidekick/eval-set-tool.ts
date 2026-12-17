@@ -277,6 +277,15 @@ export const createSidekickEvalSetTool = (deps: { run?: Run } = {}): ExuluTool =
       });
       if (!parsed.success) return opError(zodMessage(parsed.error));
       const { evalSetId, name, description, cases } = parsed.data;
+      if (!evalSetId) {
+        // A new set has no cases yet, so an id can only be a mistake.
+        const withId = cases.filter((c) => c.id);
+        if (withId.length) {
+          return opError(
+            `${withId.map((c) => `Case "${c.name}" (${c.id})`).join(", ")} ${withId.length > 1 ? "have ids" : "has an id"}, but no evalSetId was given, so a new set would be created and it has no cases yet. Nothing was changed. Leave out the case id to add the case to the new set, or give the evalSetId of the set it belongs to.`,
+          );
+        }
+      }
       const seen = new Set<string>();
       for (const c of cases) {
         if (!c.id) continue;
