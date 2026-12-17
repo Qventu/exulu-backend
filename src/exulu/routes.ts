@@ -229,6 +229,7 @@ import type { ExuluSkill } from "@EXULU_TYPES/skill.ts";
 import { handleOauthCallback } from "./auth/callback-handler.ts";
 import { handleCredentialSubmit } from "./auth/submit-handler.ts";
 import { handleSidekickSecret } from "@EE/sidekick/secret-store";
+import { handleSecretBodyParseError } from "./secret-body-errors";
 import { handleCredentialList,
   handleCredentialDelete } from "./auth/manage-handlers.ts";
 import { OAUTH_CALLBACK_PATH } from "./auth/flow.ts";
@@ -472,6 +473,8 @@ export const createExpressRoutes = async (
   app.use(cors(corsOptions));
   app.use(bodyParser.urlencoded({ extended: true, limit: REQUEST_SIZE_LIMIT }));
   app.use(bodyParser.json({ limit: REQUEST_SIZE_LIMIT }));
+  // Malformed JSON on the routes that receive a secret: a fixed 400, nothing logged.
+  app.use(handleSecretBodyParseError);
   app.use(cookieParser());
 
   // Add exulu-version header to all responses for debugging
@@ -801,7 +804,7 @@ export const createExpressRoutes = async (
       // new Sidekick session preselects, and its agent id.
       sidekick: {
         enabled: isSidekickLicensed(),
-        recommendedModel: (await resolveSidekickSettings(config)).recommendedModel,
+        recommendedModel: isSidekickLicensed() ? (await resolveSidekickSettings(config)).recommendedModel : null,
         agentId: SIDEKICK_AGENT_ID,
       },
     });
@@ -861,7 +864,9 @@ export const createExpressRoutes = async (
         user,
         publicSurface: isPublicSurface(req),
         overrideModelId: req.headers["x-exulu-model-override"] as string | undefined,
-        recommendedModel: (await resolveSidekickSettings(config)).recommendedModel ?? undefined,
+        recommendedModel: isSidekickAgentId(agent.id)
+          ? ((await resolveSidekickSettings(config)).recommendedModel ?? undefined)
+          : undefined,
       });
       if (!sidekickGate.ok) {
         res.status(sidekickGate.status).json({ detail: sidekickGate.detail });
@@ -1489,7 +1494,9 @@ export const createExpressRoutes = async (
         user,
         publicSurface: isPublicSurface(req),
         overrideModelId: req.headers["x-exulu-model-override"] as string | undefined,
-        recommendedModel: (await resolveSidekickSettings(config)).recommendedModel ?? undefined,
+        recommendedModel: isSidekickAgentId(agent.id)
+          ? ((await resolveSidekickSettings(config)).recommendedModel ?? undefined)
+          : undefined,
       });
       if (!sidekickGate.ok) {
         res.status(sidekickGate.status).json({ detail: sidekickGate.detail });
