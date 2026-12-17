@@ -10,15 +10,18 @@ const src: string = require("fs").readFileSync(
  * silent, total regression of this branch, so each call site is asserted here.
  */
 
-test("the bash tool's execAsync call is given the constructed env", () => {
+test("the bash tool's runner is given the constructed env and a closed stdin", () => {
   // This is the PRIMARY path — every command the bash tool runs goes through
-  // it. A guard that only covered the spawn would have let a deletion here
-  // through unnoticed.
-  const execCalls = [...src.matchAll(/execAsync\(\s*[\s\S]{0,300}?\)/g)];
-  expect(execCalls.length).toBeGreaterThan(0);
-  for (const call of execCalls) {
-    expect(call[0]).toContain("env: sandboxedExecEnv");
-  }
+  // it. A guard that only covered the other spawns would have let a deletion
+  // here through unnoticed.
+  const runner = src.slice(src.indexOf("const runWrapped = async"), src.indexOf("const shellQuote ="));
+  const spawnCalls = [...runner.matchAll(/spawn\(\s*['"]\/bin\/bash['"][\s\S]{0,300}?\}\)/g)];
+  expect(spawnCalls.length).toBe(1);
+  expect(spawnCalls[0]![0]).toContain("env: sandboxedExecEnv");
+  // An open stdin pipe made `grep x | …` wait forever (create-sandbox.bash-stdin.test.ts).
+  expect(spawnCalls[0]![0]).toContain("stdio: ['ignore', 'pipe', 'pipe']");
+  // The inherited-env exec path must not come back.
+  expect(src).not.toMatch(/execAsync\(/);
 });
 
 test("the writeFile spawn is given an explicit env, never the inherited one", () => {
