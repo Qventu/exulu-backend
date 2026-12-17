@@ -541,6 +541,25 @@ describe("tools.web_search", () => {
     expect(stub.mutations()).toHaveLength(0);
   });
 
+  it("create with the variable found stores the provider and api_key rows", async () => {
+    const created = { data: { agentsCreateOne: { item: { id: "new-1", name: "N" } } } };
+    const stub = stubRun({
+      create: () => created,
+      read: () => ({ data: { agentById: { id: "new-1", name: "N", tools: [] } } }),
+      catalog: searchCatalog,
+      variable: found,
+    });
+    const { create } = tools({ run: stub.run });
+    const out = await exec(create, { user: reader, changes: { name: "N", ...changes } });
+    expect(out.type).toBe("sidekick_changed");
+    const update = stub.mutations().find((m) => m.variables?.tools);
+    const sent = JSON.parse(String(update?.variables?.tools));
+    expect(sent[0].config.slice(0, 2)).toEqual([
+      { name: "provider", type: "string", variable: "brave" },
+      { name: "api_key", type: "variable", variable: "search_key" },
+    ]);
+  });
+
   it("the hidden-entries guard still applies", async () => {
     const stub = stubRun({ read: agent, catalog: searchCatalog, variable: found });
     const { update } = tools({ run: stub.run, readStoredToolIds: async () => ["secret_sub_agent"] });

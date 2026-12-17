@@ -432,7 +432,10 @@ const applyWebSearch = (
       rows[index] = { ...rest, name, variable, type };
     } else rows.push({ name, variable, type });
   };
-  upsert("provider", ws.provider ?? "perplexity", "string");
+  // Keep the agent's provider on a key-only change; perplexity for a new entry.
+  const storedProvider = rows.find((r) => r.name === "provider")?.variable;
+  const fallback = typeof storedProvider === "string" && storedProvider !== "" ? storedProvider : "perplexity";
+  upsert("provider", ws.provider ?? fallback, "string");
   upsert("api_key", ws.variable, "variable");
   const kept = rows.filter((r) => r.name !== "perplexity_api_key");
   const next = [...tools];

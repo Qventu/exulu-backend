@@ -548,6 +548,28 @@ describe("tools.web_search", () => {
     expect(row(toolsOf(out.patch)[0], "provider").variable).toBe("perplexity");
   });
 
+  it("a key-only change keeps the provider the agent already has", () => {
+    const entry = {
+      ...catalogEntry(),
+      config: [
+        { name: "provider", variable: "brave", type: "string" },
+        { name: "api_key", variable: "k1", type: "variable" },
+        { name: "automatic_web_search", variable: "", type: "boolean" },
+        { name: "search_domain_filter", variable: "", type: "string" },
+      ],
+    };
+    const out = applyAgentChanges(stored([entry]), { tools: { web_search: { variable: "k2" } } }, refs({ tools: undefined }));
+    const rows = toolsOf(out.patch)[0];
+    expect(row(rows, "provider").variable).toBe("brave");
+    expect(row(rows, "api_key").variable).toBe("k2");
+  });
+
+  it("an old entry with only perplexity_api_key falls back to perplexity", () => {
+    const entry = { ...catalogEntry(), config: [{ name: "perplexity_api_key", variable: "old", type: "variable" }] };
+    const out = applyAgentChanges(stored([entry]), { tools: { web_search: { variable: "k2" } } }, refs({ tools: undefined }));
+    expect(row(toolsOf(out.patch)[0], "provider").variable).toBe("perplexity");
+  });
+
   it("web_search never switches automatic_web_search on", () => {
     const out = applyAgentChanges(
       stored([]),

@@ -6,6 +6,7 @@
  */
 import { z } from "zod";
 
+import type { User } from "@EXULU_TYPES/models/user";
 import { ExuluTool } from "@SRC/exulu/tool";
 import { runGraphqlAs } from "@SRC/graphql/in-process";
 import { postgresClient } from "@SRC/postgres/client";
@@ -373,8 +374,8 @@ const resolveRefs = async (
   const presentTools = idsOf(current.tools);
 
   if (c.tools?.web_search) {
-    if (!canReadVariables(user as any)) return { output: noAccess(NO_VARIABLES_ACCESS) };
-    const found = await lookupVariableByName(run, user as any, c.tools.web_search.variable);
+    if (!canReadVariables(user as User)) return { output: noAccess(NO_VARIABLES_ACCESS) };
+    const found = await lookupVariableByName(run, user as User, c.tools.web_search.variable);
     if ("errors" in found) return { output: fromErrors(found.errors, "Could not look up the variable.") };
     refs.webSearchVariableExists = found.exists;
   }
