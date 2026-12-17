@@ -89,7 +89,9 @@ describe("changing actions: which caller passes which mode", () => {
   it("a direct routine run: 'auto' only by the routine's own setting, otherwise 'refuse' (no worker resumes it)", () => {
     const direct = flowCalls("src/graphql/schemas/index.ts").filter((c) => /\broutine:/.test(c));
     expect(direct).toHaveLength(1);
-    expect(direct[0]).toMatch(/changingActions:\s*workflow\.auto_approve_tools === true \? "auto" : "refuse"/);
+    expect(direct[0]).toMatch(
+      /changingActions:\s*changingActionsForRoutine\(\{\s*autoApproveTools:\s*workflow\.auto_approve_tools === true,\s*canWaitForApproval:\s*false,?\s*\}\)/,
+    );
   });
 
   it("an eval run passes nothing, so it refuses", () => {
@@ -143,15 +145,15 @@ describe("changing actions: which caller passes which mode", () => {
   });
 
   it("nobody else chooses a mode: every generateStream / processUiMessagesFlow call that passes one is a known one", () => {
-    // The direct routine run (src/graphql/schemas/index.ts) writes the routine's own
-    // setting inline instead of calling changingActionsForRoutine; it is pinned exactly.
     const allowed: Record<string, RegExp[]> = {
       "src/exulu/routes.ts": [/^changingActions:\s*changingActionsForChat\(req, user\)$/],
       "ee/workers.ts": [
         /^changingActions:\s*changingActionsForRoutine\(\{\s*autoApproveTools:\s*workflow\.auto_approve_tools === true,\s*canWaitForApproval:\s*true,?\s*\}\)$/,
         /^changingActions:\s*changingActions \?\? "refuse"$/,
       ],
-      "src/graphql/schemas/index.ts": [/^changingActions:\s*workflow\.auto_approve_tools === true \? "auto" : "refuse"$/],
+      "src/graphql/schemas/index.ts": [
+        /^changingActions:\s*changingActionsForRoutine\(\{\s*autoApproveTools:\s*workflow\.auto_approve_tools === true,\s*canWaitForApproval:\s*false,?\s*\}\)$/,
+      ],
     };
     const seen: string[] = [];
     for (const file of [...sourceFiles("src"), ...sourceFiles("ee")]) {

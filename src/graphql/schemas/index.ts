@@ -109,6 +109,7 @@ import { resolveConflict, suggestMerge } from "@SRC/exulu/memory/conflicts/resol
 import { runScan } from "@SRC/exulu/memory/conflicts/scan";
 import { makeMergeSuggester, makeModelJudge } from "@SRC/exulu/memory/conflicts/judge";
 import { isSidekickAgentId } from "@EE/sidekick/access";
+import { changingActionsForRoutine } from "@EE/invoke-skills/skill-actions/tool";
 
 /* 
 Auto generate schemas based on Exulu Table definitions in core-schema.ts
@@ -2410,7 +2411,10 @@ type EmbeddingModelOption {
                 tolerateToolCallErrors: true,
                 // A skill action that changes data runs unasked only when the routine's own
                 // setting says so; otherwise it is refused, since no worker resumes this run.
-                changingActions: workflow.auto_approve_tools === true ? "auto" : "refuse",
+                changingActions: changingActionsForRoutine({
+                  autoApproveTools: workflow.auto_approve_tools === true,
+                  canWaitForApproval: false,
+                }),
               });
               resolve(messages);
               break;
