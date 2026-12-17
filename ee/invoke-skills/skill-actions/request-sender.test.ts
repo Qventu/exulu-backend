@@ -231,7 +231,7 @@ describe("sendRequestAction", () => {
     }
   });
 
-  it("a key reflected into the content type is not named in the refusal", async () => {
+  it("a content type that reflects the key (as is, lower-cased or behind a long prefix) is never named in the refusal", async () => {
     const reflected = `application/${KEY.toLowerCase()}-x`;
     for (const ct of [reflected, `x/${KEY}`, `${"a".repeat(150)}${KEY}/y`]) {
       const out: any = await run({ fetchImpl: jest.fn(async () => answer("PK", { contentType: ct })) }).promise;
@@ -240,6 +240,17 @@ describe("sendRequestAction", () => {
       expect(out.message.toLowerCase()).not.toContain(KEY.toLowerCase().slice(0, 8));
       expectNoKey(out);
     }
+  });
+
+  it("a JSON answer nothing was removed from is passed on byte-identical; with an echoed escaped key it is scrubbed", async () => {
+    const plain = '{"id":12345678901234567890,"price":1.0,"a":1,"a":2}';
+    const same: any = await run({ fetchImpl: jest.fn(async () => answer(plain)) }).promise;
+    expect(same.text).toBe(plain);
+    const secret = "ab/cd+efgh12";
+    const world = { variables: [{ name: "EXAMPLE_TOKEN", value: secret, encrypted: false }] };
+    const echoed: any = await run({ world, fetchImpl: jest.fn(async () => answer('{"id":1,"e":"ab\\/cd+efgh12"}')) }).promise;
+    expect(echoed.text).not.toContain("efgh12");
+    expect(echoed.text).toContain("[key removed]");
   });
 
   it("xml is refused, text/xml stays allowed", async () => {
@@ -320,6 +331,23 @@ describe("sendRequestAction", () => {
     expectNoKey(events);
   });
 
+  it("the audit path is the template's literal path, also after rendering, never an input value", async () => {
+    const def = requestDef({ url: "https://api.example.com/v1/people/{{input:term}}", query: {} });
+    const act = action({}, def);
+    const sent: SkillRequestAuditEvent[] = [];
+    await run({ act, inputs: { term: "anna@example.org" }, audit: (e) => sent.push(e) }).promise;
+    expect(sent[0]!.path).toBe("/v1/people/{{input:term}}");
+    const refused: SkillRequestAuditEvent[] = [];
+    await run({
+      act,
+      inputs: { term: "anna@example.org" },
+      fetchImpl: jest.fn(async () => answer("", { status: 302, redirectedTo: "https://x.example.net/" })),
+      audit: (e) => refused.push(e),
+    }).promise;
+    expect(refused[0]!.path).toBe("/v1/people/{{input:term}}");
+    expect(JSON.stringify([sent, refused])).not.toContain("anna");
+  });
+
   it("an audit callback that throws does not fail the call", async () => {
     const out = await run({ audit: () => { throw new Error("sink down"); } }).promise;
     expect(out.ok).toBe(true);
@@ -371,6 +399,33 @@ describe("shapeAnswer", () => {
     expect(out.text).not.toContain("efgh12");
     expect(out.text).toContain("[key removed]");
   });
+  it("scrubs the JSON-escaped forms in raw text, also JSON nested inside a JSON string", () => {
+    const secret = "ab/cd&e<f>ghij1";
+    const innerText = '{"k":"ab\\/cd&e<f>ghij1"}'; // a service's own JSON, with the slash escaped
+    const nested = JSON.stringify({ inner: innerText });
+    const forms = [
+      "ab\\/cd&e<f>ghij1",
+      "ab/cd\\u0026e\\u003cf\\u003eghij1",
+      "ab/cd\\u0026e\\u003Cf\\u003Eghij1",
+      "ab\\/cd\\u0026e\\u003cf\\u003eghij1",
+    ];
+    for (const f of forms) {
+      const out = shapeAnswer(Buffer.from(`x ${f} y`), "text/plain", { maxChars: 500 }, [secret]);
+      expect(out.text).toBe("x [key removed] y");
+    }
+    const out = shapeAnswer(Buffer.from(nested), "application/json", { maxChars: 500 }, [secret]);
+    expect(out.text).not.toContain("ghij1");
+    // the deep-nesting fallback and the 2 MB cut only ever get the raw scrub
+    const raw = shapeAnswer(Buffer.from(`{"inner":${JSON.stringify(innerText)}`), "text/plain", { maxChars: 500 }, [secret]);
+    expect(raw.text).not.toContain("ghij1");
+  });
+
+  it("matches percent-encoded hex digits in any case, mixed included, and nothing wider", () => {
+    const secret = "a/b:c";
+    const out = shapeAnswer(Buffer.from("a%2f%3A c a%2Fb%3ac A%2fB%3aC a%2F%3a"), "text/plain", { maxChars: 500 }, [secret]);
+    expect(out.text).toBe("a%2f%3A c [key removed] A%2fB%3aC a%2F%3a");
+  });
+
   it("the cut never splits a surrogate pair", () => {
     const out = shapeAnswer(Buffer.from("ab😀cd"), "text/plain", { maxChars: 3 }, []);
     expect(out.text).toBe("ab");

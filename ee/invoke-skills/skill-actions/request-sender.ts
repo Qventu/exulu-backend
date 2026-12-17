@@ -20,31 +20,70 @@ export type RequestOutcome =
 const READ_LIMIT_BYTES = 2 * 1024 * 1024;
 const REMOVED = "[key removed]";
 
-/** Every form of a secret that is scrubbed: raw, base64, base64url (padded and not), percent-encoded, JSON-escaped. */
-const formsOf = (secret: string): string[] => {
+const escapeRegExp = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** A pattern for a percent-encoded form whose %XX digits may be in any case (mixed included); the rest is literal. */
+const percentPattern = (form: string): RegExp =>
+  new RegExp(
+    form
+      .split(/(%[0-9A-Fa-f]{2})/)
+      .map((part) =>
+        /^%[0-9A-Fa-f]{2}$/.test(part)
+          ? "%" + [...part.slice(1)].map((c) => (/[a-f]/i.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : c)).join("")
+          : escapeRegExp(part),
+      )
+      .join(""),
+    "g",
+  );
+
+/** The ways a JSON encoder may write the key inside a string: `/` as `\/`, and `&`, `<`, `>` as `\u00XX`. */
+const jsonEscapedForms = (secret: string): string[] => {
+  const plain = JSON.stringify(secret).slice(1, -1);
+  const slash = (t: string) => t.replace(/\//g, "\\/");
+  const html = (t: string, upper: boolean) =>
+    t.replace(/[&<>]/g, (c) => {
+      const hex = c.charCodeAt(0).toString(16).padStart(4, "0");
+      return "\\u" + (upper ? hex.toUpperCase() : hex);
+    });
+  const out = new Set<string>([plain]);
+  for (const upper of [false, true]) {
+    out.add(slash(plain));
+    out.add(html(plain, upper));
+    out.add(slash(html(plain, upper)));
+  }
+  // JSON written inside a JSON string doubles every backslash again.
+  for (const f of [...out]) if (f.includes("\\")) out.add(f.replace(/\\/g, "\\\\"));
+  return [...out];
+};
+
+/** The literal forms of a secret that are scrubbed: raw, base64, base64url (padded and not), JSON-escaped. */
+const literalFormsOf = (secret: string): string[] => {
   const b = Buffer.from(secret, "utf8");
   const b64 = b.toString("base64");
   const b64url = b.toString("base64url");
-  const forms = new Set<string>([
-    secret,
-    b64,
-    b64.replace(/=+$/, ""),
-    b64url,
-    b64url + "=".repeat((4 - (b64url.length % 4)) % 4),
-    encodeURIComponent(secret),
-    JSON.stringify(secret).slice(1, -1),
-    new URLSearchParams({ k: secret }).toString().slice(2),
-  ]);
-  // Percent-encoded forms also appear with lower-case hex digits.
-  for (const f of [...forms]) forms.add(f.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()));
-  return [...forms].filter((f) => f.length > 0);
+  return [
+    ...new Set([
+      secret,
+      b64,
+      b64.replace(/=+$/, ""),
+      b64url,
+      b64url + "=".repeat((4 - (b64url.length % 4)) % 4),
+      ...jsonEscapedForms(secret),
+    ]),
+  ].filter((f) => f.length > 0);
 };
+
+/** The percent-encoded forms (URI component and form encoding). */
+const percentFormsOf = (secret: string): string[] =>
+  [...new Set([encodeURIComponent(secret), new URLSearchParams({ k: secret }).toString().slice(2)])].filter((f) => f.includes("%"));
 
 /** Replaces every form of every secret, longest first. No secret is too short to scrub. */
 const scrub = (text: string, secrets: string[]): string => {
-  const forms = [...new Set(secrets.filter((s) => s.length > 0).flatMap(formsOf))].sort((a, b) => b.length - a.length);
+  const live = secrets.filter((s) => s.length > 0);
+  const forms = [...new Set(live.flatMap(literalFormsOf))].sort((x, y) => y.length - x.length);
   let out = text;
   for (const f of forms) out = out.split(f).join(REMOVED);
+  for (const f of new Set(live.flatMap(percentFormsOf))) out = out.replace(percentPattern(f), REMOVED);
   return out;
 };
 
@@ -116,16 +155,25 @@ export const shapeAnswer = (
   if (looksJson) {
     try {
       let value: unknown = JSON.parse(text);
-      if (rules.fields?.length && isJson(contentType)) {
+      const narrowed = !!rules.fields?.length && isJson(contentType);
+      if (narrowed) {
         let kept: unknown = undefined;
-        for (const path of rules.fields) {
+        for (const path of rules.fields ?? []) {
           const part = pick(value, path.split("."));
           if (part !== undefined) kept = kept === undefined ? part : merge(kept, part);
         }
         value = kept ?? {};
       }
       // Scrub the decoded keys and strings, so a JSON escape (\/, \uXXXX) in the raw text cannot hide a key.
-      text = JSON.stringify(mapStrings(value, (s) => scrub(s, secrets)));
+      // Without `fields` the original text stays unless something was removed (re-serialising would alter
+      // big integers, `1.0` and duplicate keys).
+      let changed = false;
+      const clean = mapStrings(value, (s) => {
+        const c = scrub(s, secrets);
+        if (c !== s) changed = true;
+        return c;
+      });
+      if (narrowed || changed) text = JSON.stringify(clean);
     } catch {
       // not parsable: the raw text is scrubbed below
     }
@@ -249,8 +297,7 @@ export const sendRequestAction = async (input: {
 
       // 4. Send
       meta.method = rendered.method;
-      meta.path = new URL(rendered.url).pathname;
-      let response;
+        let response;
       try {
         response = await (input.fetchImpl ?? guardedFetch)(rendered.url, {
           method: rendered.method,
