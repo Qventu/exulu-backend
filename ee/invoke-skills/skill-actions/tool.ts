@@ -23,7 +23,7 @@ import {
   type SkillFileStore,
 } from "./load";
 import { fingerprintRequest } from "./request";
-import { sendRequestAction, type RequestOutcome, type SkillRequestAuditEvent } from "./request-sender";
+import { auditRefusal, sendRequestAction, type RequestOutcome, type SkillRequestAuditEvent } from "./request-sender";
 import type { ActionInput, SkillAction } from "./schema";
 
 export const RUN_SKILL_ACTION_TOOL_ID = "run_skill_action";
@@ -100,16 +100,31 @@ export const createFreshRequestSender = (deps: {
   audit?: (event: SkillRequestAuditEvent) => void;
   send?: typeof sendRequestAction;
 }): SendSkillRequest => async (args) => {
+  // A refusal before sending names the turn's definition (the one the call was made for).
+  const refused = (reason: "unavailable" | "changed") =>
+    auditRefusal(deps.audit, {
+      skill: args.skill,
+      actionName: args.actionName,
+      def: args.action?.request,
+      reason,
+      user: args.user,
+      agent: deps.agent,
+    });
   if (!deps.store) {
+    refused("unavailable");
     return { ok: false, reason: "failed", message: "The skill's actions could not be read just now; try again later." };
   }
   const db = await deps.getDb();
   const fresh = await reloadRequestAction(db, deps.store, args.skill.id, args.actionName);
-  if (!fresh.ok) return { ok: false, reason: "failed", message: fresh.message };
+  if (!fresh.ok) {
+    refused("unavailable");
+    return { ok: false, reason: "failed", message: fresh.message };
+  }
   // Whether this call asks or is refused was decided from the turn's definition
   // (its changesData). Anything else going out would bypass that decision, even if
   // the new definition is approved: send only the definition the turn loaded.
   if (fingerprintRequest(fresh.action.request) !== fingerprintRequest(args.action.request)) {
+    refused("changed");
     return { ok: false, reason: "changed", message: CHANGED_MESSAGE };
   }
   return (deps.send ?? sendRequestAction)({
@@ -146,6 +161,40 @@ const mergeActions = (loaded: LoadedSkillActions, requestActions: LoadedRequestA
   return { bySkill, problems: loaded.problems };
 };
 
+/**
+ * The text inputs of a request action, checked exactly as run_skill_action checks them:
+ * an object keyed by declared input names (an unknown name is refused naming the allowed
+ * ones), every declared input text, required ones present, each a string of at most
+ * TEXT_MAX_CHARS characters. An absent optional input is left out. Messages are plain words.
+ */
+export const checkRequestInputs = (
+  label: string,
+  action: RequestAction,
+  given: unknown,
+): { ok: true; inputs: Record<string, string> } | { ok: false; message: string } => {
+  const inputList = `Inputs of ${label}: ${listOrNone(Object.keys(action.inputs))}.`;
+  const values = given === undefined || given === null ? {} : given;
+  if (!isPlainObject(values)) return { ok: false, message: `inputs must be an object keyed by input name. ${inputList}` };
+  for (const key of Object.keys(values)) {
+    if (!Object.hasOwn(action.inputs, key)) return { ok: false, message: `unknown input "${key}". ${inputList}` };
+  }
+  const inputs: Record<string, string> = {};
+  for (const [name, input] of Object.entries(action.inputs)) {
+    const value = Object.hasOwn(values, name) ? values[name] : undefined;
+    if (input.type !== "text") return { ok: false, message: `${label} declares a non-text input "${name}".` };
+    if (value === undefined || value === null) {
+      if (input.required) return { ok: false, message: `input "${name}" is required. ${inputList}` };
+      continue; // an absent optional input is left out; the renderer drops its parts
+    }
+    if (typeof value !== "string") return { ok: false, message: `input "${name}" must be a string.` };
+    if (value.length > TEXT_MAX_CHARS) {
+      return { ok: false, message: `input "${name}" is ${value.length} characters long; the maximum is ${TEXT_MAX_CHARS}.` };
+    }
+    inputs[name] = value;
+  }
+  return { ok: true, inputs };
+};
+
 type Resolved =
   | { name: string; type: "item"; context: ExuluContext; input: ActionInput & { type: "item" }; ref: { id?: string; external_id?: string } }
   | { name: string; type: "items"; context: ExuluContext; input: ActionInput & { type: "items" }; where?: Record<string, unknown>; limit?: number }
@@ -172,6 +221,9 @@ export const createRunSkillActionTool = (deps: {
   sendRequest?: SendSkillRequest;
   /** Who may let a changing request action run this turn; absent = "refuse". */
   changingActions?: ChangingActions;
+  /** The request audit sink, for a call refused before it reaches the sender (no_approver). */
+  audit?: (event: SkillRequestAuditEvent) => void;
+  agent?: { id: string; name?: string };
   contexts: ExuluContext[];
   connectedContextIds: Set<string>;
   /** Cuts `text` to about `charLimit` characters (plus a truncation marker). */
@@ -264,6 +316,14 @@ export const createRunSkillActionTool = (deps: {
       const action = skill.actions[actionName]!;
       const label = `${skillName} / ${actionName}`;
       if (action.kind === "request" && action.request.changesData && changingActions === "refuse") {
+        auditRefusal(deps.audit, {
+          skill: requestActions[skillName]!.skill,
+          actionName,
+          def: action.request,
+          reason: "no_approver",
+          user: params?.user,
+          agent: deps.agent,
+        });
         return { type: "skill_request_refused", reason: "no_approver", result: NO_APPROVER_MESSAGE };
       }
       if (action.kind === "run" && !handle) {
@@ -285,26 +345,14 @@ export const createRunSkillActionTool = (deps: {
 
       // ── Request action: text inputs only, sent by the backend, never through the sandbox ──
       if (action.kind === "request") {
-        const inputs: Record<string, string> = {};
-        for (const [name, input] of Object.entries(action.inputs)) {
-          const value = Object.hasOwn(given, name) ? given[name] : undefined;
-          if (input.type !== "text") return refuse(`${label} declares a non-text input "${name}".`);
-          if (value === undefined || value === null) {
-            if (input.required) return refuse(`input "${name}" is required. ${inputList}`);
-            continue; // an absent optional input is left out; the renderer drops its parts
-          }
-          if (typeof value !== "string") return refuse(`input "${name}" must be a string.`);
-          if (value.length > TEXT_MAX_CHARS) {
-            return refuse(`input "${name}" is ${value.length} characters long; the maximum is ${TEXT_MAX_CHARS}.`);
-          }
-          inputs[name] = value;
-        }
+        const checked = checkRequestInputs(label, action, given);
+        if (!checked.ok) return refuse(checked.message);
         if (!deps.sendRequest) return refuse(`${label} cannot be sent here.`);
         const outcome = await deps.sendRequest({
           skill: requestActions[skillName]!.skill,
           actionName,
           action,
-          inputs,
+          inputs: checked.inputs,
           user: params?.user,
           ...(signal ? { signal } : {}),
         });

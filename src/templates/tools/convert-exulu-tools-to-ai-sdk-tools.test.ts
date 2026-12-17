@@ -48,7 +48,10 @@ jest.mock("@SRC/uppy", () => ({
   headS3ObjectExact: jest.fn(),
   getS3ObjectBytesWithInfo: jest.fn(),
 }));
-jest.mock("@EE/invoke-skills/skill-actions/request-sender", () => ({ sendRequestAction: jest.fn() }));
+jest.mock("@EE/invoke-skills/skill-actions/request-sender", () => ({
+  ...jest.requireActual("@EE/invoke-skills/skill-actions/request-sender"),
+  sendRequestAction: jest.fn(),
+}));
 jest.mock("@SRC/exulu/tool-output-offload", () => ({ guardToolOutput: jest.fn(async (v: unknown) => v) }));
 jest.mock("@SRC/exulu/statistics", () => ({ updateStatistic: jest.fn() }));
 jest.mock("@SRC/exulu/audit/logger", () => ({

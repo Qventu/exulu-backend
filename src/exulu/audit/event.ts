@@ -91,8 +91,22 @@ export type AuditSkillRequestInput = {
   path: string;
   /** The HTTP status the service answered; absent when the call did not get an answer. */
   httpStatus?: number;
-  /** Set when the call was refused or failed; the reason code only, never message text. */
-  reason?: "waiting" | "missing_key" | "blocked" | "bad_input" | "failed";
+  /**
+   * Set when the call was refused or failed; the reason code only, never message text.
+   * Refused before sending: "changed" (the definition differs from the turn's), "no_approver"
+   * (a changing action where nobody can approve it), "unavailable" (the skill's actions could
+   * not be read again, or no file storage), "changes_data" (a test call of a changing action).
+   */
+  reason?:
+    | "waiting"
+    | "missing_key"
+    | "blocked"
+    | "bad_input"
+    | "failed"
+    | "changed"
+    | "no_approver"
+    | "unavailable"
+    | "changes_data";
   durationMs: number;
   userId?: unknown;
   agentId?: string;

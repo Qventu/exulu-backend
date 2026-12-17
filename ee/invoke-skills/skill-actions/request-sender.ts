@@ -5,9 +5,49 @@ import { BlockedAddressError } from "@SRC/exulu/net/public-address";
 import type { AuditSkillRequestInput } from "@SRC/exulu/audit/event";
 import { evaluateAction, loadApprovedHosts, parseApprovals, storedKeyNames } from "./approvals";
 import { renderRequest, requestHost, requestKeyNames, requestPath, RequestTemplateError } from "./request";
-import type { ResultRules, SkillAction } from "./schema";
+import type { RequestDefinition, ResultRules, SkillAction } from "./schema";
 
 export type SkillRequestAuditEvent = AuditSkillRequestInput;
+
+/**
+ * Hands one refusal that happened before anything was sent to the audit sink: the reason
+ * code and what the definition says (method, host, the path as written), never an input
+ * value. `def` is absent when the definition could not be read. A sink that throws is ignored.
+ */
+export const auditRefusal = (
+  audit: ((event: SkillRequestAuditEvent) => void) | undefined,
+  p: {
+    skill: { id: string; name: string; version: number };
+    actionName: string;
+    def?: RequestDefinition;
+    reason: NonNullable<SkillRequestAuditEvent["reason"]>;
+    user?: User;
+    agent?: { id: string };
+  },
+): void => {
+  if (!audit) return;
+  let host = "";
+  try {
+    host = p.def ? requestHost(p.def) : "";
+  } catch {
+    // a broken definition has no host to name
+  }
+  try {
+    audit({
+      skill: { id: p.skill.id, name: p.skill.name, version: p.skill.version },
+      action: p.actionName,
+      method: p.def?.method ?? "",
+      host,
+      path: p.def ? requestPath(p.def) : "",
+      reason: p.reason,
+      durationMs: 0,
+      userId: p.user?.id,
+      agentId: p.agent?.id,
+    });
+  } catch {
+    // an audit sink must never fail the call
+  }
+};
 
 export type RequestOutcome =
   | { ok: true; status: number; text: string; truncated: boolean }

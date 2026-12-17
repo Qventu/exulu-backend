@@ -13,7 +13,11 @@ jest.mock("@EE/invoke-skills/skill-actions/approvals", () => ({
   ...jest.requireActual("@EE/invoke-skills/skill-actions/approvals"),
   saveReview: jest.fn(),
 }));
-jest.mock("@EE/invoke-skills/skill-actions/request-sender", () => ({ sendRequestAction: jest.fn() }));
+jest.mock("@EE/invoke-skills/skill-actions/request-sender", () => ({
+  ...jest.requireActual("@EE/invoke-skills/skill-actions/request-sender"),
+  sendRequestAction: jest.fn(),
+}));
+jest.mock("@SRC/exulu/audit/logger", () => ({ getAuditLogger: jest.fn() }));
 
 import type { User } from "@EXULU_TYPES/models/user";
 import { ReviewChangedError, saveReview } from "@EE/invoke-skills/skill-actions/approvals";
@@ -22,6 +26,7 @@ import { fingerprintRequest } from "@EE/invoke-skills/skill-actions/request";
 import { sendRequestAction } from "@EE/invoke-skills/skill-actions/request-sender";
 import { evaluateDefinitions } from "@EE/invoke-skills/skill-actions/review-summary";
 import { canAccessSkill, filterReadableSkills, resolveSkillByName } from "@SRC/skills/skill-access";
+import { getAuditLogger } from "@SRC/exulu/audit/logger";
 
 import { createSidekickIntegrationTools } from "./integration-tools";
 
@@ -41,7 +46,12 @@ const reqDef = (over: Record<string, unknown> = {}) => ({
   query: {},
   ...over,
 });
-const request = (over: Record<string, unknown> = {}) => ({ kind: "request", request: reqDef(over) });
+const request = (over: Record<string, unknown> = {}) => ({
+  kind: "request",
+  description: "d",
+  request: reqDef(over),
+  inputs: { q: { type: "text", required: false } },
+});
 
 const state = (action: string, over: Record<string, unknown> = {}) => ({
   action,
@@ -331,6 +341,45 @@ describe("sidekick_integration_test", () => {
     const { test } = build();
     (reloadRequestAction as jest.Mock).mockResolvedValue({ ok: false, message: 'The action "read_items" is no longer part of the skill\'s current version.' });
     expect(((await exec(test, input())) as any).type).toBe("sidekick_error");
+  });
+
+  it("checks the inputs as run_skill_action does: unknown names are refused naming the allowed ones, and long text is refused", async () => {
+    const { test } = build();
+    (reloadRequestAction as jest.Mock).mockResolvedValue(fresh());
+    const unknown: any = await exec(test, input({ inputs: { q: "x", other: "y" } }));
+    expect(unknown).toEqual({ type: "sidekick_error", result: 'Not sent: unknown input "other". Inputs of crm / read_items: q.' });
+    const long: any = await exec(test, input({ inputs: { q: "x".repeat(10_001) } }));
+    expect(long.type).toBe("sidekick_error");
+    expect(long.result).toContain("the maximum is 10000");
+    expect(sendRequestAction).not.toHaveBeenCalled();
+  });
+
+  it("passes the tool call's abort signal to the test call", async () => {
+    const { test } = build();
+    (reloadRequestAction as jest.Mock).mockResolvedValue(fresh());
+    (sendRequestAction as jest.Mock).mockResolvedValue({ ok: true, status: 200, text: "ok", truncated: false });
+    const stop = new AbortController();
+    await test.tool.execute(input(), { ...opts, abortSignal: stop.signal } as any);
+    expect((sendRequestAction as jest.Mock).mock.calls[0][0].signal).toBe(stop.signal);
+  });
+
+  it("refusals before sending are audited with a reason code, the template path and no input value", async () => {
+    const auditRecord = jest.fn();
+    (getAuditLogger as jest.Mock).mockReturnValue({ shouldAuditTool: () => true, record: auditRecord });
+    const { test } = build(superAdmin, { config: { fileUploads: {} } as any, store: {} as any });
+    (reloadRequestAction as jest.Mock).mockResolvedValue({ ok: false, message: "gone" });
+    await exec(test, input({ inputs: { q: "secret-input" } }));
+    (reloadRequestAction as jest.Mock).mockResolvedValue(fresh({ method: "POST", changesData: true }));
+    await exec(test, input({ action: "add_item", inputs: { q: "secret-input" } }));
+    (reloadRequestAction as jest.Mock).mockResolvedValue(fresh());
+    await exec(test, input({ inputs: { nope: "secret-input" } }));
+    const events = auditRecord.mock.calls.map((c) => c[0]);
+    expect(events.map((e) => e.data.reason)).toEqual(["unavailable", "changes_data", "bad_input"]);
+    expect(events[0].data).toMatchObject({ skillId: rows[0].id, skillName: "crm", action: "read_items" });
+    expect(events[1].data).toMatchObject({ action: "add_item", method: "POST", host: "api.example.com", path: "/items" });
+    expect(events.every((e) => e.status === "error")).toBe(true);
+    expect(JSON.stringify(events)).not.toContain("secret-input");
+    expect(sendRequestAction).not.toHaveBeenCalled();
   });
 });
 

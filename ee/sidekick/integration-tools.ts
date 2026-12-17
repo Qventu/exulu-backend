@@ -24,7 +24,7 @@ import {
 } from "@EE/invoke-skills/skill-actions/load";
 import { fingerprintRequest } from "@EE/invoke-skills/skill-actions/request";
 import type { guardedFetch } from "@SRC/exulu/net/guarded-fetch";
-import { sendRequestAction, type SkillRequestAuditEvent } from "@EE/invoke-skills/skill-actions/request-sender";
+import { auditRefusal, sendRequestAction, type SkillRequestAuditEvent } from "@EE/invoke-skills/skill-actions/request-sender";
 import {
   evaluateDefinitions,
   reviewSentences,
@@ -32,7 +32,7 @@ import {
   withDisplayFields,
   type RequestReview,
 } from "@EE/invoke-skills/skill-actions/review-summary";
-import { RUN_SKILL_ACTION_TOOL_ID } from "@EE/invoke-skills/skill-actions/tool";
+import { checkRequestInputs, RUN_SKILL_ACTION_TOOL_ID } from "@EE/invoke-skills/skill-actions/tool";
 import type { ExuluConfig } from "@SRC/exulu/app/index";
 import { buildSkillRequestEvent } from "@SRC/exulu/audit/emitters/skill-request";
 import { getAuditLogger } from "@SRC/exulu/audit/logger";
@@ -279,7 +279,7 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
     description:
       "Make one test call of a skill's request action and show what came back. Only read-only actions can be tested this way, only for a skill the person may edit, and only once the action is approved. Never put a key into the inputs; the stored key is added by the backend.",
     inputSchema: testSchema,
-    execute: async (params: TestInput): Promise<SidekickIntegrationOutput> => {
+    execute: async (params: TestInput, options?: { abortSignal?: unknown }): Promise<SidekickIntegrationOutput> => {
       if (!store) return opError(NO_STORAGE);
       try {
         const db = await getDb();
@@ -288,25 +288,45 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
         if (!(await canAccessSkill(db, row, "write", user))) {
           return opNoAccess("You need to be allowed to edit this skill to test its actions.");
         }
-        const fresh = await reloadRequestAction(db, store, row.id, params.action);
-        if (!fresh.ok) return opError(fresh.message);
-        if (changesData(fresh.action)) return opError("Only read-only actions can be tested this way.");
         // Gated and shaped like the run_skill_action tool's own audit.
         const logger = deps.config ? getAuditLogger(deps.config) : undefined;
         const audit =
           logger && logger.shouldAuditTool(RUN_SKILL_ACTION_TOOL_ID)
             ? (event: SkillRequestAuditEvent) => logger.record(buildSkillRequestEvent(event))
             : undefined;
+        const fresh = await reloadRequestAction(db, store, row.id, params.action);
+        if (!fresh.ok) {
+          auditRefusal(audit, {
+            skill: { id: row.id, name: row.name, version: row.current_version || 1 },
+            actionName: params.action,
+            reason: "unavailable",
+            user,
+          });
+          return opError(fresh.message);
+        }
+        const refused = (reason: "changes_data" | "bad_input") =>
+          auditRefusal(audit, { skill: fresh.skill, actionName: params.action, def: fresh.action.request, reason, user });
+        if (changesData(fresh.action)) {
+          refused("changes_data");
+          return opError("Only read-only actions can be tested this way.");
+        }
+        const checked = checkRequestInputs(`${fresh.skill.name} / ${params.action}`, fresh.action, params.inputs);
+        if (!checked.ok) {
+          refused("bad_input");
+          return opError(`Not sent: ${checked.message}`);
+        }
+        const signal = options?.abortSignal instanceof AbortSignal ? options.abortSignal : undefined;
         const outcome = await sendRequestAction({
           db,
           skill: fresh.skill,
           actionName: params.action,
           action: fresh.action,
-          inputs: params.inputs ?? {},
+          inputs: checked.inputs,
           fetchImpl: deps.fetchImpl,
           user,
           agent: undefined,
           audit,
+          ...(signal ? { signal } : {}),
         });
         if (!outcome.ok) return opError(outcome.message);
         return {

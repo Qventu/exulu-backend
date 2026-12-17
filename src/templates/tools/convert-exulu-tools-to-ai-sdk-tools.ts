@@ -584,6 +584,9 @@ export const convertExuluToolsToAiSdkTools = async (
           }),
           changingActions:
             changingActions === "ask" && treatAsGuest(req as any, user) ? "refuse" : (changingActions ?? "refuse"),
+          // A changing call refused before the sender (no approver) is audited like a sent one.
+          audit,
+          agent: agent ? { id: agent.id, name: agent.name } : undefined,
           contexts,
           connectedContextIds: deriveConnectedContextIds({
             contextIds,

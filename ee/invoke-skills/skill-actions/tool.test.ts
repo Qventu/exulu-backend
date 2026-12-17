@@ -690,6 +690,29 @@ describe("request actions", () => {
     expect(await ask(make({ changingActions: "refuse" }), input, "c9", answered)).toBe(true);
   });
 
+  test("a no_approver refusal is audited with the template path and no input value", async () => {
+    const audit = jest.fn();
+    const t = make({ changingActions: "refuse", audit, agent: { id: "ag-1", name: "A" } });
+    await exec(t, { skill: "hub", action: "create", inputs: { email: "secret-input@example.com" } });
+    expect(audit).toHaveBeenCalledTimes(1);
+    const event = audit.mock.calls[0][0];
+    expect(event).toMatchObject({
+      skill: { id: "id-hub", name: "hub", version: 3 },
+      action: "create",
+      method: "POST",
+      host: "api.example.com",
+      path: "/v1/contacts",
+      reason: "no_approver",
+      userId: 1,
+      agentId: "ag-1",
+    });
+    expect(event.httpStatus).toBeUndefined();
+    expect(JSON.stringify(event)).not.toContain("secret-input");
+    // an audit sink that throws never fails the tool
+    const throwing = make({ changingActions: "refuse", audit: () => { throw new Error("sink"); } });
+    expect((await exec(throwing, { skill: "hub", action: "create", inputs: { email: "a" } })).reason).toBe("no_approver");
+  });
+
   test("a changing action on a public surface or channel turn is refused and sends nothing", async () => {
     const t = make({ changingActions: "refuse" });
     const r = await exec(t, { skill: "hub", action: "create", inputs: { email: "a" } });
@@ -913,6 +936,25 @@ actions:
     stored = { bytes: Buffer.from(changingYaml("delete")), etag: '"e2"' };
     skillRow = { ...skillRow, request_approvals: await approve() };
     expect(await call(snap)).toEqual(CHANGED);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  test("refusals before sending are audited: changed, a reload failure and no storage", async () => {
+    skillRow = { id: "id-hub", name: "hub", current_version: 3, request_approvals: await approve() };
+    const snap = await snapshot();
+    const audit = jest.fn();
+    const auditing = () => createFreshRequestSender({ getDb: async () => db, store, audit, send: (a) => sendRequestAction({ ...a, fetchImpl: fetchImpl as any }) });
+    const args = { skill: snap.skill, actionName: "find", action: snap.actions.find!, inputs: { email: "secret-input" } };
+    stored = { bytes: Buffer.from(yaml("/v1/contacts/delete-all")), etag: '"e2"' };
+    expect((await auditing()(args)).ok).toBe(false);
+    stored = undefined;
+    expect((await auditing()(args)).ok).toBe(false);
+    await createFreshRequestSender({ getDb: async () => db, store: undefined, audit })(args);
+    expect(audit.mock.calls.map((c) => c[0].reason)).toEqual(["changed", "unavailable", "unavailable"]);
+    for (const [event] of audit.mock.calls) {
+      expect(event).toMatchObject({ skill: { id: "id-hub", name: "hub", version: 3 }, action: "find", method: "GET", host: "api.example.com", path: "/v1/contacts" });
+      expect(JSON.stringify(event)).not.toContain("secret-input");
+    }
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
