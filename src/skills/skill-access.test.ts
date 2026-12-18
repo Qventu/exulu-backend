@@ -90,14 +90,15 @@ describe("canAccessSkill: write access also lets you read", () => {
     expect(await canAccessSkill(fakeDb(), skill, "read", user())).toBe(true);
     expect(await canAccessSkill(fakeDb(), skill, "write", user())).toBe(false);
   });
-  it("is skill-scoped: checkRecordAccess still refuses a read to a write-only grant on a non-skill record", async () => {
+  // Since 67c36aa0 (2026-12-07) a write grant includes read for every record, not only skills.
+  it("checkRecordAccess lets a write-only grant read a non-skill record too", async () => {
     const record = {
       id: `agent-${nextId()}`,
       rights_mode: "users",
       created_by: 1,
       RBAC: { users: [{ id: 7, rights: "write" }], roles: [], teams: [] },
     };
-    expect(await checkRecordAccess(record, "read", user())).toBe(false);
+    expect(await checkRecordAccess(record, "read", user())).toBe(true);
     expect(await checkRecordAccess(record, "write", user())).toBe(true);
   });
 });
