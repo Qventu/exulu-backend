@@ -27,7 +27,6 @@ export const generateApiKey = async (
   name: string,
   email: string,
   options?: {
-    superAdmin?: boolean;
     roleName?: string;
     rolePermissions?: Record<string, "read" | "write">;
   },
@@ -36,7 +35,6 @@ export const generateApiKey = async (
 
   email = String(email).trim().toLowerCase();
 
-  const superAdmin = options?.superAdmin ?? true;
   const roleName = options?.roleName ?? "admin";
   const rolePermissions = options?.rolePermissions ?? {
     agents: "write",
@@ -57,6 +55,7 @@ export const generateApiKey = async (
       .insert({
         name: roleName,
         ...rolePermissions,
+        ...(roleName === "admin" ? { inference: true } : {}),
       })
       .returning("id");
     roleId = role[0].id;
@@ -75,7 +74,7 @@ export const generateApiKey = async (
     await db.from("users").insert({
       name: name,
       email: email,
-      super_admin: superAdmin,
+      super_admin: false,
       createdAt: new Date(),
       updatedAt: new Date(),
       type: "api",

@@ -160,4 +160,13 @@ describe("loadTurnUser", () => {
   it("returns undefined for a missing user", async () => {
     expect(await loadTurnUser(fakeDb({}), 7)).toBeUndefined();
   });
+
+  it("never loads a key row as a super admin, and leaves a super-admin person one", async () => {
+    expect(await loadTurnUser(fakeDb({ users: { id: 9, type: "api", super_admin: true } }), 9)).toMatchObject({
+      super_admin: false,
+    });
+    expect(await loadTurnUser(fakeDb({ users: { id: 1, type: "user", super_admin: true } }), 1)).toMatchObject({
+      super_admin: true,
+    });
+  });
 });

@@ -34,3 +34,19 @@ describe("apiKeysCreateOne in the schema", () => {
     expect(sdl).not.toContain("apiKeysCreateOne");
   });
 });
+
+describe("role type in the schema", () => {
+  it("exposes the inference right as a nullable Boolean", () => {
+    const roles = {
+      type: "roles",
+      name: { singular: "role", plural: "roles" },
+      RBAC: false,
+      fields: [
+        { name: "name", type: "text" },
+        { name: "inference", type: "boolean" },
+      ],
+    } as unknown as ExuluTableDefinition;
+    const sdl = printSchema(createSDL([roles, transcriptionJob], [], [], {} as any, []));
+    expect(sdl).toMatch(/type role \{[^}]*inference: Boolean\b/);
+  });
+});

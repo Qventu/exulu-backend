@@ -32,6 +32,20 @@ describe("ExuluModels.resolve", () => {
     );
   });
 
+  it("never resolves for a key row as a super admin; a super-admin person stays one", async () => {
+    firstSpy.mockResolvedValueOnce({ id: 9, type: "api", super_admin: true });
+    await ExuluModels.resolve({ modelId: "m", userId: 9 });
+    expect(resolveModelSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ user: expect.objectContaining({ id: 9, super_admin: false }) }),
+    );
+
+    firstSpy.mockResolvedValueOnce({ id: 1, type: "user", super_admin: true });
+    await ExuluModels.resolve({ modelId: "m", userId: 1 });
+    expect(resolveModelSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ user: expect.objectContaining({ id: 1, super_admin: true }) }),
+    );
+  });
+
   it("returns the language model, not the {languageModel, model} pair", async () => {
     firstSpy.mockResolvedValueOnce({ id: 7 });
 

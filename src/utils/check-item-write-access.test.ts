@@ -1,5 +1,6 @@
 import { checkItemWriteAccess } from "./check-item-write-access";
 import { postgresClient } from "@SRC/postgres/client";
+import { asKeyIdentity } from "@SRC/auth/key-identity";
 
 jest.mock("@SRC/postgres/client", () => ({ postgresClient: jest.fn() }));
 
@@ -26,22 +27,34 @@ describe("checkItemWriteAccess", () => {
     ).toBe(true);
   });
 
-  it("allows super-admin api keys, and gives other admin-scope keys no bypass", async () => {
+  it("gives API keys no bypass: a key stored as super admin authenticates as an ordinary key", async () => {
+    // asKeyIdentity is what authentication applies to every key row.
+    mockRbacRow(undefined);
     expect(
       await checkItemWriteAccess(
         context,
         { id: "i1", rights_mode: "users" },
-        { id: 7, type: "api", super_admin: true } as any,
+        asKeyIdentity({ id: 7, type: "api", super_admin: true }) as any,
       ),
-    ).toBe(true);
+    ).toBe(false);
+    mockRbacRow(undefined);
     expect(
       await checkItemWriteAccess(
         context,
         { id: "i1", rights_mode: "users" },
-        { id: 7, type: "api", scope_mode: "admin", super_admin: true } as any,
+        asKeyIdentity({ id: 7, type: "api", scope_mode: "admin", super_admin: true }) as any,
+      ),
+    ).toBe(false);
+    // With a write grant the same key writes, like a user would.
+    mockRbacRow({ id: "grant1" });
+    expect(
+      await checkItemWriteAccess(
+        context,
+        { id: "i1", rights_mode: "users" },
+        asKeyIdentity({ id: 7, type: "api", scope_mode: "admin", super_admin: true }) as any,
       ),
     ).toBe(true);
-    // A key that is not a super admin is judged like any user: no grant, no write.
+    // Every key is judged like any user: no grant, no write.
     mockRbacRow(undefined);
     expect(
       await checkItemWriteAccess(context, { id: "i1", rights_mode: "users" }, { id: 7, type: "api" } as any),

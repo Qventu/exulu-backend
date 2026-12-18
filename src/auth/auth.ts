@@ -1,6 +1,7 @@
 import { type User } from "@EXULU_TYPES/models/user";
 import bcrypt from "bcryptjs";
 import type { Knex } from "knex";
+import { asKeyIdentity, asStoredIdentity } from "./key-identity";
 
 export const authentication = async ({
   apikey,
@@ -105,7 +106,9 @@ export const authentication = async ({
       return {
         error: false,
         code: 200,
-        user,
+        // Looked up by email whatever its type: a key row found here is
+        // still never a super admin.
+        user: asStoredIdentity(user),
       };
     } catch (error: any) {
       console.error("Invalid token error in authentication", error);
@@ -159,6 +162,7 @@ export const authentication = async ({
       const user_key_compare_value = user.apikey.substring(0, user_key_last_slash_index);
       const isMatch = await bcrypt.compare(request_key_compare_value, user_key_compare_value);
       if (isMatch) {
+        // Writes only last_used, so it cannot produce a super-admin key.
         await db
           .from("users")
           .where({ id: user.id })
@@ -193,7 +197,8 @@ export const authentication = async ({
         return {
           error: false,
           code: 200,
-          user: user as any,
+          // Last step: a key is never a super admin, whatever the row stores.
+          user: asKeyIdentity(user) as any,
         };
       }
     }

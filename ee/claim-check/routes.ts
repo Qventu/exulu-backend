@@ -355,7 +355,7 @@ export function registerClaimCheckRoutes(app: Express, deps: ClaimCheckRouteDeps
     if (body.model && !user.super_admin) {
       res.status(403).json({
         detail:
-          "Choosing the model per request requires a super-admin key; configure claim_check.model on the agent instead.",
+          "Choosing the model per request requires a super-admin caller; configure claim_check.model on the agent instead.",
       });
       return;
     }
@@ -364,11 +364,11 @@ export function registerClaimCheckRoutes(app: Express, deps: ClaimCheckRouteDeps
     // call count rather than the price per call: `paper` unmerges every stage
     // and batches one sentence per call, and `completions` votes each of those
     // stages N times. Both are benchmark instruments (spec §8), and our own
-    // benchmark runs with an admin key.
+    // benchmark runs as a super admin (a person: API keys never are one).
     if ((body.options?.fidelity === "paper" || (body.options?.completions ?? 1) > 1) && !user.super_admin) {
       res.status(403).json({
         detail:
-          "`options.fidelity: \"paper\"` and `options.completions` above 1 require a super-admin key; " +
+          "`options.fidelity: \"paper\"` and `options.completions` above 1 require a super-admin caller; " +
           "configure claim_check.fidelity and claim_check.completions on the agent instead.",
       });
       return;

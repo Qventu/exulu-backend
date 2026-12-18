@@ -260,7 +260,7 @@ describe(`POST ${CLAIM_CHECK_PATH}`, () => {
   });
 
   // Finding 1: paper fidelity and voting multiply the call count, so they are
-  // gated like `model` is — our own benchmark runs with an admin key.
+  // gated like `model` is — our own benchmark runs as a super admin.
   it("403s a non-admin caller asking for paper fidelity, without running anything", async () => {
     const { app, runCheck } = buildApp();
     const res = await request(app)

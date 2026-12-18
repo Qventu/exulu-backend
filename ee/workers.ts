@@ -23,6 +23,7 @@ import type { ExuluTool } from "@SRC/exulu/tool.ts";
 import { resolveModel } from "@SRC/exulu/resolve-model.ts";
 import { resolveContextWindow } from "@SRC/exulu/resolve-context-window.ts";
 import { postgresClient } from "@SRC/postgres/client";
+import { asStoredIdentity } from "@SRC/auth/key-identity";
 import type { BullMqJobData } from "@EE/queues/decorator.ts";
 import { maybePruneJobResults } from "@EE/queues/prune-job-results.ts";
 import { type Tracer } from "@opentelemetry/api";
@@ -1613,7 +1614,8 @@ export const validateWorkflowPayload = async (
     throw new Error(`Agent ${workflow.agent} not found in the database.`);
   }
 
-  const user = await db.from("users").where({ id: data.user }).first();
+  // A key enqueued this run: the reloaded row must not act as a super admin.
+  const user = asStoredIdentity(await db.from("users").where({ id: data.user }).first());
 
   if (!user) {
     throw new Error(`User ${data.user} not found in the database.`);
@@ -1677,7 +1679,8 @@ const validateEvalPayload = async (
     throw new Error(`Agent ${evalRun.agent_id} not found in the database.`);
   }
 
-  const user = await db.from("users").where({ id: data.user }).first();
+  // A key enqueued this run: the reloaded row must not act as a super admin.
+  const user = asStoredIdentity(await db.from("users").where({ id: data.user }).first());
 
   if (!user) {
     throw new Error(`User ${data.user} not found in the database.`);

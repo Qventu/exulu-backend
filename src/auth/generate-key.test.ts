@@ -37,7 +37,6 @@ it("creates a scoped, non-super-admin api user with a read-only role", async () 
   (postgresClient as jest.Mock).mockResolvedValue({ db: makeDb(c) });
 
   const { key } = await generateApiKey("worker", "worker-test@newton.internal", {
-    superAdmin: false,
     roleName: "worker",
     rolePermissions: { agents: "read", workflows: "read", variables: "read", users: "read" },
   });
@@ -49,21 +48,53 @@ it("creates a scoped, non-super-admin api user with a read-only role", async () 
   expect(c.usersInsert.role).toBe("role-new");
 });
 
-it("defaults to a super_admin admin user when no options (backwards compat)", async () => {
+it("creates the key without super admin", async () => {
   const c: Captures = {};
   (postgresClient as jest.Mock).mockResolvedValue({ db: makeDb(c) });
 
   await generateApiKey("legacy", "legacy@exulu.com");
 
-  expect(c.rolesInsert).toEqual({ name: "admin", agents: "write", workflows: "write", variables: "write", users: "write" });
-  expect(c.usersInsert.super_admin).toBe(true);
+  expect(c.usersInsert.super_admin).toBe(false);
+  expect(c.usersInsert.type).toBe("api");
+});
+
+it("gives a newly created admin role inference", async () => {
+  const c: Captures = {};
+  (postgresClient as jest.Mock).mockResolvedValue({ db: makeDb(c) });
+
+  await generateApiKey("legacy", "legacy@exulu.com");
+
+  expect(c.rolesInsert).toEqual({
+    name: "admin",
+    agents: "write",
+    knowledge: "write",
+    workflows: "write",
+    variables: "write",
+    users: "write",
+    inference: true,
+  });
+});
+
+it("does not give a non-admin role inference", async () => {
+  const c: Captures = {};
+  (postgresClient as jest.Mock).mockResolvedValue({ db: makeDb(c) });
+
+  await generateApiKey("worker", "w3@newton.internal", { roleName: "worker" });
+
+  expect(c.rolesInsert).not.toHaveProperty("inference");
+});
+
+it("has no superAdmin option", () => {
+  // Tests are not type-checked, so assert on the source.
+  const src = require("node:fs").readFileSync(require.resolve("./generate-key.ts"), "utf8");
+  expect(src).not.toMatch(/superAdmin/);
 });
 
 it("reuses an existing role instead of inserting", async () => {
   const c: Captures = { existingRole: { id: "role-existing" } };
   (postgresClient as jest.Mock).mockResolvedValue({ db: makeDb(c) });
 
-  await generateApiKey("worker", "w2@newton.internal", { superAdmin: false, roleName: "worker" });
+  await generateApiKey("worker", "w2@newton.internal", { roleName: "worker" });
 
   expect(c.rolesInsert).toBeUndefined();
   expect(c.usersInsert.role).toBe("role-existing");

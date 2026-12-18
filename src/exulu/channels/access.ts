@@ -1,6 +1,7 @@
 import type { Knex } from "knex";
 import { evaluateGuestChatAccess } from "../public-agents";
 import { checkApiKeyScope } from "@SRC/utils/check-api-key-scope";
+import { asStoredIdentity } from "@SRC/auth/key-identity";
 import { canEnableChannel } from "./config";
 import { isUserActive } from "./decide";
 import { safeError } from "./log";
@@ -33,7 +34,7 @@ export interface AccessCheckParams {
  */
 export const channelAccessCheck = async (p: AccessCheckParams): Promise<AccessOutcome> => {
   try {
-    const user = await p.db("users").where({ id: p.userId }).first();
+    const user = asStoredIdentity(await p.db("users").where({ id: p.userId }).first());
     if (!isUserActive(user)) return "denied";
     // the run route rejects a key scoped to other agents whatever the guest gate says
     if (!checkApiKeyScope(user, p.agentId).allowed) return "denied";

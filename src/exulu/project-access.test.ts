@@ -1,4 +1,5 @@
 import { hasProjectAccess } from "./project-access";
+import { asKeyIdentity } from "@SRC/auth/key-identity";
 
 const project = { created_by: 7, rights_mode: "users" };
 const rbac = {
@@ -94,9 +95,12 @@ describe("hasProjectAccess", () => {
 
   describe("API keys (as checkRecordAccess)", () => {
     const priv = { type: "private", users: [], roles: [], teams: [] };
-    test("a super-admin API key passes (no scope_mode or scope_mode admin)", () => {
-      expect(check({ id: 26, type: "api", super_admin: true }, "write", { rbac: priv })).toBe(true);
-      expect(check({ id: 26, type: "api", scope_mode: "admin", super_admin: true }, "read", { rbac: priv })).toBe(true);
+    test("a key stored as super admin authenticates without the bypass (asKeyIdentity)", () => {
+      expect(check(asKeyIdentity({ id: 26, type: "api", super_admin: true }), "write", { rbac: priv })).toBe(false);
+      expect(check(asKeyIdentity({ id: 26, type: "api", scope_mode: "admin", super_admin: true }), "read", { rbac: priv })).toBe(false);
+      // It acts with its grants, like a user.
+      const byUser = { type: "users", users: [{ id: 26, rights: "read" }], roles: [], teams: [] };
+      expect(check(asKeyIdentity({ id: 26, type: "api", scope_mode: "admin", super_admin: true }), "read", { rbac: byUser })).toBe(true);
     });
     test("an admin-scope API key that is not a super admin gets no bypass", () => {
       expect(check({ id: 26, type: "api" }, "write", { rbac: priv })).toBe(false);

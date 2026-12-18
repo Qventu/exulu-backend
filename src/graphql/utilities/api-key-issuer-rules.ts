@@ -3,8 +3,8 @@ import type { User } from "@EXULU_TYPES/models/user";
 /**
  * What a non-super-admin may write when issuing or changing an API key.
  *
- * An API key is a `users` row of type "api". Super admins write those rows
- * freely and never come through here. Everyone else is bounded so that a key
+ * An API key is a `users` row of type "api". Super admins skip these issuer
+ * rules (not `assertNoSuperAdminKey`, below). Everyone else is bounded so that a key
  * can never do more than its issuer:
  *
  *  - never `super_admin`;
@@ -174,6 +174,45 @@ async function assertAssignableRole(issuer: User, roleId: string, deps: IssuerDe
   }
   if (!(await deps.roleExists(roleId))) {
     throw new Error("Role not found.");
+  }
+}
+
+/**
+ * No API key is ever a super admin, whoever writes it: unlike the rules
+ * above, this one binds super admins too. `existing` is the stored users row
+ * (undefined for a create), `input` what the write would set; judged on the
+ * row that would result, so promoting a stored key and turning a super-admin
+ * person into a key are both refused. People may still be super admins.
+ */
+export function assertNoSuperAdminKey(existing: Row | undefined, input: Row): void {
+  const result = { ...existing, ...input };
+  if (result.type === "api" && result.super_admin === true) {
+    throw new Error("An API key cannot be a super admin.");
+  }
+}
+
+/**
+ * A Platform key (type "api", scope_mode anything but "agents"; a stored key
+ * without scope_mode acts as role scope) always acts with a role, since no
+ * key is a super admin. Binds every caller, super admins included, and runs
+ * after `prepareApiKeyCreate` has filled in an issuer's own role.
+ *
+ * Judged on the write, not on the stored row alone, so keys stored without a
+ * role before this rule (former super-admin keys) stay editable: a write that
+ * does not touch `role` passes. Refused are: creating a Platform key without
+ * a role, explicitly clearing a Platform key's role, and turning a row into a
+ * Platform key (a person into a key, an Agents key into a Platform key)
+ * without a role. `existing` is the stored row, undefined for a create.
+ */
+export function assertPlatformKeyHasRole(existing: Row | undefined, input: Row): void {
+  const result = { ...existing, ...input };
+  const isPlatformKey = (row: Row | undefined): boolean => row?.type === "api" && row.scope_mode !== "agents";
+  if (!isPlatformKey(result)) return;
+  const noRole = (value: unknown): boolean => value == null || value === "";
+  const setsRole = Object.prototype.hasOwnProperty.call(input, "role") && input.role !== undefined;
+  const becomesPlatformKey = !existing || !isPlatformKey(existing);
+  if ((setsRole && noRole(input.role)) || (becomesPlatformKey && noRole(result.role))) {
+    throw new Error("An API key with role scope needs a role.");
   }
 }
 

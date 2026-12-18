@@ -1,4 +1,5 @@
 import { S3Client } from "@aws-sdk/client-s3";
+import { asKeyIdentity } from "@SRC/auth/key-identity";
 import {
   buildStsPolicy,
   copyS3Object,
@@ -61,9 +62,13 @@ describe("mayUseGenericS3Route", () => {
     expect(mayUseGenericS3Route("pre/projects/x/files/a", user, "pre")).toBe(false);
     expect(mayUseGenericS3Route("pre/projects/x/files/a", user, "pre/")).toBe(false);
   });
-  test("allows super admins, people and keys alike", () => {
+  test("allows super-admin people", () => {
     expect(mayUseGenericS3Route("projects/x/files/a", { super_admin: true })).toBe(true);
-    expect(mayUseGenericS3Route("projects/x/files/a", { type: "api", super_admin: true })).toBe(true);
+  });
+  test("a key stored as super admin authenticates as an ordinary key (asKeyIdentity) and is confined", () => {
+    const key = asKeyIdentity({ type: "api", super_admin: true });
+    expect(mayUseGenericS3Route("projects/x/files/a", key)).toBe(false);
+    expect(mayUseGenericS3Route("user_api/a.pdf", key)).toBe(true);
   });
   test("an API key that is not a super admin is confined like a normal user", () => {
     // Agents-scoped keys are public credentials (the storefront widget ships
