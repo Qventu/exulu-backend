@@ -456,11 +456,12 @@ describe("connectors end to end against a fake provider", () => {
     const callsBefore = provider.log.length;
     const inChat = await call(await turn({ user: colleague, agentTools, changing: "ask", canAnswerCards: true }), "crm_find_contact", request);
     expect(inChat.oauth.authorizationUrl).toContain("/authorize");
-    // A routine: names the person the run acts for, shows no card.
+    // A routine: names the user the run acts for (never by email), shows no card.
     const inRoutine = await call(await turn({ user: colleague, agentTools, changing: "refuse", canAnswerCards: true, inRoutine: true }), "crm_find_contact", request);
     expect(inRoutine.type).toBe("connector_refused");
     expect(inRoutine.oauth).toBeUndefined();
-    expect(inRoutine.result).toContain("colleague@example.com");
+    expect(inRoutine.result).toContain("the user this routine runs as");
+    expect(inRoutine.result).not.toContain("colleague@example.com");
     // A channel or the plain API: nobody can press a button.
     const inChannel = await call(await turn({ user: colleague, agentTools, changing: "refuse", canAnswerCards: false }), "crm_find_contact", request);
     expect(inChannel.type).toBe("connector_refused");
@@ -531,6 +532,22 @@ describe("connectors end to end against a fake provider", () => {
     expect(connector.signIn!.clientAuth).toBe("none");
     const connect = await call(await sidekick(), "sidekick_connector_tools", { connector: "crm" });
     await signInThrough(connect.oauth.authorizationUrl);
+    expect(provider.tokenRequests[0].params.client_secret).toBeUndefined();
+    expect(credentialRows()).toHaveLength(1);
+  });
+
+  it("a hand-registered public client (no client secret) signs in", async () => {
+    fresh({ tokenAuthMethods: ["client_secret_post", "none"] });
+    await proposeUntilSetUp();
+    expect((await connectorRow()).signIn!.clientAuth).toBe("client_secret_post");
+    provider.registerClient("public-app");
+    const sk = await sidekick();
+    await call(sk, "sidekick_connector_app", { connector: "crm", clientId: "public-app", hasClientSecret: false });
+    expect((await connectorRow()).signIn!.clientAuth).toBe("none");
+    const connect = await call(sk, "sidekick_connector_tools", { connector: "crm" });
+    const page = await signInThrough(connect.oauth.authorizationUrl);
+    expect(page.statusCode).toBe(200);
+    expect(provider.tokenRequests[0].params).toMatchObject({ client_id: "public-app" });
     expect(provider.tokenRequests[0].params.client_secret).toBeUndefined();
     expect(credentialRows()).toHaveLength(1);
   });

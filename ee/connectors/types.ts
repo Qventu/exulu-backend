@@ -5,6 +5,8 @@ export type ConnectorSignIn = {
   tokenEndpoint: string;
   registrationEndpoint?: string;
   clientAuth: ClientAuth;
+  /** The token endpoint auth methods the server listed (absent on rows saved before this was kept). */
+  clientAuthMethods?: ClientAuth[];
   scopes: string[];
   resource: string; // the value sent as `resource`
 };

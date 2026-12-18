@@ -7,6 +7,12 @@ const cache = new Map<string, { at: number; tools: McpTool[] }>();
 
 export const __clearLiveToolsCache = (): void => cache.clear();
 
+/** Drops the cached list of (connector, person): after a sign-in or sign-out the next call lists with the new account. */
+export const forgetLiveTools = (connectorId: string, userId: number): void => {
+  const prefix = `${connectorId}:${userId}:`;
+  for (const key of [...cache.keys()]) if (key.startsWith(prefix)) cache.delete(key);
+};
+
 /** The server's tools for (connector, user), cached 10 minutes in process. Failures are never cached. */
 export const liveTools = async (deps: {
   db: any;

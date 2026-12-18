@@ -83,6 +83,9 @@ export const waitsFor = (c: Connector, approvedHosts: string[]): ConnectorWaitsF
 
 const asRows = (r: any): any[] => (Array.isArray(r) ? r : (r?.rows ?? []));
 
+/** Names a connector cannot take: its tool ids (`<name>_<tool>`) would look like platform tools the code keys on by prefix. */
+export const RESERVED_CONNECTOR_NAMES = new Set(["sidekick", "memory", "agentic", "create", "run", "read", "write", "bash", "internet"]);
+
 export const connectorStore = {
   async create(
     db: Knex,
@@ -90,6 +93,9 @@ export const connectorStore = {
   ): Promise<Connector> {
     if (!CONNECTOR_NAME_PATTERN.test(input.name)) {
       throw new Error("A connector name starts with a lower-case letter and has 2 to 31 lower-case letters, digits or underscores.");
+    }
+    if (RESERVED_CONNECTOR_NAMES.has(input.name)) {
+      throw new Error(`The name "${input.name}" is reserved by the platform. Use another name for the connector.`);
     }
     const url = validateUrl(input.url);
     const rows = asRows(

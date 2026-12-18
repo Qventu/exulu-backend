@@ -78,6 +78,17 @@ describe("sidekick_integration_requests lists connectors", () => {
     expect(out.result).toContain("Nothing is waiting");
   });
 
+  it("lists waiting connectors without file storage and keeps the no-storage note for skills", async () => {
+    (connectorStore.list as jest.Mock).mockResolvedValue([connector()]);
+    const [list] = createSidekickIntegrationTools({ user: user(), getDb: async () => dbWithHosts([]), config: {} as any });
+    const out: any = await (list as any).tool.execute({}, opts);
+    expect(out.type).toBe("sidekick_integration_requests");
+    expect(out.skills).toEqual([]);
+    expect(out.connectors.map((c: any) => c.name)).toEqual(["crm"]);
+    expect(out.result).toContain("1 connector waits");
+    expect(out.result).toContain("File storage is not set up on this instance, so the actions of a skill cannot be read.");
+  });
+
   it("still lists the skills when the connectors cannot be read", async () => {
     (connectorStore.list as jest.Mock).mockRejectedValue(new Error("db down"));
     jest.spyOn(console, "error").mockImplementation(() => undefined);
@@ -121,6 +132,14 @@ describe("agent changes: connectors", () => {
     const out = applyAgentChanges(current(tools), { connectors: { attach: [{ id: "crm" }] } }, { connectors: { crm: ref() } });
     expect(out.patch).toEqual({});
     expect(out.changed).toEqual([]);
+  });
+
+  it("an empty tools list is refused, never read as every tool; leaving tools out means every reviewed tool", () => {
+    expect(agentChangesSchema.safeParse({ connectors: { attach: [{ id: "crm", tools: [] }] } }).success).toBe(false);
+    expect(agentChangesSchema.safeParse({ connectors: { attach: [{ id: "crm" }] } }).success).toBe(true);
+    expect(() => applyAgentChanges(current(), { connectors: { attach: [{ id: "crm", tools: [] }] } }, { connectors: { crm: ref() } })).toThrow(AgentChangeError);
+    const toolsField: any = (agentChangesSchema as any).shape.connectors.unwrap().shape.attach.unwrap().element.shape.tools;
+    expect(toolsField.description).toMatch(/leave (it )?out[^.]*every reviewed tool/i);
   });
 
   it("is a declared change key and a valid change", () => {

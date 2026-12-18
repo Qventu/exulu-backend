@@ -20,7 +20,16 @@ export const CONNECTOR_TOOL_CATEGORY = "connector";
 
 export type ConnectorAuditEvent = AuditConnectorCallInput & { toolId: string };
 
-export const connectorToolName = (connector: string, tool: string): string => sanitizeToolName(`${connector}_${tool}`);
+/** A name sanitizeToolName leaves unchanged: the converter sanitizes again, and a cut at 64 can leave a trailing underscore. */
+export const connectorToolName = (connector: string, tool: string): string => {
+  let name = sanitizeToolName(`${connector}_${tool}`);
+  for (let i = 0; i < 2; i++) {
+    const again = sanitizeToolName(name);
+    if (again === name) break;
+    name = again;
+  }
+  return name;
+};
 
 const CHANGES_DATA_PREFIX = "(changes data) ";
 const PASSTHROUGH = () => z.object({}).passthrough();
@@ -74,7 +83,8 @@ export const createConnectorTools = async (deps: {
 
   for (const row of rowsOf(agent.tools)) {
     const connector = await connectorStore.get(db, row.id);
-    if (!connector) continue;
+    // By id only: removal strips agent rows by id, so a row naming a connector by name would outlive it.
+    if (!connector || connector.id !== row.id) continue;
     for (const serverName of Object.keys(connector.tools)) {
       if (row.tools && !row.tools.includes(serverName)) continue;
       const pinned = sameAsReviewed(connector, serverName);
@@ -171,11 +181,13 @@ const buildTool = (
 
       const connect = (outcome: "not_connected" | "signed_out") => {
         if (!canAnswerCards) {
-          const who = params?.user?.email ?? params?.user?.name ?? "the person";
+          // The user's name only, never the email address: this text reaches the model.
+          const name = [params?.user?.firstname, params?.user?.lastname].filter((p) => typeof p === "string" && p.trim()).join(" ").trim();
+          const who = name ? `${name}, the user this routine runs as` : "the user this routine runs as";
           return refuse(
             outcome,
             inRoutine
-              ? `Not run: ${connector.name} is not connected for ${who}, the person this run acts for, and nobody can sign in during a run. Ask them to connect it in a chat first.`
+              ? `Not run: ${connector.name} is not connected for ${who}, and nobody can sign in during a run. Ask them to connect it in a chat first.`
               : `Not run: ${connector.name} is not connected for this person, and a sign-in cannot be shown here. Ask them to connect it in a chat first.`,
           );
         }
@@ -238,7 +250,9 @@ const buildTool = (
           if (error.kind === "forbidden") {
             return refuse("forbidden", `Your account may not do this in ${connector.name}.`);
           }
-          return refuse("failed", `${connector.name} did not complete the call (${error.kind}).`);
+          // A JSON-RPC error frame's message (never an HTTP body) lets the model correct its call; outside text.
+          const answered = error.rpcMessage ? ` The other system answered: ${redact(error.rpcMessage)}` : "";
+          return refuse("failed", `${connector.name} did not complete the call (${error.kind}).${answered}`);
         }
         // The kind of the failure only: the text could carry request details.
         return refuse("failed", `${connector.name} did not complete the call (${error instanceof Error ? error.name : "error"}).`);

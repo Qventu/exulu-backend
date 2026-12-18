@@ -317,3 +317,12 @@ describe("the Connectors section of the method", () => {
     expect(SKILL_AUTHORING_GUIDE).toContain("connector");
   });
 });
+
+describe("routines with a connector (testing-and-scheduling)", () => {
+  it("says, where routines are set up, that a run uses the connection of the user it runs as and stops plainly without one", () => {
+    const body = PLAYBOOKS["testing-and-scheduling"].body;
+    const section = body.slice(body.indexOf("### Who it runs as"), body.indexOf("### Test it before it runs on its own"));
+    expect(section).toMatch(/connector[^.]*connection of the user it runs as/i);
+    expect(section).toMatch(/never connected[^.]*stops with a plain message/i);
+  });
+});

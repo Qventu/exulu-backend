@@ -59,6 +59,8 @@ export type SidekickConnectorOutput =
       state: "saved_waiting" | "needs_address" | "set_up" | "no_sign_in";
       /** needs_address: the address the sign-in details point to. */
       host?: string;
+      /** Once discovery has run: the host the person's browser is sent to for sign-in. Shown, not approved (the platform never calls it). */
+      signInHost?: string;
       registration?: "automatic" | "manual" | "failed";
       /** Manual or failed registration: the address to enter when creating the app at the provider. Not a secret. */
       redirectAddress?: string;
@@ -144,6 +146,11 @@ const hostOf = (address: string): string | null => {
     return null;
   }
 };
+/** The host of the sign-in page the browser is sent to, once discovery found it. */
+const signInHostOf = (c: Connector): { signInHost?: string } => {
+  const host = c.signIn ? hostOf(c.signIn.authorizationEndpoint) : null;
+  return host ? { signInHost: host } : {};
+};
 const sameAddress = (a: string, b: string): boolean => {
   try {
     return new URL(a).toString() === new URL(b).toString();
@@ -170,6 +177,18 @@ const WAITING_WORDS: Record<ConnectorWaitsFor, string> = {
 };
 const waitingSentence = (name: string, waits: ConnectorWaitsFor[]): string =>
   waits.length === 0 ? `"${name}" is ready.` : `"${name}" waits for ${waits.map((w) => WAITING_WORDS[w]).join(", then ")}.`;
+
+/**
+ * How the platform authenticates at the token endpoint after the app details are saved: a public
+ * client sends no secret ("none"); a client with a secret keeps a secret method, or gets the first
+ * one the server listed (client_secret_post when it listed none).
+ */
+const clientAuthFor = (signIn: ConnectorSignIn, hasSecret: boolean): ConnectorSignIn["clientAuth"] => {
+  if (!hasSecret) return "none";
+  if (signIn.clientAuth !== "none") return signIn.clientAuth;
+  const listed = signIn.clientAuthMethods ?? [];
+  return listed.includes("client_secret_post") ? "client_secret_post" : listed.includes("client_secret_basic") ? "client_secret_basic" : "client_secret_post";
+};
 
 /** The redirect address for the app at the provider, in words; never the raw error when it cannot be built. */
 const redirectInfo = (): { redirectAddress?: string; sentence: string } => {
@@ -298,6 +317,7 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
             type: "sidekick_connector_propose",
             connector: ref(connector),
             state: "saved_waiting",
+            ...signInHostOf(connector),
             waitsFor: waits,
             whoCanApprove: whoCanApprove(waits),
             result: `"${connector.name}" was saved. ${waitingSentence(connector.name, waits)} Nothing was contacted. A super admin can allow its address.`,
@@ -388,15 +408,23 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
                 ? "The server needs the app details to be created by hand; a person who may manage keys can add them."
                 : "";
         const redirect = registration === "manual" || registration === "failed" ? redirectInfo() : null;
+        const signInShown = signInHostOf(connector);
         return {
           type: "sidekick_connector_propose",
           connector: ref(connector),
           state: "set_up",
+          ...signInShown,
           ...(registration ? { registration } : {}),
           ...(redirect?.redirectAddress ? { redirectAddress: redirect.redirectAddress } : {}),
           waitsFor: waits,
           whoCanApprove: whoCanApprove(waits),
-          result: [`The address of "${connector.name}" was allowed and its sign-in details were saved.`, registrationSentence, redirect?.sentence, waitingSentence(connector.name, waits)]
+          result: [
+            `The address of "${connector.name}" was allowed and its sign-in details were saved.`,
+            signInShown.signInHost ? `People sign in on the page at ${signInShown.signInHost}.` : "",
+            registrationSentence,
+            redirect?.sentence,
+            waitingSentence(connector.name, waits),
+          ]
             .filter(Boolean)
             .join(" "),
         };
@@ -441,7 +469,7 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
         const updated = await connectorStore.update(db, connector.id, {
           clientId,
           clientSecretVariable: secretVariable,
-          ...(params.scopes ? { signIn: { ...connector.signIn, scopes: params.scopes } } : {}),
+          signIn: { ...connector.signIn, clientAuth: clientAuthFor(connector.signIn, secretVariable !== null), ...(params.scopes ? { scopes: params.scopes } : {}) },
         });
         const waits = await waitsOf(db, updated);
         const redirect = waits.includes("app_details") ? redirectInfo() : null;
@@ -753,10 +781,19 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
         const connector = await connectorStore.get(db, params.connector);
         if (!connector) return opError(NOT_FOUND);
         await connectorStore.remove(db, connector.id);
+        // Only the connector's own client-secret variable goes too, never another one.
+        const secretVariable = clientSecretVariableFor(connector.name);
+        let secretNote = "";
+        try {
+          await db.from("variables").where({ name: secretVariable }).del();
+        } catch (e) {
+          logFailure(CONNECTOR_REMOVE_TOOL_ID, e);
+          secretNote = ` The stored client secret ${secretVariable} could not be deleted; a person who may manage keys can delete it on the variables page.`;
+        }
         return {
           type: "sidekick_connector_remove",
           connector: { id: connector.id, name: connector.name },
-          result: `The connector "${connector.name}" was removed, with every person's sign-in to it and its place on every agent.`,
+          result: `The connector "${connector.name}" was removed, with every person's sign-in to it and its place on every agent.${secretNote}`,
         };
       } catch (e) {
         logFailure(CONNECTOR_REMOVE_TOOL_ID, e);

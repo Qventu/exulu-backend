@@ -120,6 +120,11 @@ describe("connectorStore.create", () => {
     expect(c.url).toBe("https://mcp.example.com/mcp");
     expect(log.find((l) => l.op === "insert")?.arg).toMatchObject({ name: "crm", created_by: "1" });
   });
+  it.each(["sidekick", "memory", "agentic", "create", "run", "read", "write", "bash", "internet"])("refuses the reserved name %s in plain words", async (name) => {
+    const { db, log } = makeDb();
+    await expect(connectorStore.create(db, { ...base, name, url: "https://mcp.example.com/mcp" })).rejects.toThrow(`The name "${name}" is reserved by the platform. Use another name for the connector.`);
+    expect(log).toEqual([]);
+  });
   it("refuses http", async () => {
     const { db, log } = makeDb();
     await expect(connectorStore.create(db, { ...base, url: "http://mcp.example.com/mcp" })).rejects.toThrow();

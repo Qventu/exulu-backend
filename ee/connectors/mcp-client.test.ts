@@ -67,6 +67,21 @@ describe("mcp client", () => {
     expect(err.message).not.toContain("secret");
   });
 
+  it("carries the JSON-RPC error message, cut at 200 and without the token, for the model to correct its call", async () => {
+    const message = `Invalid params: "q" is required (sent with ${TOKEN}) ${"y".repeat(400)}`;
+    const { client } = make([init(), accepted, { json: { jsonrpc: "2.0", id: 2, error: { code: -32602, message } } }]);
+    const err = await client.callTool("t", {}).catch((e) => e);
+    expect(err.rpcMessage).toBe(message.replaceAll(TOKEN, "[redacted]").slice(0, 200));
+    expect(err.rpcMessage).not.toContain(TOKEN);
+  });
+
+  it("carries no answer text for HTTP-level errors", async () => {
+    const a = make([{ status: 500, raw: JSON.stringify({ error: { message: "http body text" } }) }]);
+    expect((await a.client.listTools().catch((e) => e)).rpcMessage).toBeUndefined();
+    const b = make([init(), accepted, { json: { jsonrpc: "2.0", id: 2, error: { code: -32000 } } }]);
+    expect((await b.client.callTool("t", {}).catch((e) => e)).rpcMessage).toBeUndefined();
+  });
+
   it("maps 401 and 403", async () => {
     const a = make([{ status: 401, raw: "body-with-detail" }]);
     const e1 = await a.client.listTools().catch((e) => e);
@@ -119,6 +134,23 @@ describe("mcp client", () => {
     const h = new HostNotApprovedError("m.example.com");
     const c = createMcpClient({ db: {}, url: "https://m.example.com", accessToken: TOKEN, fetchImpl: (async () => { throw h; }) as any });
     expect(await c.listTools().catch((e) => e)).toBe(h);
+  });
+
+  it("keeps one overall deadline for initialize, list and call: each request gets the time that is left", async () => {
+    let clock = 1_000_000;
+    const s = scripted([init(), accepted, { json: rpc(2, { tools: [{ name: "a" }] }) }, { json: rpc(3, { content: [] }) }]);
+    const fetchImpl = (async (db: any, url: string, opts: any) => {
+      const r = await s.fetchImpl(db, url, opts);
+      clock += 12_000; // every answer takes 12 seconds
+      return r;
+    }) as any;
+    const client = createMcpClient({ db: {}, url: "https://mcp.example.com/mcp", accessToken: TOKEN, fetchImpl, now: () => clock });
+    await client.listTools();
+    const err = await client.callTool("a", {}).catch((e) => e);
+    expect(s.sent.map((x) => x.opts.timeoutMs)).toEqual([30_000, 18_000, 6_000]);
+    expect(err).toBeInstanceOf(McpCallError);
+    expect(err.kind).toBe("timeout");
+    expect(s.sent).toHaveLength(3); // the call itself was never sent
   });
 
   it("stops listing after 20 pages", async () => {

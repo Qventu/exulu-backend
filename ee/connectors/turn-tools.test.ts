@@ -6,6 +6,7 @@ import { connectorToolName, createConnectorTools, CONNECTOR_TOOL_CATEGORY } from
 import { REQUEST_RESULT_DEFAULT_CHARS } from "@EE/invoke-skills/skill-actions/schema";
 import { z } from "zod";
 import { shownForm } from "./shown-form";
+import { sanitizeToolName } from "@SRC/utils/sanitize-tool-name";
 
 jest.mock("./store", () => ({ connectorStore: { get: jest.fn(), markChanged: jest.fn(async () => undefined) } }));
 jest.mock("./sign-in", () => ({
@@ -102,6 +103,12 @@ describe("tool set", () => {
     expect((await make({ agentTools: [{ id: "x", type: "function" }] })).tools).toEqual([]);
   });
 
+  test("a row naming a connector by name instead of id yields nothing (removal strips rows by id only)", async () => {
+    connectorStore.get.mockImplementation(async (_db: any, idOrName: string) => (idOrName === "c1" || idOrName === "crm" ? connector() : null));
+    expect((await make({ agentTools: [{ id: "crm", type: "connector", config: [] }] })).tools).toEqual([]);
+    expect((await make({ agentTools: [{ id: "c1", type: "connector", config: [] }] })).tools).toHaveLength(2);
+  });
+
   test("an unknown connector row yields nothing", async () => {
     connectorStore.get.mockResolvedValue(null);
     expect((await make()).tools).toEqual([]);
@@ -110,6 +117,13 @@ describe("tool set", () => {
   test("names are sanitized and at most 64 characters", () => {
     expect(connectorToolName("crm", "get-record.v2")).toBe("crm_get-record_v2");
     expect(connectorToolName("crm", "x".repeat(100)).length).toBe(64);
+  });
+
+  test("a name cut at 64 characters on an underscore is the name the converter keeps (sanitizing again changes nothing)", () => {
+    const name = connectorToolName("crm", `${"a".repeat(59)}_bbb`);
+    expect(name).toBe(sanitizeToolName(name));
+    expect(name.endsWith("_")).toBe(false);
+    expect(name.length).toBeLessThanOrEqual(64);
   });
 
   test("the input schema is the pinned one", async () => {
@@ -221,7 +235,16 @@ describe("execute", () => {
     const out = await run(byName.crm_search, { q: "a" });
     expect(out.oauth).toBeUndefined();
     expect(out.result).toContain("crm");
-    expect(out.result).toContain("ann@example.com");
+    expect(out.result).toContain("the user this routine runs as");
+    expect(out.result).not.toContain("ann@example.com");
+  });
+
+  test("2. in a routine the refusal names the user by name, never by email", async () => {
+    accessTokenFor.mockResolvedValue(null);
+    const { byName } = await make({ canAnswerCards: false, inRoutine: true });
+    const out = await run(byName.crm_search, { q: "a" }, { user: { ...user, firstname: "Ann", lastname: "Example" } });
+    expect(out.result).toContain("Ann Example, the user this routine runs as");
+    expect(out.result).not.toContain("ann@example.com");
   });
 
   test("3. a tool the server no longer lists is unavailable", async () => {
@@ -338,6 +361,24 @@ describe("execute", () => {
     const out = await run(byName.crm_search, { q: "a" });
     expect(out.result).toBe("crm did not complete the call (protocol).");
     expect(JSON.stringify(out)).not.toContain(TOKEN);
+  });
+
+  test("a JSON-RPC error message reaches the model as the other system's answer, without the token", async () => {
+    const err = new McpCallError("protocol", "The connector reported an error: x");
+    err.rpcMessage = `Invalid params: q must be a string (${TOKEN})`;
+    mockClient.callTool.mockRejectedValue(err);
+    const { byName, audit } = await make();
+    const out = await run(byName.crm_search, { q: 1 });
+    expect(out.type).toBe("connector_refused");
+    expect(out.result).toBe("crm did not complete the call (protocol). The other system answered: Invalid params: q must be a string ([redacted])");
+    expect(audit.mock.calls[0][0].outcome).toBe("failed");
+  });
+
+  test("an HTTP-level error carries no answer text", async () => {
+    mockClient.callTool.mockRejectedValue(new McpCallError("http", "The connector answered with HTTP 500.", 500));
+    const { byName } = await make();
+    const out = await run(byName.crm_search, { q: "a" });
+    expect(out.result).toBe("crm did not complete the call (http).");
   });
 
   test("an unapproved address is a plain refusal, not a crash", async () => {

@@ -173,10 +173,15 @@ describe("sidekick_integration_requests", () => {
     expect(out.skills.map((x: any) => x.skill.name)).toEqual(many.map((m) => m.name));
   });
 
-  it("answers an error when file storage is not set up", async () => {
+  it("says the skills cannot be read when file storage is not set up, and lists no skill", async () => {
+    jest.spyOn(console, "error").mockImplementation(() => undefined); // this fake db has no connectors table
     const { list } = build(superAdmin, { store: undefined, config: {} });
     const out: any = await exec(list);
-    expect(out.type).toBe("sidekick_error");
+    jest.restoreAllMocks();
+    expect(out.type).toBe("sidekick_integration_requests");
+    expect(out.skills).toEqual([]);
+    expect(out.result).toContain("File storage is not set up on this instance, so the actions of a skill cannot be read.");
+    expect(loadRequestActions).not.toHaveBeenCalled();
   });
 });
 

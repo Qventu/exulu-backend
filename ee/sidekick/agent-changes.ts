@@ -105,7 +105,11 @@ export const agentChangesObject = z.object({
         .array(
           z.object({
             id: z.string().min(1).describe("The connector's name or id."),
-            tools: z.array(z.string().min(1)).optional().describe("Only these reviewed tools; leave out for every reviewed tool."),
+            tools: z
+              .array(z.string().min(1))
+              .min(1)
+              .optional()
+              .describe("Only these reviewed tools, at least one. Leave it out for every reviewed tool; an empty list is refused."),
           }),
         )
         .optional(),
@@ -528,6 +532,11 @@ export const applyAgentChanges = (
       if (connector.waitsFor.length > 0) {
         throw new AgentChangeError(
           `The connector "${connector.name}" is not ready yet (it still waits for: ${connector.waitsFor.join(", ")}), so it cannot be switched on for an agent. Nothing was changed.`,
+        );
+      }
+      if (Array.isArray(item.tools) && item.tools.length === 0) {
+        throw new AgentChangeError(
+          `No tools of "${connector.name}" were named. Name at least one reviewed tool, or leave the list out for every reviewed tool. Nothing was changed.`,
         );
       }
       const chosen = [...new Set(item.tools ?? [])];

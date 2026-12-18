@@ -14,6 +14,7 @@ import {
 import type { guardedFetch } from "@SRC/exulu/net/guarded-fetch";
 import { loadApprovedHosts } from "@EE/invoke-skills/skill-actions/approvals";
 import { approvedFetch, HostNotApprovedError } from "./guarded";
+import { forgetLiveTools } from "./live-list";
 import { connectorStore } from "./store";
 import { clientSecretVariableFor, providerKeyOf, type ClientAuth, type Connector, type ConnectorSignIn } from "./types";
 
@@ -133,6 +134,7 @@ export const discoverSignIn = async (db: any, connector: Pick<Connector, "url">,
     const listed: unknown[] = Array.isArray(meta.token_endpoint_auth_methods_supported) ? meta.token_endpoint_auth_methods_supported : [];
     const order: ClientAuth[] = ["client_secret_post", "client_secret_basic", "none"];
     const clientAuth = order.find((m) => listed.includes(m)) ?? "client_secret_post";
+    const clientAuthMethods = listed.filter((m): m is ClientAuth => order.includes(m as ClientAuth));
     const scopes = Array.isArray(resource?.scopes_supported)
       ? resource.scopes_supported.filter((s: unknown): s is string => typeof s === "string")
       : [];
@@ -149,6 +151,7 @@ export const discoverSignIn = async (db: any, connector: Pick<Connector, "url">,
       tokenEndpoint: meta.token_endpoint,
       ...(registrationEndpoint ? { registrationEndpoint } : {}),
       clientAuth,
+      ...(clientAuthMethods.length ? { clientAuthMethods } : {}),
       scopes,
       resource: typeof resource?.resource === "string" && resource.resource ? resource.resource : connector.url,
     };
@@ -298,10 +301,12 @@ export const completeSignIn = async (
     authType: "oauth",
     data: { ...oauthRecordToBlob(record) },
   });
+  forgetLiveTools(connector.id, input.userId);
 };
 
 export const forgetToken = async (connectorId: string, userId: number): Promise<void> => {
   await credentialStore.delete(providerKeyOf(connectorId), userId);
+  forgetLiveTools(connectorId, userId);
 };
 
 const refreshing = new Map<string, Promise<string | null>>();

@@ -166,6 +166,13 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
     }
   };
 
+  const connectorSentenceOf = (connectors: Awaited<ReturnType<typeof waitingConnectors>>): string =>
+    connectors.length
+      ? `${connectors.length === 1 ? "1 connector waits" : `${connectors.length} connectors wait`} for someone: ${connectors
+          .map((c) => `${c.name} (${c.whoCanApprove})`)
+          .join(" ")}`
+      : "";
+
   const listTool = new ExuluTool({
     id: "sidekick_integration_requests",
     name: "sidekick_integration_requests",
@@ -177,9 +184,18 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
       "List the skills you may read whose request actions (calls to another system with a stored key) are not ready to use yet, with what each one waits for and who can approve it. Also lists the connectors (remote servers each person signs in to) that wait for someone, with who can do the next step. Use it when asked what is waiting for approval, and before sidekick_integration_decide: pass that skill's `fingerprints` on unchanged.",
     inputSchema: z.object({}),
     execute: async (): Promise<SidekickIntegrationOutput> => {
-      if (!store) return opError(NO_STORAGE);
       try {
         const db = await getDb();
+        // Connectors need no file storage: without it they are still listed, and the note covers the skills.
+        if (!store) {
+          const connectors = await waitingConnectors(db);
+          return {
+            type: "sidekick_integration_requests",
+            skills: [],
+            connectors,
+            result: [connectorSentenceOf(connectors), NO_STORAGE].filter(Boolean).join(" "),
+          };
+        }
         const all: any[] = await db("skills").select("*");
         const readable = await filterReadableSkills(db, all, user);
         const unreadable: string[] = [];
@@ -212,12 +228,7 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
           : connectors.length
             ? ""
             : "Nothing is waiting: every action of the skills you can read is ready to use, or no skill has actions yet.";
-        const connectorSentence = connectors.length
-          ? `${connectors.length === 1 ? "1 connector waits" : `${connectors.length} connectors wait`} for someone: ${connectors
-              .map((c) => `${c.name} (${c.whoCanApprove})`)
-              .join(" ")}`
-          : "";
-        const base = [waiting, connectorSentence].filter(Boolean).join(" ");
+        const base = [waiting, connectorSentenceOf(connectors)].filter(Boolean).join(" ");
         const result = unreadable.length
           ? `${base} The actions of these skills could not be read right now: ${unreadable.join(", ")}.`
           : base;

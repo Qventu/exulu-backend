@@ -94,10 +94,21 @@ const resetVariables = () => {
   for (const k of Object.keys(variables)) delete variables[k];
   Object.assign(variables, { CONNECTOR_CRM_CLIENT_SECRET: { encrypted: true }, CRM_SECRET: { encrypted: true }, OPENAI_API_KEY: { encrypted: true } });
 };
+const deletedVariables: string[] = [];
+let failVariableDelete = false;
 const makeDb = () =>
   ({
     from: (_t: string) => ({
-      where: (c: any) => ({ select: () => ({ first: async () => variables[c.name] }) }),
+      where: (c: any) => ({
+        select: () => ({ first: async () => variables[c.name] }),
+        del: async () => {
+          if (failVariableDelete) throw new Error("db down");
+          deletedVariables.push(c.name);
+          const had = c.name in variables;
+          delete variables[c.name];
+          return had ? 1 : 0;
+        },
+      }),
     }),
   }) as any;
 
@@ -155,6 +166,8 @@ beforeEach(() => {
   mockCreateError = null;
   mockCreateCalls = 0;
   resetVariables();
+  deletedVariables.length = 0;
+  failVariableDelete = false;
   logged = [];
   jest.spyOn(console, "error").mockImplementation((...a: unknown[]) => void logged.push(a.map(String).join(" ")));
   (loadApprovedHosts as jest.Mock).mockResolvedValue([
@@ -230,6 +243,25 @@ describe("sidekick_connector_propose", () => {
     expect(out.state).toBe("set_up");
     expect(out.registration).toBe("automatic");
     noSecret(out);
+  });
+
+  it("shows the host the browser is sent to for sign-in once discovery has run, and names it", async () => {
+    (discoverSignIn as jest.Mock).mockResolvedValue({
+      ok: true,
+      signIn: signIn({ authorizationEndpoint: "https://login.example.org/oauth/authorize" }),
+      registration: "manual",
+    });
+    const out: any = await exec(build().propose, { name: "crm", description: "d", url: "https://mcp.example.com/mcp", integrationReview: cardFor(["mcp.example.com"]) });
+    expect(out.state).toBe("set_up");
+    expect(out.signInHost).toBe("login.example.org");
+    expect(out.result).toContain("login.example.org");
+    // Shown, not approved: the platform never calls the sign-in page.
+    expect(addApprovedHosts).toHaveBeenCalledWith(expect.anything(), ["mcp.example.com"], superAdmin);
+    // Before discovery there is no sign-in host.
+    mockRows.clear();
+    (loadApprovedHosts as jest.Mock).mockResolvedValue([]);
+    const waiting: any = await exec(build(keyManager).propose, { name: "crm", description: "d", url: "https://mcp.example.com/mcp" });
+    expect(waiting).not.toHaveProperty("signInHost");
   });
 
   it("stores clientAuth none when the server registers the client without a secret", async () => {
@@ -446,6 +478,25 @@ describe("sidekick_connector_app", () => {
   it("carries no redirect address once the app details are complete", async () => {
     put({ clientId: null });
     expect(((await exec(build(keyManager).app, call)) as any).redirectAddress).toBeUndefined();
+  });
+
+  it("a public client (no secret) is saved with clientAuth none, so its sign-in sends no secret", async () => {
+    put({ clientId: null, signIn: signIn({ clientAuth: "client_secret_post" }) });
+    await exec(build(keyManager).app, { connector: "crm", clientId: "pub-1", hasClientSecret: false });
+    expect(mockRows.get("id-crm").signIn.clientAuth).toBe("none");
+    expect(mockRows.get("id-crm").clientSecretVariable).toBeNull();
+  });
+
+  it("a client with a secret on a connector set to none gets the first secret method the server lists, else client_secret_post", async () => {
+    put({ clientId: null, signIn: signIn({ clientAuth: "none", clientAuthMethods: ["none", "client_secret_basic"] }) });
+    await exec(build(keyManager).app, call);
+    expect(mockRows.get("id-crm").signIn.clientAuth).toBe("client_secret_basic");
+    put({ clientId: null, signIn: signIn({ clientAuth: "none" }) });
+    await exec(build(keyManager).app, call);
+    expect(mockRows.get("id-crm").signIn.clientAuth).toBe("client_secret_post");
+    put({ clientId: null, signIn: signIn({ clientAuth: "client_secret_basic" }) });
+    await exec(build(keyManager).app, call);
+    expect(mockRows.get("id-crm").signIn.clientAuth).toBe("client_secret_basic");
   });
 
   it("stores the client id, binds CONNECTOR_<NAME>_CLIENT_SECRET and the scopes", async () => {
@@ -829,6 +880,26 @@ describe("sidekick_connector_remove", () => {
     expect(out.type).toBe("sidekick_connector_remove");
     expect(connectorStore.remove).toHaveBeenCalledWith(expect.anything(), "id-crm");
     expect(mockRows.size).toBe(0);
+  });
+
+  it("deletes exactly the variable CONNECTOR_<NAME>_CLIENT_SECRET and no other", async () => {
+    put({ clientSecretVariable: "CONNECTOR_CRM_CLIENT_SECRET" });
+    const out: any = await exec(build(superAdmin).remove, { connector: "crm" });
+    expect(out.type).toBe("sidekick_connector_remove");
+    expect(deletedVariables).toEqual(["CONNECTOR_CRM_CLIENT_SECRET"]);
+    expect(variables).toHaveProperty("CRM_SECRET");
+    expect(variables).toHaveProperty("OPENAI_API_KEY");
+    expect(out.result).not.toMatch(/could not be deleted/);
+  });
+
+  it("says so in plain words when the client secret could not be deleted", async () => {
+    put();
+    failVariableDelete = true;
+    const out: any = await exec(build(superAdmin).remove, { connector: "crm" });
+    expect(out.type).toBe("sidekick_connector_remove");
+    expect(mockRows.size).toBe(0);
+    expect(out.result).toContain("The stored client secret CONNECTOR_CRM_CLIENT_SECRET could not be deleted");
+    expect(out.result).not.toContain("db down");
   });
 
   it("refuses everyone else without a card", async () => {

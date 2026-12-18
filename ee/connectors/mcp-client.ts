@@ -11,6 +11,8 @@ const TIMEOUT_MESSAGE = "The page took too long to respond.";
 export class McpCallError extends Error {
   kind: "unauthorized" | "forbidden" | "http" | "protocol" | "timeout";
   status?: number;
+  /** Only for a JSON-RPC error frame: the server's error message, token removed, cut at 200 characters. */
+  rpcMessage?: string;
   constructor(kind: McpCallError["kind"], message: string, status?: number) {
     super(message);
     this.name = "McpCallError";
@@ -63,14 +65,22 @@ export const createMcpClient = (deps: {
   timeoutMs?: number;
   signal?: AbortSignal;
   fetchImpl?: typeof approvedFetch;
+  /** Test seam: the clock of the overall deadline. */
+  now?: () => number;
 }): McpClient => {
   const fetchImpl = deps.fetchImpl ?? approvedFetch;
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const now = deps.now ?? Date.now;
+  // One deadline for everything this client sends (initialize, list, call), from its first request.
+  let deadline: number | null = null;
   let sessionId: string | null = null;
   let nextId = 1;
   let ready: Promise<void> | null = null;
 
   const post = async (payload: Record<string, unknown>) => {
+    deadline ??= now() + timeoutMs;
+    const left = deadline - now();
+    if (left <= 0) throw new McpCallError("timeout", "The connector did not answer in time.");
     let res;
     try {
       res = await fetchImpl(deps.db, deps.url, {
@@ -83,7 +93,7 @@ export const createMcpClient = (deps: {
           ...(sessionId ? { "mcp-session-id": sessionId } : {}),
         },
         body: JSON.stringify(payload),
-        timeoutMs,
+        timeoutMs: left,
         signal: deps.signal,
         maxBytes: MAX_BYTES,
       });
@@ -109,8 +119,10 @@ export const createMcpClient = (deps: {
     const answer = frames.find((f) => f.id === id && (f.error !== undefined || f.result !== undefined));
     if (!answer) throw new McpCallError("protocol", "The connector sent no usable answer.");
     if (answer.error) {
-      const message = typeof answer.error.message === "string" ? answer.error.message.slice(0, MESSAGE_CAP) : "no message";
-      throw new McpCallError("protocol", `The connector reported an error: ${message}`);
+      const raw = typeof answer.error.message === "string" ? (deps.accessToken ? answer.error.message.replaceAll(deps.accessToken, "[redacted]") : answer.error.message).slice(0, MESSAGE_CAP) : null;
+      const error = new McpCallError("protocol", `The connector reported an error: ${raw ?? "no message"}`);
+      if (raw) error.rpcMessage = raw;
+      throw error;
     }
     return answer.result;
   };

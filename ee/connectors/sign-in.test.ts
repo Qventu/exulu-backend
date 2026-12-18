@@ -23,9 +23,11 @@ import {
   clientSecretOf,
   completeSignIn,
   discoverSignIn,
+  forgetToken,
   registerAutomatically,
 } from "./sign-in";
 import type { Connector } from "./types";
+import { __clearLiveToolsCache, liveTools } from "./live-list";
 
 const SECRET_VALUE = "client-secret-VALUE";
 process.env.NEXTAUTH_SECRET = "test-secret";
@@ -106,6 +108,17 @@ describe("discoverSignIn", () => {
     if (out.ok) {
       expect(out.signIn).toMatchObject({ tokenEndpoint: hubspotAS.token_endpoint, clientAuth: "client_secret_post", scopes: [], resource: "https://mcp.hubspot.com/" });
     }
+  });
+
+  it("keeps the token endpoint auth methods the server lists", async () => {
+    routes["https://mcp.hubspot.com/.well-known/oauth-authorization-server"] = {
+      status: 200,
+      json: { ...hubspotAS, token_endpoint_auth_methods_supported: ["none", "client_secret_basic"] },
+    };
+    const found: any = await discoverSignIn(db, { url: "https://mcp.hubspot.com/" }, net);
+    expect(found.ok).toBe(true);
+    expect(found.signIn.clientAuth).toBe("client_secret_basic");
+    expect(found.signIn.clientAuthMethods).toEqual(["none", "client_secret_basic"]);
   });
 
   it("reports automatic registration when a registration endpoint is published", async () => {
@@ -220,6 +233,35 @@ describe("clientSecretOf", () => {
     approve("mcp.hubspot.com");
     await expect(completeSignIn(db, "c1", { code: "abc", userId: 7 }, net)).rejects.toThrow("The client secret of this connector is missing.");
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("a token change clears the live tool list of that connector and person", () => {
+  const prime = async () => {
+    __clearLiveToolsCache();
+    const client = { listTools: jest.fn(async () => [{ name: "a" }]), callTool: jest.fn() };
+    const base = { db: {}, connector: connector(), accessToken: "x", client: client as any };
+    await liveTools({ ...base, userId: 7 });
+    await liveTools({ ...base, userId: 8 });
+    return { client, base };
+  };
+
+  it("on forgetToken", async () => {
+    const { client, base } = await prime();
+    await forgetToken("c1", 7);
+    await liveTools({ ...base, userId: 7 });
+    await liveTools({ ...base, userId: 8 });
+    expect(client.listTools).toHaveBeenCalledTimes(3); // only person 7 is read again
+  });
+
+  it("on completeSignIn", async () => {
+    const { client, base } = await prime();
+    mockConnectorGet.mockResolvedValue(connector());
+    routes["https://mcp.hubspot.com/oauth/v3/token"] = { status: 200, json: { access_token: "new-access" } };
+    await completeSignIn(db, "c1", { code: "the-code", userId: 7 }, net);
+    await liveTools({ ...base, userId: 7 });
+    await liveTools({ ...base, userId: 8 });
+    expect(client.listTools).toHaveBeenCalledTimes(3);
   });
 });
 
