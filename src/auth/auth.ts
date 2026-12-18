@@ -1,6 +1,7 @@
 import { type User } from "@EXULU_TYPES/models/user";
 import bcrypt from "bcryptjs";
 import type { Knex } from "knex";
+import { asKeyIdentity } from "./key-identity";
 
 export const authentication = async ({
   apikey,
@@ -193,7 +194,8 @@ export const authentication = async ({
         return {
           error: false,
           code: 200,
-          user: user as any,
+          // Last step: a key is never a super admin, whatever the row stores.
+          user: asKeyIdentity(user) as any,
         };
       }
     }
