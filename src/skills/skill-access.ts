@@ -10,8 +10,8 @@ export async function resolveSkillByName(db: any, name: string): Promise<any | n
 
 /**
  * Who may write a PUBLIC skill (decision 2026-11-18): for skills, "public"
- * grants read and use, not write. Its creator, a super admin, an admin-mode
- * API key, or anyone with an explicit RBAC write grant (user, role or team)
+ * grants read and use, not write. Its creator, a super admin (a person; a key
+ * never is one), or anyone with an explicit RBAC write grant (user, role or team)
  * — not every signed-in user, which is what checkRecordAccess's shared
  * "public satisfies any right" rule would answer. Skill-only: other record
  * types keep that rule. Also used by the GraphQL skill mutations' write

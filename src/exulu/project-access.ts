@@ -20,9 +20,9 @@ const idOf = (v: IdOrRow | undefined): string | number | null | undefined =>
  * Unlike checkRecordAccess, a `write` grant also satisfies a `read` check:
  * someone who may edit a project's files must be able to list them.
  * `rbac.type === "public"` is what RBACResolver returns when the RBAC licence is
- * absent, so it passes like a public project. Admin-mode API keys pass, as they
- * do in checkRecordAccess; agents-scoped keys do not (their allowlist names
- * agents, not projects). Ids are compared as strings (RBAC subject ids are
+ * absent, so it passes like a public project. API keys get no bypass, as in
+ * checkRecordAccess: a key is never a super admin and acts with its own grants;
+ * agents-scoped keys' allowlist names agents, not projects. Ids are compared as strings (RBAC subject ids are
  * strings, user.id a number).
  */
 export function hasProjectAccess(args: {
