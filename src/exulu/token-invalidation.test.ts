@@ -91,11 +91,18 @@ describe("invalidateUserTokens", () => {
 
   it("gives 404 for a missing id, a non-numeric id and an api-type row, and writes nothing", async () => {
     const admin = person({ super_admin: true });
-    const { db, updates } = makeDb([target, { id: 13, type: "api" }]);
-    for (const id of ["99", "abc", "12abc", "", "13"]) {
+    const { db, updates, selects } = makeDb([target, { id: 13, type: "api" }]);
+    for (const id of ["99", "13"]) {
       const res = await invalidateUserTokens(db, admin, id, NOW);
       expect(res).toEqual({ status: 404, body: { detail: "User not found." } });
     }
+    expect(selects).toHaveLength(2);
+    // Ids that cannot be a users.id never reach the database.
+    for (const id of ["abc", "12abc", "", "0", "99999999999", "9007199254740991"]) {
+      const res = await invalidateUserTokens(db, admin, id, NOW);
+      expect(res).toEqual({ status: 404, body: { detail: "User not found." } });
+    }
+    expect(selects).toHaveLength(2);
     expect(updates).toHaveLength(0);
   });
 });

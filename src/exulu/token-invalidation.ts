@@ -43,7 +43,8 @@ export async function invalidateUserTokens(
   // users.id is numeric; a non-numeric id must not reach the database.
   if (!/^\d+$/.test(targetId)) return notFound;
   const id = Number(targetId);
-  if (!Number.isSafeInteger(id)) return notFound;
+  // users.id is a 32-bit serial: anything outside it cannot exist and would error in Postgres.
+  if (id < 1 || id > 2147483647) return notFound;
 
   const target = await db("users").where({ id }).select("id", "type").first();
   if (!target || target.type === "api") return notFound;

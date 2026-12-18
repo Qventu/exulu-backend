@@ -3184,9 +3184,14 @@ export const createExpressRoutes = async (
       res.status(authResult.code ?? 401).json({ detail: authResult.message });
       return;
     }
-    const { db } = await postgresClient();
-    const result = await invalidateOwnTokens(db, authResult.user);
-    res.status(result.status).json(result.body);
+    try {
+      const { db } = await postgresClient();
+      const result = await invalidateOwnTokens(db, authResult.user);
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      console.error("[EXULU] Could not invalidate tokens:", error);
+      res.status(500).json({ detail: "Could not invalidate tokens." });
+    }
   });
 
   // Self-view: the caller's own budget, for the in-chat indicator. Returns
@@ -5611,9 +5616,14 @@ export const createExpressRoutes = async (
       res.status(authResult.code ?? 401).json({ detail: authResult.message });
       return;
     }
-    const { db } = await postgresClient();
-    const result = await invalidateUserTokens(db, authResult.user, String(req.params.id ?? ""));
-    res.status(result.status).json(result.body);
+    try {
+      const { db } = await postgresClient();
+      const result = await invalidateUserTokens(db, authResult.user, String(req.params.id ?? ""));
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      console.error("[EXULU] Could not invalidate tokens:", error);
+      res.status(500).json({ detail: "Could not invalidate tokens." });
+    }
   });
 
   /**
