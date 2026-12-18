@@ -63,12 +63,13 @@ import { sessionOptimizationLicensed } from "@EE/session-optimization/licence";
 import { sidekickSessionWriteRefusal } from "@EE/sidekick/gates";
 import { markSessionSeenForViewer } from "./mark-session-seen";
 import { setChatPinned } from "../chat-pins";
-import { assertSuperAdminKeyGrants, newApiKeyCredentials } from "./create-api-key";
+import { assertPlatformKeyGrants, newApiKeyCredentials } from "./create-api-key";
 import { canWritePublicSkill } from "@SRC/skills/skill-access";
 import { hasCompanionWriteGrant } from "@SRC/exulu/companion/write-grant";
 import { isOwnUserSelfServiceWrite } from "../utilities/user-self-service";
 import {
   assertApiKeyRemovable,
+  assertNoSuperAdminKey,
   prepareApiKeyCreate,
   prepareApiKeyUpdate,
   type IssuerDeps,
@@ -609,6 +610,10 @@ export function createMutations(
       if (!item) {
         throw new Error("Record not found");
       }
+      // The copy is the source row under a new id: never a super-admin key.
+      if (table.name.singular === "user") {
+        assertNoSuperAdminKey(undefined, item);
+      }
       // A session naming the Sidekick needs someone who may use it (ee/sidekick/gates.ts).
       const sidekickRefusal = sidekickSessionWriteRefusal({ table: tableNamePlural, agent: item.agent, user: context.user });
       if (sidekickRefusal) throw new Error(sidekickRefusal);
@@ -725,10 +730,16 @@ export function createMutations(
 
       // Only super admins create users. The one exception is an API key (a
       // users row of type "api") issued by someone with the api right, bounded
-      // by the issuer rules: never super admin, own role unless they may
-      // assign roles, only agents they can read.
+      // by the issuer rules: own role unless they may assign roles, only
+      // agents they can read.
       if (table.name.singular === "user" && context.user?.super_admin !== true) {
         input = await prepareApiKeyCreate(context.user, input, issuerDeps(db, context.user));
+      }
+      // Never a super-admin key, whoever issues it (super admins included).
+      // An upsert may land on a stored row and merge into it: judge the result.
+      if (table.name.singular === "user") {
+        const stored = args.upsert && input.id != null ? await db.from("users").where({ id: input.id }).first() : undefined;
+        assertNoSuperAdminKey(stored, input);
       }
 
       if (table.type === "items") {
@@ -970,6 +981,12 @@ export function createMutations(
       // operations that might need to be performed on the fields.
       const columns = await db(tableNamePlural).columnInfo();
 
+      // Never a super-admin key, for every caller: judged on the stored row
+      // (in full; `item` holds only the requested columns) plus this input.
+      if (table.name.singular === "user") {
+        assertNoSuperAdminKey(await db.from("users").where({ id: item.id }).first(), input);
+      }
+
       // Update item. Knex `.update().returning(cols)` resolves to an ARRAY
       // of updated rows (one entry per matched row). Update-by-primary-key
       // matches at most one, so destructure the first element — downstream
@@ -1149,6 +1166,11 @@ export function createMutations(
       // the installed knex: `.update({ x: undefined })` compiles to the
       // IDENTICAL SQL as omitting `x` entirely, so it is already a safe
       // no-op on that column with no change needed here.
+      //
+      // Never a super-admin key, for every caller: judged on the stored row plus this input.
+      if (table.name.singular === "user") {
+        assertNoSuperAdminKey(await db.from("users").where({ id }).first(), input);
+      }
       await db(tableNamePlural)
         .where({ id })
         .update({
@@ -2010,7 +2032,7 @@ export function createMutations(
       }
       const { name, ...grants } = args?.input ?? {};
       if (context.user.super_admin === true) {
-        assertSuperAdminKeyGrants(grants);
+        assertPlatformKeyGrants(grants);
       }
       const credentials = await newApiKeyCredentials(name, SALT_ROUNDS);
       const created = await createUser(

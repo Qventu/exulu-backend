@@ -1,5 +1,6 @@
 import {
   assertApiKeyRemovable,
+  assertNoSuperAdminKey,
   canAssignRoles,
   canIssueApiKeys,
   prepareApiKeyCreate,
@@ -447,5 +448,26 @@ describe("the stored credential and its synthetic email", () => {
       makeDeps(),
     );
     expect(result.email).toBe("$2a$10$AbC./xyz@Exulu-Api-User.com");
+  });
+});
+
+describe("assertNoSuperAdminKey", () => {
+  const msg = "An API key cannot be a super admin.";
+  it("refuses creating a super-admin key", () => {
+    expect(() => assertNoSuperAdminKey(undefined, { type: "api", super_admin: true })).toThrow(msg);
+  });
+  it("refuses promoting a stored key", () => {
+    expect(() => assertNoSuperAdminKey({ type: "api", super_admin: false }, { super_admin: true })).toThrow(msg);
+  });
+  it("refuses turning a super-admin person into a key", () => {
+    expect(() => assertNoSuperAdminKey({ type: "user", super_admin: true }, { type: "api" })).toThrow(msg);
+  });
+  it("allows people to be super admins", () => {
+    expect(() => assertNoSuperAdminKey(undefined, { type: "user", super_admin: true })).not.toThrow();
+    expect(() => assertNoSuperAdminKey({ type: "user", super_admin: false }, { super_admin: true })).not.toThrow();
+  });
+  it("allows editing a key without touching super_admin", () => {
+    expect(() => assertNoSuperAdminKey({ type: "api", super_admin: false }, { firstname: "x" })).not.toThrow();
+    expect(() => assertNoSuperAdminKey({ type: "api", super_admin: false, role: null }, { team: "t1" })).not.toThrow();
   });
 });

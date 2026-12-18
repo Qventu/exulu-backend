@@ -1,5 +1,5 @@
 import bcrypt from "bcryptjs";
-import { apiKeySlug, assertSuperAdminKeyGrants, newApiKeyCredentials } from "./create-api-key";
+import { apiKeySlug, assertPlatformKeyGrants, newApiKeyCredentials } from "./create-api-key";
 
 describe("newApiKeyCredentials", () => {
   it("returns a key in the shape auth.ts parses, and stores only its hash", async () => {
@@ -45,30 +45,25 @@ describe("apiKeySlug", () => {
   });
 });
 
-describe("assertSuperAdminKeyGrants", () => {
-  it("accepts a role-scoped key with a role, or as super admin", () => {
-    expect(() => assertSuperAdminKeyGrants({ scope_mode: "admin", role: "r1" })).not.toThrow();
-    expect(() => assertSuperAdminKeyGrants({ scope_mode: "admin", super_admin: true })).not.toThrow();
+describe("assertPlatformKeyGrants", () => {
+  it("refuses super_admin on any scope", () => {
+    expect(() => assertPlatformKeyGrants({ scope_mode: "admin", role: "r1", super_admin: true }))
+      .toThrow("An API key cannot be a super admin.");
+    expect(() => assertPlatformKeyGrants({ scope_mode: "agents", agent_ids: ["a1"], super_admin: true }))
+      .toThrow("An API key cannot be a super admin.");
   });
-
-  it("refuses a role-scoped key that has neither", () => {
-    expect(() => assertSuperAdminKeyGrants({ scope_mode: "admin" })).toThrow(
-      "An API key with role scope needs a role.",
-    );
+  it("needs a role for a Platform key", () => {
+    expect(() => assertPlatformKeyGrants({ scope_mode: "admin" })).toThrow("An API key with role scope needs a role.");
+    expect(() => assertPlatformKeyGrants({ scope_mode: "admin", role: "" })).toThrow("An API key with role scope needs a role.");
+    expect(() => assertPlatformKeyGrants({ scope_mode: "admin", role: "r1" })).not.toThrow();
   });
-
+  it("keeps the agents rules", () => {
+    expect(() => assertPlatformKeyGrants({ scope_mode: "agents", agent_ids: [] }))
+      .toThrow("An agents-scoped API key needs at least one agent.");
+    expect(() => assertPlatformKeyGrants({ scope_mode: "agents", agent_ids: ["a1"] })).not.toThrow();
+  });
   it("refuses a missing or unknown scope", () => {
-    expect(() => assertSuperAdminKeyGrants({})).toThrow("scope_mode is required");
-    expect(() => assertSuperAdminKeyGrants({ scope_mode: "everything" })).toThrow("scope_mode is required");
-  });
-
-  it("needs agents for an agents-scoped key, and never makes it super admin", () => {
-    expect(() => assertSuperAdminKeyGrants({ scope_mode: "agents", agent_ids: ["a1"] })).not.toThrow();
-    expect(() => assertSuperAdminKeyGrants({ scope_mode: "agents", agent_ids: [] })).toThrow(
-      "needs at least one agent",
-    );
-    expect(() =>
-      assertSuperAdminKeyGrants({ scope_mode: "agents", agent_ids: ["a1"], super_admin: true }),
-    ).toThrow("cannot be a super admin");
+    expect(() => assertPlatformKeyGrants({})).toThrow("scope_mode is required");
+    expect(() => assertPlatformKeyGrants({ scope_mode: "everything" })).toThrow("scope_mode is required");
   });
 });

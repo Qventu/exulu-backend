@@ -65,23 +65,24 @@ export async function newApiKeyCredentials(name: unknown, saltRounds: number): P
 /**
  * Super admins skip the issuer rules in usersCreateOne, so nothing there
  * stops a key that can do nothing (no scope, no role, no agents). Everyone
- * else gets these checks, and stricter ones, from prepareApiKeyCreate.
+ * else gets these checks, and stricter ones, from prepareApiKeyCreate. No
+ * key is a super admin, so a Platform ("admin" scope) key always needs a role.
  */
-export function assertSuperAdminKeyGrants(grants: Record<string, unknown>): void {
+export function assertPlatformKeyGrants(grants: Record<string, unknown>): void {
   const { scope_mode, role, agent_ids, super_admin } = grants;
+  if (super_admin === true) {
+    throw new Error("An API key cannot be a super admin.");
+  }
   if (scope_mode !== "admin" && scope_mode !== "agents") {
     throw new Error('scope_mode is required ("admin" or "agents").');
   }
   if (scope_mode === "agents") {
-    if (super_admin === true) {
-      throw new Error("An agents-scoped API key cannot be a super admin.");
-    }
     if (!Array.isArray(agent_ids) || agent_ids.length === 0) {
       throw new Error("An agents-scoped API key needs at least one agent.");
     }
     return;
   }
-  if (super_admin !== true && (role == null || role === "")) {
+  if (role == null || role === "") {
     throw new Error("An API key with role scope needs a role.");
   }
 }
