@@ -38,6 +38,7 @@ import {
 import { ExuluTool } from "@SRC/exulu/tool";
 import { postgresClient } from "@SRC/postgres/client";
 
+import { getOauthRedirectUri } from "@SRC/exulu/auth/flow";
 import { opError, opNoAccess } from "./op-output";
 import { storeVariableSecret } from "./secret-store";
 
@@ -57,11 +58,21 @@ export type SidekickConnectorOutput =
       /** needs_address: the address the sign-in details point to. */
       host?: string;
       registration?: "automatic" | "manual" | "failed";
+      /** Manual or failed registration: the address to enter when creating the app at the provider. Not a secret. */
+      redirectAddress?: string;
       waitsFor: ConnectorWaitsFor[];
       whoCanApprove: string;
       result: string;
     }
-  | { type: "sidekick_connector_app"; connector: ConnectorRef; waitsFor: ConnectorWaitsFor[]; whoCanApprove: string; result: string }
+  | {
+      type: "sidekick_connector_app";
+      connector: ConnectorRef;
+      /** While the app details are still missing: the address to enter when creating the app. */
+      redirectAddress?: string;
+      waitsFor: ConnectorWaitsFor[];
+      whoCanApprove: string;
+      result: string;
+    }
   | {
       type: "sidekick_connector_tools";
       connector: ConnectorRef;
@@ -146,6 +157,16 @@ const WAITING_WORDS: Record<ConnectorWaitsFor, string> = {
 };
 const waitingSentence = (name: string, waits: ConnectorWaitsFor[]): string =>
   waits.length === 0 ? `"${name}" is ready.` : `"${name}" waits for ${waits.map((w) => WAITING_WORDS[w]).join(", then ")}.`;
+
+/** The redirect address for the app at the provider, in words; never the raw error when it cannot be built. */
+const redirectInfo = (): { redirectAddress?: string; sentence: string } => {
+  try {
+    const redirectAddress = getOauthRedirectUri();
+    return { redirectAddress, sentence: `Enter this redirect address when creating the app at the provider: ${redirectAddress}` };
+  } catch {
+    return { sentence: "The public address of this instance is not configured, so the app cannot be created yet. An administrator has to set it first." };
+  }
+};
 
 const proposeSchema = z.object({
   name: z.string().min(1).max(60).describe("A short lower-case name: letters, digits and underscores, starting with a letter (for example crm)."),
@@ -354,14 +375,16 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
               : registration === "manual"
                 ? "The server needs the app details to be created by hand; a person who may manage keys can add them."
                 : "";
+        const redirect = registration === "manual" || registration === "failed" ? redirectInfo() : null;
         return {
           type: "sidekick_connector_propose",
           connector: ref(connector),
           state: "set_up",
           ...(registration ? { registration } : {}),
+          ...(redirect?.redirectAddress ? { redirectAddress: redirect.redirectAddress } : {}),
           waitsFor: waits,
           whoCanApprove: whoCanApprove(waits),
-          result: [`The address of "${connector.name}" was allowed and its sign-in details were saved.`, registrationSentence, waitingSentence(connector.name, waits)]
+          result: [`The address of "${connector.name}" was allowed and its sign-in details were saved.`, registrationSentence, redirect?.sentence, waitingSentence(connector.name, waits)]
             .filter(Boolean)
             .join(" "),
         };
@@ -407,12 +430,14 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
           ...(params.scopes ? { signIn: { ...connector.signIn, scopes: params.scopes } } : {}),
         });
         const waits = await waitsOf(db, updated);
+        const redirect = waits.includes("app_details") ? redirectInfo() : null;
         return {
           type: "sidekick_connector_app",
           connector: ref(updated),
+          ...(redirect?.redirectAddress ? { redirectAddress: redirect.redirectAddress } : {}),
           waitsFor: waits,
           whoCanApprove: whoCanApprove(waits),
-          result: `The app details of "${updated.name}" were saved. ${waitingSentence(updated.name, waits)}`,
+          result: [`The app details of "${updated.name}" were saved.`, redirect?.sentence, waitingSentence(updated.name, waits)].filter(Boolean).join(" "),
         };
       } catch (e) {
         logFailure(CONNECTOR_APP_TOOL_ID, e);

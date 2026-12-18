@@ -240,12 +240,28 @@ describe("the Connectors section of the method", () => {
     const section = connectors();
     expect(section).toMatch(/only a super admin[^.]*address/i);
     expect(section).toContain("exactly the hosts");
-    expect(section).toContain("redirect address");
+    expect(section).toContain("the redirect address the tool output gives as `redirectAddress`");
     expect(section).toContain("only on the secure card");
     expect(section).toContain("Connect");
     expect(section).toContain("reads, changes data, or off");
     expect(section).toContain("connectors.attach");
     expect(section).toMatch(/never ask[^.]*secret[^.]*chat/i);
+  });
+
+  it("states the redirect address field the tools really carry", async () => {
+    // The text must not drift from the tool: the field it names has to be in the output.
+    const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "connector-tools.ts"), "utf8");
+    expect(src).toContain("redirectAddress?: string");
+    expect(connectors()).toContain("`redirectAddress`");
+  });
+
+  it("describes the Connect card where it really appears, the optional secret, the failed state and a proposer without the right", () => {
+    const section = connectors();
+    expect(section).toMatch(/sidekick_connector_tools[\s\S]{0,80}not connected[^.]*Connect card/);
+    expect(section).toContain("call it again");
+    expect(section).toContain("failed");
+    expect(section).toMatch(/some providers issue no client secret/);
+    expect(section).toMatch(/not a super admin[^.]*saved and waits[^.]*no card/i);
   });
 
   it("says what runs where and what is outside text", () => {

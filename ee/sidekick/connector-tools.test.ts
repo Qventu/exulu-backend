@@ -246,6 +246,51 @@ describe("sidekick_connector_propose", () => {
     noSecret(out);
   });
 
+  describe("the redirect address", () => {
+    const manual = () => (discoverSignIn as jest.Mock).mockResolvedValue({ ok: true, signIn: signIn(), registration: "manual" });
+    const run = () => exec(build().propose, { name: "crm", description: "d", url: "https://mcp.example.com/mcp", integrationReview: cardFor(["mcp.example.com"]) }) as Promise<any>;
+    const saveEnv = process.env.BACKEND;
+    afterEach(() => {
+      if (saveEnv === undefined) delete process.env.BACKEND;
+      else process.env.BACKEND = saveEnv;
+    });
+
+    it("is in the output and the sentence when the app must be created by hand", async () => {
+      process.env.BACKEND = "https://imp.example.com/";
+      manual();
+      const out = await run();
+      expect(out.registration).toBe("manual");
+      expect(out.redirectAddress).toMatch(/^https:\/\/imp\.example\.com\/[^/]/);
+      expect(out.result).toContain(`Enter this redirect address when creating the app at the provider: ${out.redirectAddress}`);
+    });
+
+    it("is in the output when registration failed", async () => {
+      process.env.BACKEND = "https://imp.example.com";
+      (discoverSignIn as jest.Mock).mockResolvedValue({ ok: true, signIn: signIn(), registration: "automatic" });
+      (registerAutomatically as jest.Mock).mockRejectedValue(new Error("boom"));
+      const out = await run();
+      expect(out.registration).toBe("failed");
+      expect(out.redirectAddress).toMatch(/^https:\/\/imp\.example\.com\//);
+    });
+
+    it("is not in the output when the app was registered automatically", async () => {
+      process.env.BACKEND = "https://imp.example.com";
+      (discoverSignIn as jest.Mock).mockResolvedValue({ ok: true, signIn: signIn(), registration: "automatic" });
+      (registerAutomatically as jest.Mock).mockResolvedValue({ clientId: "cid" });
+      expect((await run()).redirectAddress).toBeUndefined();
+    });
+
+    it("says in plain words that the public address is not configured when BACKEND is missing", async () => {
+      delete process.env.BACKEND;
+      manual();
+      const out = await run();
+      expect(out.type).toBe("sidekick_connector_propose");
+      expect(out.redirectAddress).toBeUndefined();
+      expect(out.result).toContain("public address of this instance is not configured");
+      expect(out.result).not.toMatch(/BACKEND|Error|at \w+ \(/);
+    });
+  });
+
   it("names a newly found host and approves nothing for it", async () => {
     (discoverSignIn as jest.Mock).mockResolvedValue({ ok: false, reason: "host_not_approved", host: "login.other.com" });
     const out: any = await exec(build().propose, { name: "crm", description: "d", url: "https://mcp.example.com/mcp", integrationReview: cardFor(["mcp.example.com"]) });
@@ -351,6 +396,35 @@ describe("sidekick_connector_app", () => {
     expect(((await exec(build(keyManager).app, { ...call, clientSecretVariable: "NOPE" })) as any).type).toBe("sidekick_error");
     expect(((await exec(build(keyManager).app, { ...call, clientSecretVariable: "PLAIN" })) as any).result).toContain("not encrypted");
     expect(mockRows.get("id-crm").clientId).toBeNull();
+  });
+
+  it("carries the redirect address while the connector still waits for app details, and says so without BACKEND", async () => {
+    const { connectorStore } = require("@EE/connectors/store");
+    const save = process.env.BACKEND;
+    try {
+      put({ clientId: null });
+      // The store still reports no client id after the save: the connector keeps waiting for app details.
+      const stillWaiting = () => connectorStore.update.mockImplementationOnce(async (_db: any, id: string) => ({ ...mockRows.get(id), clientId: null }));
+      process.env.BACKEND = "https://imp.example.com";
+      stillWaiting();
+      const withAddress: any = await exec(build(keyManager).app, { connector: "crm", clientId: "c1" });
+      expect(withAddress.waitsFor).toContain("app_details");
+      expect(withAddress.redirectAddress).toMatch(/^https:\/\/imp\.example\.com\//);
+      expect(withAddress.result).toContain(`Enter this redirect address when creating the app at the provider: ${withAddress.redirectAddress}`);
+      delete process.env.BACKEND;
+      stillWaiting();
+      const without: any = await exec(build(keyManager).app, { connector: "crm", clientId: "c1" });
+      expect(without.redirectAddress).toBeUndefined();
+      expect(without.result).toContain("public address of this instance is not configured");
+    } finally {
+      if (save === undefined) delete process.env.BACKEND;
+      else process.env.BACKEND = save;
+    }
+  });
+
+  it("carries no redirect address once the app details are complete", async () => {
+    put({ clientId: null });
+    expect(((await exec(build(keyManager).app, call)) as any).redirectAddress).toBeUndefined();
   });
 
   it("stores the client id, the variable name and the scopes", async () => {
