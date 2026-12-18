@@ -1,5 +1,5 @@
 import type { ExuluTool } from "@SRC/exulu/tool";
-import { credentialScrubText, SCRUBBED_OAUTH_TEXT } from "@SRC/exulu/auth/scrub-text";
+import { credentialScrubText, isTypedOutputWithConnect, SCRUBBED_OAUTH_TEXT, withoutConnectAddress } from "@SRC/exulu/auth/scrub-text";
 
 type ModelOutput = { type: "text"; value: string } | { type: "json"; value: any };
 
@@ -20,6 +20,10 @@ export const buildAuthToolModelOutput =
         output.credentialRequest.provider ??
         (auth && "provider" in auth ? auth.provider : "unknown");
       return { type: "text", value: credentialScrubText(provider, labels) };
+    }
+    if (isTypedOutputWithConnect(output)) {
+      const rest = withoutConnectAddress(output);
+      return rest ? { type: "json", value: rest } : { type: "text", value: SCRUBBED_OAUTH_TEXT };
     }
     if (output && typeof output === "object" && output.oauth?.authorizationUrl) {
       return { type: "text", value: SCRUBBED_OAUTH_TEXT };

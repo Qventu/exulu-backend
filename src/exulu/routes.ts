@@ -21,6 +21,7 @@ import { ApolloServer } from '@apollo/server';
 import cors from "cors";
 import "reflect-metadata";
 import { createSDL } from "@SRC/graphql/schemas/index.ts";
+import { setGraphqlSchema } from "@SRC/graphql/in-process";
 import { applyFilters } from "@SRC/graphql/resolvers/apply-filters.ts";
 import { applyAccessControl, hasKnowledgeReadAccess } from "@SRC/graphql/utilities/access-control.ts";
 import type { Knex } from "knex";
@@ -75,6 +76,10 @@ import type { STATISTICS_LABELS } from "@EXULU_TYPES/statistics.ts";
 import { updateStatistic } from "./statistics.ts";
 import { recordAdoptionDay, type AdoptionSession } from "./adoption";
 import { sessionOptimizationLicensed } from "@EE/session-optimization/licence";
+import { isSidekickAgentId, isSidekickLicensed, SIDEKICK_AGENT_ID } from "@EE/sidekick/access";
+import { parseSidekickContext, sidekickContextPrompt } from "@EE/sidekick/context";
+import { sidekickRunGate, sidekickSessionGate } from "@EE/sidekick/gates";
+import { resolveSidekickSettings } from "@EE/sidekick/settings";
 import { recordLedgerStatistics, snapshotSafely } from "./optimization-ledger.ts";
 import { generateStream,
   generateSync,
@@ -108,6 +113,7 @@ import { recalledMemoriesMetadata } from "./memory/recalled-metadata.ts";
 import { claimCheckStreamMetadata } from "./claim-check/finish-metadata.ts";
 import { isPublicSurface,
   treatAsGuest } from "./public-surface.ts";
+import { changingActionsForChat } from "@EE/invoke-skills/skill-actions/tool";
 import { recordMemoryUsage } from "./memory/usage.ts";
 import { transcribeAudio,
   TranscriptionError } from "./transcribe.ts";
@@ -223,6 +229,9 @@ import { refreshSessionSkills } from "@EE/invoke-skills/create-sandbox";
 import type { ExuluSkill } from "@EXULU_TYPES/skill.ts";
 import { handleOauthCallback } from "./auth/callback-handler.ts";
 import { handleCredentialSubmit } from "./auth/submit-handler.ts";
+import { handleSidekickSecret } from "@EE/sidekick/secret-store";
+import { handleSecretBodyParseError } from "./secret-body-errors";
+import { handleConnectorList } from "@EE/connectors/list-handler";
 import { handleCredentialList,
   handleCredentialDelete } from "./auth/manage-handlers.ts";
 import { OAUTH_CALLBACK_PATH } from "./auth/flow.ts";
@@ -383,6 +392,7 @@ const buildGraphql = async (
     evals,
     registry,
   );
+  setGraphqlSchema(schema);
 
   const server = new ApolloServer<GraphqlContext>({
     cache: new InMemoryLRUCache(),
@@ -465,6 +475,8 @@ export const createExpressRoutes = async (
   app.use(cors(corsOptions));
   app.use(bodyParser.urlencoded({ extended: true, limit: REQUEST_SIZE_LIMIT }));
   app.use(bodyParser.json({ limit: REQUEST_SIZE_LIMIT }));
+  // Malformed JSON on the routes that receive a secret: a fixed 400, nothing logged.
+  app.use(handleSecretBodyParseError);
   app.use(cookieParser());
 
   // Add exulu-version header to all responses for debugging
@@ -523,9 +535,16 @@ export const createExpressRoutes = async (
   // an authenticated session; the handler cross-checks session userId vs nonce userId.
   app.post("/credentials/submit", handleCredentialSubmit);
 
+  // Stores an API key typed into the Sidekick's secure card (sidekick_request_secret).
+  // The key never passes through the model; the handler logs nothing from the body.
+  app.post("/sidekick/secret", handleSidekickSecret);
+
   // Lists the caller's stored tool credentials — metadata only, values are
   // never returned. Backs the /settings Connections section.
   app.get("/credentials", handleCredentialList);
+
+  // What an ordinary signed-in person may know about connectors (names, reviewed tools, own connection).
+  app.get("/connectors", handleConnectorList);
 
   // Revokes the caller's stored credentials for one provider. Idempotent;
   // the next tool use re-prompts the credential form in chat.
@@ -786,6 +805,13 @@ export const createExpressRoutes = async (
       whisper: {
         enabled: transcriptionClient.isConfigured(),
       },
+      // The built-in Sidekick: whether the licence includes it, the model a
+      // new Sidekick session preselects, and its agent id.
+      sidekick: {
+        enabled: isSidekickLicensed(),
+        recommendedModel: isSidekickLicensed() ? (await resolveSidekickSettings(config)).recommendedModel : null,
+        agentId: SIDEKICK_AGENT_ID,
+      },
     });
   });
 
@@ -834,6 +860,23 @@ export const createExpressRoutes = async (
       console.log("[EXULU] agent.rights_mode", agent.rights_mode);
       const authenticationResult = await requestValidators.authenticate(req);
       const user = authenticationResult.user;
+
+      // The Sidekick (ee/sidekick/gates.ts): only for users who may use it,
+      // never on the public surface, and always with a model. Before the
+      // guest gate, because a code agent defaults to public access.
+      const sidekickGate = sidekickRunGate({
+        agentId: agent.id,
+        user,
+        publicSurface: isPublicSurface(req),
+        overrideModelId: req.headers["x-exulu-model-override"] as string | undefined,
+        recommendedModel: isSidekickAgentId(agent.id)
+          ? ((await resolveSidekickSettings(config)).recommendedModel ?? undefined)
+          : undefined,
+      });
+      if (!sidekickGate.ok) {
+        res.status(sidekickGate.status).json({ detail: sidekickGate.detail });
+        return;
+      }
 
       // Anonymous guest traffic: per-IP rate limits + message caps (§3.5).
       // Authenticated external-role users: per-user rate limit instead (no
@@ -905,6 +948,13 @@ export const createExpressRoutes = async (
           });
           return;
         }
+        // A Sidekick turn needs a Sidekick session, and a Sidekick session
+        // cannot be continued by another agent (ee/sidekick/gates.ts).
+        const sidekickSession = sidekickSessionGate({ agentId: agent.id, sessionAgentId: session?.agent, hasSession: true });
+        if (!sidekickSession.ok) {
+          res.status(sidekickSession.status).json({ detail: sidekickSession.detail });
+          return;
+        }
         // Tools can attach a project during generation. Attribute only future
         // requests to it, preserving the authorized scope of this request.
         adoptionSession = session;
@@ -932,13 +982,18 @@ export const createExpressRoutes = async (
       );
 
       const overrideModelId = req.headers["x-exulu-model-override"] as string | undefined;
-      const modelId = overrideModelId ?? agent.model;
+      const modelId = sidekickGate.modelId ?? overrideModelId ?? agent.model;
       if (!modelId) {
         res.status(400).json({
           message: `Agent ${agent.name} (${agent.id}) has no model configured.`,
         });
         return;
       }
+      // Where the user is in the app, sent by the Sidekick panel; read for the
+      // Sidekick only and added to this turn's instructions.
+      const sidekickContext =
+        isSidekickAgentId(agent.id) ? parseSidekickContext(req.body?.sidekickContext) : undefined;
+      const sidekickPrompt = sidekickContextPrompt(sidekickContext);
 
       let resolved: Awaited<ReturnType<typeof resolveModel>>;
       try {
@@ -999,10 +1054,11 @@ export const createExpressRoutes = async (
             : JSON.stringify(req.body.customInstructions)
           : "";
 
-        const instructions = withGlossary(
+        const glossaryInstructions = withGlossary(
           customInstructions ? `${agent.instructions}\n\n${customInstructions}` : agent.instructions,
           agent.tools,
         );
+        const instructions = sidekickPrompt ? `${glossaryInstructions}\n\n${sidekickPrompt}` : glossaryInstructions;
 
         if (headers.session) markStreamActive(headers.session as string);
         // The chat list shows this conversation as working from here on.
@@ -1032,6 +1088,12 @@ export const createExpressRoutes = async (
             req: req,
             contextWindow,
             disabledTools,
+            sidekickContext,
+            // A signed-in person on the app can approve a skill action that changes data;
+            // a guest or a public-surface request cannot, so it is refused there.
+            changingActions: changingActionsForChat(req, user),
+            // A person is looking at this chat and can press a Connect button.
+            canAnswerCards: true,
             // A Claude model behind a neutral name gets cache markers too (cache-markers.ts).
             modelProvider: catalogEntry?.provider ?? undefined,
             modelUpstream: catalogEntry?.upstream_model ?? undefined,
@@ -1179,7 +1241,8 @@ export const createExpressRoutes = async (
               // shell dropped by saveChat, and must not light up the list.
               if (responseMessage?.parts?.length) {
                 await markSessionAnswered(db, headers.session as string, responseMessage.parts.some(isPendingApprovalToolPart));
-                if (adoptionSession) {
+                // Sidekick sessions are not adoption of the platform's agents.
+                if (adoptionSession && !isSidekickAgentId(agent.id)) {
                   void recordAdoptionDay(db, {
                     user, session: adoptionSession, agent: agent.id, guest: isGuestTurn,
                     failed: streamFailed || isAborted, request: message, answer: responseMessage,
@@ -1291,10 +1354,11 @@ export const createExpressRoutes = async (
             : JSON.stringify(req.body.customInstructions)
           : "";
 
-        const baseInstructions = withGlossary(
+        const glossaryInstructions = withGlossary(
           customInstructions ? `${agent.instructions}\n\n${customInstructions}` : agent.instructions,
           agent.tools,
         );
+        const baseInstructions = sidekickPrompt ? `${glossaryInstructions}\n\n${sidekickPrompt}` : glossaryInstructions;
         // The agent is told which structure its answer will be put into, so it
         // gathers and states what every field needs.
         const instructions = outputSchema
@@ -1341,6 +1405,7 @@ export const createExpressRoutes = async (
             toolConfigs: agent.tools,
             contextWindow,
             disabledTools,
+            sidekickContext,
             statistics: {
               label: agent.name,
               trigger: "agent",
@@ -1433,6 +1498,20 @@ export const createExpressRoutes = async (
         return;
       }
       const user = authenticationResult.user;
+      // Same Sidekick rule as the run route (access and model).
+      const sidekickGate = sidekickRunGate({
+        agentId: agent.id,
+        user,
+        publicSurface: isPublicSurface(req),
+        overrideModelId: req.headers["x-exulu-model-override"] as string | undefined,
+        recommendedModel: isSidekickAgentId(agent.id)
+          ? ((await resolveSidekickSettings(config)).recommendedModel ?? undefined)
+          : undefined,
+      });
+      if (!sidekickGate.ok) {
+        res.status(sidekickGate.status).json({ detail: sidekickGate.detail });
+        return;
+      }
       if (isExternalUser(user)) {
         if (externalRateLimitExceeded(String(user.id))) {
           res.status(429).json({ message: "Too many requests. Try again later." });
@@ -1455,12 +1534,17 @@ export const createExpressRoutes = async (
         res.status(401).json({ message: "You don't have access to this session." });
         return;
       }
+      const sidekickSession = sidekickSessionGate({ agentId: agent.id, sessionAgentId: sessionRow.agent, hasSession: true });
+      if (!sidekickSession.ok) {
+        res.status(sidekickSession.status).json({ detail: sidekickSession.detail });
+        return;
+      }
       if (isStreamActive(sessionID)) {
         res.status(409).json({ message: "A response is still streaming for this session — try again when it finishes." });
         return;
       }
       const overrideModelId = req.headers["x-exulu-model-override"] as string | undefined;
-      const modelId = overrideModelId ?? agent.model;
+      const modelId = sidekickGate.modelId ?? overrideModelId ?? agent.model;
       if (!modelId) {
         res.status(400).json({ message: `Agent ${agent.name} (${agent.id}) has no model configured.` });
         return;

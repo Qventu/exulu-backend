@@ -41,6 +41,27 @@ describe("sanitizeAuthPayloadsInUiMessages", () => {
     expect((out[0] as any).parts[0].output).toEqual({ result: SCRUBBED_OAUTH_TEXT });
   });
 
+  it("keeps a typed list that carries a Connect address and removes only the address", () => {
+    const part = {
+      ...credentialPart,
+      output: { type: "sidekick_connector_tools", tools: [{ name: "find", fingerprint: "fp-1" }], oauth: { authorizationUrl: "https://x/auth" } },
+    };
+    const input = messages([part]);
+    const out = sanitizeAuthPayloadsInUiMessages(input);
+    expect((out[0] as any).parts[0].output).toEqual({ type: "sidekick_connector_tools", tools: [{ name: "find", fingerprint: "fp-1" }] });
+    expect(JSON.stringify(out)).not.toContain("https://x/auth");
+    expect((input[0] as any).parts[0].output.oauth).toBeDefined();
+  });
+
+  it("falls back to the scrub text when the address is repeated elsewhere in a typed output", () => {
+    const part = {
+      ...credentialPart,
+      output: { type: "x_tools", result: "open https://x/auth now", oauth: { authorizationUrl: "https://x/auth" } },
+    };
+    const out = sanitizeAuthPayloadsInUiMessages(messages([part]));
+    expect((out[0] as any).parts[0].output).toEqual({ result: SCRUBBED_OAUTH_TEXT });
+  });
+
   it("leaves normal tool outputs and non-assistant messages alone (same references)", () => {
     const normalPart = { ...credentialPart, output: { result: "[]" } };
     const userMessage = { id: "u1", role: "user", parts: [{ type: "text", text: "hi" }] };

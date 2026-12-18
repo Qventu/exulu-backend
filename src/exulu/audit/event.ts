@@ -11,6 +11,8 @@ export type AuditClient = {
 export const AUDIT_EVENT_TYPES = {
   TOOL_CALL: "tool.call",
   SKILL_SANDBOX_CREATED: "skill.sandbox.created",
+  SKILL_REQUEST_SENT: "skill.request.sent",
+  CONNECTOR_CALL: "connector.call",
 } as const;
 
 export type AuditEvent = {
@@ -77,4 +79,61 @@ export type AuditSkillSandboxInput = {
   strippedSecretCount: number;
   degradedSandbox: boolean;
   client?: AuditClient;
+};
+
+// Context handed to the skill-request emitter (see emitters/skill-request.ts).
+// Deliberately closed: no header, query string, body, input or answer text.
+export type AuditSkillRequestInput = {
+  skill: { id: string; name: string; version: number };
+  action: string;
+  method: string;
+  host: string;
+  /** The path only: never the query string. */
+  path: string;
+  /** The HTTP status the service answered; absent when the call did not get an answer. */
+  httpStatus?: number;
+  /**
+   * Set when the call was refused or failed; the reason code only, never message text.
+   * Refused before sending: "changed" (the definition differs from the turn's), "no_approver"
+   * (a changing action where nobody can approve it), "unavailable" (the skill's actions could
+   * not be read again, or no file storage), "changes_data" (a test call of a changing action).
+   */
+  reason?:
+    | "waiting"
+    | "missing_key"
+    | "blocked"
+    | "bad_input"
+    | "failed"
+    | "changed"
+    | "no_approver"
+    | "unavailable"
+    | "changes_data";
+  durationMs: number;
+  userId?: unknown;
+  agentId?: string;
+};
+
+// Context handed to the connector-call emitter (see emitters/connector-call.ts).
+// Deliberately closed: no input, no answer text, no token, no address.
+export type AuditConnectorCallInput = {
+  connector: { id: string; name: string };
+  /** The server's own tool name. */
+  tool: string;
+  changesData: boolean;
+  /** One code per call; never message text. */
+  outcome:
+    | "ok"
+    | "server_error"
+    | "not_connected"
+    | "signed_out"
+    | "forbidden"
+    | "changed"
+    | "unavailable"
+    | "no_approver"
+    | "no_user"
+    | "host_not_approved"
+    | "failed";
+  durationMs: number;
+  userId?: unknown;
+  agentId?: string;
 };

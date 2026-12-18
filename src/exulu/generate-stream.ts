@@ -1,4 +1,5 @@
 import type { User } from "@EXULU_TYPES/models/user";
+import type { SidekickContext } from "@EE/sidekick/agent-changes";
 import { OPTIMIZATION_OFF, type ResolvedOptimization } from "@EE/session-optimization/resolve";
 import { classifyFilePart } from "./file-part";
 import { dropEmptyMessages } from "./stored-messages";
@@ -41,7 +42,9 @@ import { sliceHistoryAtCheckpoint, deriveContextBudget, contextOccupancy, Contex
 import { guardExtractedFileText } from "./tool-output-offload";
 import { extractDocument } from "./attachment-text";
 import { credentialGuardrailBlock } from "./auth/guardrail";
-import { APPROVAL_GUARDRAIL, CONTEXT_CITATION_BLOCK, WEB_CITATION_BLOCK, buildSessionFilesIntro, buildSkillsBlock, buildSystemPrompt } from "./system-prompt";
+import { APPROVAL_GUARDRAIL, CONTEXT_CITATION_BLOCK, WEB_CITATION_BLOCK, agentHasFileTools, buildSessionFilesIntro, buildSystemPrompt, skillsBlockFor } from "./system-prompt";
+import { loadTurnRequestActions } from "@EE/invoke-skills/skill-actions/load";
+import { effectiveChangingActions, RUN_SKILL_ACTION_TOOL_ID, type ChangingActions } from "@EE/invoke-skills/skill-actions/tool";
 import { attachTurnContext, buildTurnContext, withTurnContext } from "./turn-context";
 import { convertExuluToolsToAiSdkTools } from "@SRC/templates/tools/convert-exulu-tools-to-ai-sdk-tools.ts";
 import type { Request } from "express";
@@ -50,6 +53,7 @@ import { resolveRetrievalCallBudget, finalAnswerGuard, resolveTurnStepBudget, re
 import { resolveProviderOptions } from "./resolve-reasoning-effort";
 import { onChatStreamError } from "./stream-error";
 import { sanitizeToolName } from "@SRC/utils/sanitize-tool-name";
+import { refuseNewAddressesWithoutAsking } from "@SRC/templates/tools/read-web-page-unattended";
 import { imageAttachmentGuard } from "./tool-image-attachments";
 import type { ExuluStatisticParams } from "@EXULU_TYPES/statistics.ts";
 import { updateStatistic } from "./statistics.ts";
@@ -61,7 +65,7 @@ import { isPublicSurface } from "./public-surface";
 import { previousUserTexts } from "./memory/recall-query";
 import { responseLanguageInstruction } from "./response-language";
 import { collectMemoryDecisions } from "./memory/decisions";
-import { collectSkillDecisions } from "./skills/decisions";
+import { collectIntegrationReviews, collectSkillDecisions } from "./skills/decisions";
 import { parseSkillAuthorConfig, SKILL_AUTHOR_PROMPT } from "../templates/tools/skill-author-config";
 import type { RecallCollector } from "./memory/recall-collector";
 import { recordMemoryUsage } from "./memory/usage";
@@ -303,6 +307,7 @@ export const generateSync = async ({
     onTokenUsage,
     contextWindow,
     disabledTools,
+    sidekickContext,
 }: {
     prompt?: string;
     user?: User;
@@ -324,6 +329,8 @@ export const generateSync = async ({
     onTokenUsage?: (usage: { inputTokens: number; outputTokens: number }) => Promise<void> | void;
     contextWindow?: number;
     disabledTools?: string[];
+    /** Sidekick turns only: where the user is in the app. */
+    sidekickContext?: SidekickContext;
     // todo get rid of any
 }): Promise<any> => {
 
@@ -461,7 +468,9 @@ export const generateSync = async ({
     // Convert BEFORE deciding citation instructions: convert injects tools
     // (project-scoped agentic search, memory, session items) into currentTools,
     // and the citation gate must see them (design spec §7.1).
-    const tools = await convertExuluToolsToAiSdkTools(
+    // Nobody can answer an approval card in this path (channel message, non-streaming API,
+    // agent called as a tool): the page reader refuses a new address in words instead.
+    const tools = refuseNewAddressesWithoutAsking(await convertExuluToolsToAiSdkTools(
         currentTools,
         currentSkills,
         approvedTools,
@@ -484,7 +493,10 @@ export const generateSync = async ({
         undefined,
         undefined, // routineHandleFactory: the sync path is never part of a routine run
         resolvedProject,
-    );
+        undefined,
+        undefined,
+        sidekickContext,
+    ));
 
     // The retrieval budget matches tool calls by their REGISTERED key
     // (sanitized name of the post-conversion entry) — resolve after convert.
@@ -796,6 +808,9 @@ export const generateStream = async ({
     modelProvider,
     modelUpstream,
     optimization = OPTIMIZATION_OFF,
+    sidekickContext,
+    changingActions,
+    canAnswerCards = false,
 }: {
     user?: User;
     session?: string;
@@ -827,6 +842,21 @@ export const generateStream = async ({
     modelUpstream?: string;
     /** The turn's resolved session optimization (chat route only); defaults to off. */
     optimization?: ResolvedOptimization;
+    /** Sidekick turns only: where the user is in the app. */
+    sidekickContext?: SidekickContext;
+    /**
+     * Who may let a skill request action that changes data run this turn (ChangingActions
+     * in skill-actions/tool.ts). Chosen by the caller: the streaming chat route and a
+     * queued routine run that respects approvals pass "ask", a routine set to approve its
+     * tools automatically passes "auto"; anything not passed is "refuse".
+     */
+    changingActions?: ChangingActions;
+    /**
+     * A person is looking at this turn and can press a Connect button: set by the interactive
+     * chat route only. Worker runs (evals, routines) leave it unset (false), so a connector tool
+     * without a connection refuses in words instead of pointing at a card nobody sees.
+     */
+    canAnswerCards?: boolean;
 }): Promise<{
     stream: ReturnType<typeof streamText>;
     originalMessages: UIMessage[];
@@ -979,7 +1009,12 @@ export const generateStream = async ({
     // Citation gate is evaluated AFTER convert (below), once convert has had
     // a chance to inject project-scoped tools into currentTools (spec §7.1).
 
-    const skillsBlock = currentSkills?.length ? buildSkillsBlock(currentSkills) : undefined;
+    // Read once for the converter (the run_skill_action tool) and the skills block below.
+    const turnRequestActions = await loadTurnRequestActions(
+        currentSkills,
+        exuluConfig,
+        disabledTools?.includes(RUN_SKILL_ACTION_TOOL_ID) ?? false,
+    );
 
     const sessionFilesIntro = buildSessionFilesIntro(
         sessionFilesScopeSentence(resolvedProject, canRegisterSaveToProject({ sessionID: session, exuluConfig, project: resolvedProject, req, user, disabled: disabledTools })),
@@ -1007,6 +1042,7 @@ export const generateStream = async ({
 
     const memoryDecisions = collectMemoryDecisions(messages);
     const skillDecisions = collectSkillDecisions(messages);
+    const integrationReviews = collectIntegrationReviews(messages);
     // The `routine` object tools receive when this turn is part of a routine
     // run — the worker's run, or a person continuing that run's session.
     const routineHandleFactory =
@@ -1050,8 +1086,25 @@ export const generateStream = async ({
             onUtilityCalls: (n) => ledger.addCalls(n),
             retrievalCapTokens: optimization.enabled && optimization.measures.search_result_cap_enabled ? optimization.measures.search_result_cap_tokens : undefined,
         },
+        sidekickContext,
+        changingActions,
+        turnRequestActions.actions,
+        integrationReviews,
+        // Only the interactive chat route shows a Connect button; worker runs and generateSync pass false.
+        canAnswerCards === true,
     )
     console.log("[EXULU] Converted tools", Object.keys(tools));
+
+    // Decided after convert: only then is it known whether the agent has file tools
+    // (a sandbox) and whether run_skill_action was registered.
+    const skillsBlock = skillsBlockFor({
+        skills: currentSkills ?? [],
+        hasFileTools: agentHasFileTools(tools),
+        requestActions: RUN_SKILL_ACTION_TOOL_ID in tools ? turnRequestActions.actions : {},
+        actionsUnavailable: turnRequestActions.unreadable.length > 0,
+        // The same mode the converter gave run_skill_action, so the prompt says what it does.
+        changingActions: effectiveChangingActions(changingActions, req as any, user),
+    });
 
     // Citation gate: evaluated AFTER convert so injected tools are visible.
     const includesContextSearchTool = currentTools?.some(

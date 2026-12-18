@@ -5,6 +5,7 @@ import { updateStatistic } from "@SRC/exulu/statistics";
 import type { ExuluAgentToolConfig } from "@EXULU_TYPES/models/exulu-agent-tool-config";
 import { buildToolArtifactsFor } from "./tool-artifacts";
 import { postgresClient } from "@SRC/postgres/client";
+import { treatAsGuest } from "@SRC/exulu/public-surface";
 import CryptoJS from "crypto-js";
 import type { User } from "@EXULU_TYPES/models/user";
 import type { ExuluConfig } from "@SRC/exulu/app";
@@ -12,7 +13,7 @@ import type { LanguageModel, Tool } from "ai";
 import type { ExuluAgent } from "@EXULU_TYPES/models/agent";
 import { createSessionItemsRetrievalTool } from "./session-items-retrieval-tool";
 import { automaticWebSearch } from "./web-search-policy";
-import { needsApprovalForCall } from "@SRC/exulu/approval-revalidation";
+import { answeredApprovalToolCallIds, needsApprovalForCall } from "@SRC/exulu/approval-revalidation";
 import { createAgenticRetrievalTool } from "@EE/agentic-retrieval/pipeline/index";
 import {
   buildProjectKbProfileDefaults,
@@ -30,14 +31,29 @@ import { createTurnProject } from "@SRC/exulu/turn-project";
 import { createCreateProjectTool } from "./create-project-tool";
 import { createSaveToProjectTool } from "./save-to-project-tool";
 import { collectSkillAuthorTools } from "./skill-author-tools";
+import { collectSidekickTools } from "@EE/sidekick/agent";
+import type { SidekickContext } from "@EE/sidekick/agent-changes";
 import { parseKbEditorConfig } from "./kb-editor-config";
-import { loadSkillActions } from "@EE/invoke-skills/skill-actions/load";
 import {
+  loadSkillActions,
+  loadTurnRequestActions,
+  s3SkillFileStore,
+  type LoadedRequestActions,
+} from "@EE/invoke-skills/skill-actions/load";
+import type { SkillRequestAuditEvent } from "@EE/invoke-skills/skill-actions/request-sender";
+import { buildSkillRequestEvent } from "@SRC/exulu/audit/emitters/skill-request";
+import { buildConnectorCallEvent } from "@SRC/exulu/audit/emitters/connector-call";
+import { CONNECTOR_TOOL_CATEGORY, createConnectorTools } from "@EE/connectors/turn-tools";
+import { CONNECTOR_TOOL_TYPE } from "@EE/connectors/types";
+import {
+  createFreshRequestSender,
   createRunSkillActionTool,
+  type ChangingActions,
   deriveConnectedContextIds,
+  effectiveChangingActions,
   RUN_SKILL_ACTION_TOOL_ID,
 } from "@EE/invoke-skills/skill-actions/tool";
-import type { SkillDecision } from "@SRC/exulu/skills/decisions";
+import type { CardDecision, SkillDecision } from "@SRC/exulu/skills/decisions";
 import type { VectorSearchChunkResult } from "@SRC/graphql/resolvers/vector-search";
 import type { ExuluSkill } from "@EXULU_TYPES/skill";
 import { createSessionSandbox } from "@EE/invoke-skills/create-sandbox";
@@ -84,6 +100,13 @@ export type RetrievalHooks = {
   onUtilityCalls?: (count: number) => void;
 };
 
+/**
+ * One answer to "can this tool return a sign-in (Connect or credential) output?", used both
+ * where the converter attaches `toModelOutput` and inside `buildToolModelOutput`.
+ */
+export const canReturnSignInOutput = (tool: Pick<ExuluTool, "id" | "category" | "authentication">): boolean =>
+  !!tool.authentication || tool.category === CONNECTOR_TOOL_CATEGORY || tool.id.startsWith("sidekick_connector_");
+
 export const buildToolModelOutput = (tool: ExuluTool, hooks?: RetrievalHooks) => {
   // The retrieval builder is synchronous, so the id set just before it runs is the id it reports for.
   let currentCallId = "";
@@ -95,7 +118,9 @@ export const buildToolModelOutput = (tool: ExuluTool, hooks?: RetrievalHooks) =>
           capTokens: hooks?.retrievalCapTokens,
         })
       : undefined;
-  const auth = tool.authentication ? buildAuthToolModelOutput(tool) : undefined;
+  // Connector tools have no `authentication` config, but their connect output has the same shape
+  // ({ result, oauth: { authorizationUrl } }) and the model must not see the address either.
+  const auth = canReturnSignInOutput(tool) ? buildAuthToolModelOutput(tool) : undefined;
   return (arg: { toolCallId: string; input: unknown; output: any }) => {
     currentCallId = arg.toolCallId;
     if (auth) {
@@ -128,9 +153,15 @@ export const OUTPUT_OFFLOAD_EXEMPT_TOOL_IDS = new Set(["agentic_context_search"]
 
 
 
+/**
+ * Resolves each config row's `value`. Works on copies and returns them: the
+ * entry it is given may be shared (a code agent's tools live for the whole
+ * process), and a decrypted secret written onto it would outlive the call.
+ */
 export const hydrateVariables = async (tool: ExuluAgentToolConfig): Promise<ExuluAgentToolConfig> => {
   const { db } = await postgresClient();
-  const promises = tool.config.map(async (toolConfig) => {
+  const promises = tool.config.map(async (row) => {
+    const toolConfig = { ...row };
     if (!toolConfig.variable) {
       return toolConfig;
     }
@@ -189,8 +220,26 @@ export const hydrateVariables = async (tool: ExuluAgentToolConfig): Promise<Exul
 
     return toolConfig;
   });
-  await Promise.all(promises);
-  return tool;
+  return { ...tool, config: await Promise.all(promises) };
+};
+
+/**
+ * Whether an approval tool's rule covers this call. A tool with
+ * `needsApprovalOnlyWhen` asks only for the calls that check names; a call whose
+ * approval was already answered always counts, because the SDK asks again
+ * before it runs an approved call and reads "no approval needed" as a denial
+ * (approval-revalidation.ts). The conversation may have grown in between (a
+ * search in the same step can make the address known), so the check alone
+ * could change its answer.
+ */
+export const approvalApplies = async (
+  tool: Pick<ExuluTool, "needsApprovalOnlyWhen">,
+  input: unknown,
+  opts: { toolCallId: string; messages: unknown[] },
+): Promise<boolean> => {
+  if (!tool.needsApprovalOnlyWhen) return true;
+  if (answeredApprovalToolCallIds(opts.messages as any).has(opts.toolCallId)) return true;
+  return (await tool.needsApprovalOnlyWhen(input, opts)) === true;
 };
 
 export const convertExuluToolsToAiSdkTools = async (
@@ -231,6 +280,27 @@ export const convertExuluToolsToAiSdkTools = async (
   inRoutineRun?: boolean,
   /** Chat stream only: lets the turn's savings ledger hear about slimmed search results. */
   hooks?: RetrievalHooks,
+  /** Sidekick turns only: where the user is in the app (ee/sidekick/context.ts). */
+  sidekickContext?: SidekickContext,
+  /**
+   * Who may let a skill request action that changes data run this turn, chosen by the
+   * caller (ChangingActions in skill-actions/tool.ts); absent = "refuse". "ask" from a
+   * guest request or without a user is still "refuse": nobody there can approve.
+   */
+  changingActions?: ChangingActions,
+  /**
+   * The turn's skill request actions, when the caller already loaded them (generate-stream
+   * also lists them in the prompt). Omit to have them loaded here.
+   */
+  requestActions?: LoadedRequestActions,
+  /** Approved Sidekick decide cards → what each card showed of a skill's request actions, keyed by toolCallId. */
+  integrationReviews?: Map<string, CardDecision>,
+  /**
+   * A person is looking at this turn and can press a Connect button: the streaming chat only,
+   * outside routine runs. Absent = false: a connector tool without a connection then refuses in
+   * words (channels, the non-streaming API, agents called as tools, routines, direct calls).
+   */
+  canAnswerCards?: boolean,
 ): Promise<Record<string, Tool>> => {
   if (!currentTools) return {};
 
@@ -359,6 +429,12 @@ export const convertExuluToolsToAiSdkTools = async (
   for (const skillTool of collectSkillAuthorTools(agent)) {
     if (!disabled.has(skillTool.id)) {
       currentTools.push(skillTool);
+    }
+  }
+  // The Sidekick's own tools (read, playbook, agent create/update); none for any other agent.
+  for (const sidekickTool of collectSidekickTools(agent, { approvedTools, context: sidekickContext, user, config: exuluConfig })) {
+    if (!disabled.has(sidekickTool.id)) {
+      currentTools.push(sidekickTool);
     }
   }
 
@@ -508,26 +584,46 @@ export const convertExuluToolsToAiSdkTools = async (
     }
   }
 
-  // Skill actions (actions.yaml): one run_skill_action tool, only with a sandbox
-  // and at least one enabled skill whose downloaded version declares actions (or
-  // ships a broken actions.yaml worth telling the agent about). Pushed into currentTools, so
-  // it passes the approval, guard and audit wrapper below like every tool.
-  if (sharedSessionSandbox && !disabled.has(RUN_SKILL_ACTION_TOOL_ID)) {
-    // From the declarations pinned at download time, never from the session copy the agent can write.
-    const loadedActions = loadSkillActions(
-      sharedSessionSandbox.sessionDir,
-      currentSkills ?? [],
-      sharedSessionSandbox.skillActions,
+  // Skill actions (actions.yaml): one run_skill_action tool. Script actions need the
+  // sandbox and come from the declarations pinned at download time (never from the
+  // session copy the agent can write); a broken pinned actions.yaml is worth telling
+  // the agent about. Request actions are read from storage and sent by the backend,
+  // so they are offered with or without a sandbox. Pushed into currentTools, so the
+  // tool passes the approval, guard and audit wrapper below like every tool.
+  if (!disabled.has(RUN_SKILL_ACTION_TOOL_ID)) {
+    const loadedActions = sharedSessionSandbox
+      ? loadSkillActions(sharedSessionSandbox.sessionDir, currentSkills ?? [], sharedSessionSandbox.skillActions)
+      : { bySkill: {}, problems: [] };
+    const turnRequestActions =
+      requestActions ?? (await loadTurnRequestActions(currentSkills, exuluConfig, false)).actions;
+    const hasScriptActions = Object.values(loadedActions.bySkill).some((s) =>
+      Object.values(s.actions).some((a) => a.kind === "run"),
     );
-    const hasActions = Object.values(loadedActions.bySkill).some((s) => Object.keys(s.actions).length > 0);
-    if (hasActions || loadedActions.problems.length > 0) {
+    const hasRequestActions = Object.keys(turnRequestActions).length > 0;
+    if (hasScriptActions || hasRequestActions || loadedActions.problems.length > 0) {
       const contextIds = contexts.map((c) => c.id);
       const editor = parseKbEditorConfig(agent?.tools as any);
-      const sandbox = sharedSessionSandbox;
+      const auditLogger = getAuditLogger(exuluConfig ?? {});
+      // Gated like the tool-call audit of this tool.
+      const audit = auditLogger.shouldAuditTool(RUN_SKILL_ACTION_TOOL_ID)
+        ? (event: SkillRequestAuditEvent) => auditLogger.record(buildSkillRequestEvent(event))
+        : undefined;
       currentTools.push(
         createRunSkillActionTool({
-          handle: sandbox,
+          handle: sharedSessionSandbox,
           loaded: loadedActions,
+          requestActions: turnRequestActions,
+          // Re-reads the skill row and its declaration right before each send.
+          sendRequest: createFreshRequestSender({
+            getDb: async () => (await postgresClient()).db,
+            store: exuluConfig?.fileUploads ? s3SkillFileStore(exuluConfig) : undefined,
+            agent: agent ? { id: agent.id, name: agent.name } : undefined,
+            audit,
+          }),
+          changingActions: effectiveChangingActions(changingActions, req as any, user),
+          // A changing call refused before the sender (no approver) is audited like a sent one.
+          audit,
+          agent: agent ? { id: agent.id, name: agent.name } : undefined,
           contexts,
           connectedContextIds: deriveConnectedContextIds({
             contextIds,
@@ -550,6 +646,51 @@ export const convertExuluToolsToAiSdkTools = async (
           resultCharLimit: toolOutputCharLimit,
         }),
       );
+    }
+  }
+
+  // Connector tools: the reviewed tools of every connector row in agent.tools, per person. Guests
+  // (the rule request actions use) get none. Pushed into currentTools, so they pass the approval,
+  // guard and audit wrapper below like every tool.
+  if (
+    agent &&
+    user &&
+    !treatAsGuest(req as any, user) &&
+    Array.isArray(agent.tools) &&
+    (agent.tools as Array<{ type?: string }>).some((t) => t?.type === CONNECTOR_TOOL_TYPE)
+  ) {
+    const auditLogger = getAuditLogger(exuluConfig ?? {});
+    const connectorTools = await createConnectorTools({
+      db: (await postgresClient()).db,
+      agent: { id: agent.id, name: agent.name, tools: agent.tools },
+      user,
+      changing: effectiveChangingActions(changingActions, req as any, user),
+      canAnswerCards: canAnswerCards === true && !inRoutineRun,
+      inRoutine: inRoutineRun === true,
+      guest: false,
+      // Gated like the tool-call audit of the tool itself.
+      audit: (event) => {
+        if (auditLogger.shouldAuditTool(event.toolId)) auditLogger.record(buildConnectorCallEvent(event));
+      },
+    });
+    // A platform tool always wins a name: a connector tool whose id or name is already taken in this
+    // turn (or is an id the converter special-cases) is not offered. First connector wins as well.
+    const taken = new Set<string>(["agentic_context_search", "readFile", "writeFile", "bash", RUN_SKILL_ACTION_TOOL_ID]);
+    for (const t of [...(currentTools ?? []), ...(allExuluTools ?? [])]) {
+      taken.add(t.id);
+      taken.add(t.name);
+      taken.add(sanitizeToolName(t.name));
+    }
+    for (const c of configs ?? []) taken.add(c.id);
+    for (const tool of connectorTools) {
+      if (disabled.has(tool.id)) continue;
+      const names = [tool.id, tool.name, sanitizeToolName(tool.name)];
+      if (names.some((n) => taken.has(n)) || isMemoryToolId(tool.id)) {
+        console.warn(`[EXULU] Connector tool "${tool.id}" not offered: the name is already used by another tool.`);
+        continue;
+      }
+      names.forEach((n) => taken.add(n));
+      currentTools.push(tool);
     }
   }
 
@@ -666,19 +807,19 @@ export const convertExuluToolsToAiSdkTools = async (
             ? (input: unknown, opts: { toolCallId: string; messages: unknown[] }) => cur.needsApprovalFn!(input, opts)
             : isMemoryToolId(cur.id)
               ? true
-              : (input: unknown, opts: { toolCallId: string; messages: unknown[] }) =>
+              : async (input: unknown, opts: { toolCallId: string; messages: unknown[] }) =>
                   needsApprovalForCall({
                     toolCallId: opts.toolCallId,
                     messages: opts.messages,
                     // alwaysAskWhen only removes the "allowed for this chat" shortcut for
                     // that call; an answered approval still reads as true, so no denial loop.
                     approvedForSession: approvedForSession && !cur.alwaysAskWhen?.(input),
-                    requiresApproval: !!cur.needsApproval,
+                    requiresApproval: !!cur.needsApproval && (await approvalApplies(cur, input, opts)),
                   }),
           // Auth-wrapped tools: the model sees scrub text instead of the
           // credentialRequest/oauth payload; the UI stream keeps the raw
           // output (spec 2026-07-22 §1.2).
-          ...(cur.authentication || cur.id === "agentic_context_search"
+          ...(canReturnSignInOutput(cur) || cur.id === "agentic_context_search"
             ? { toModelOutput: buildToolModelOutput(cur, hooks) }
             : {}),
           async *execute(inputs: any, options: any) {
@@ -728,6 +869,8 @@ export const convertExuluToolsToAiSdkTools = async (
                 memory: memoryItems,
                 memoryDecision: memoryDecisions?.get(options?.toolCallId ?? ""),
                 skillDecision: skillDecisions?.get(options?.toolCallId ?? ""),
+                // Like the decisions above: set after the input, from the approval only.
+                integrationReview: integrationReviews?.get(options?.toolCallId ?? ""),
                 req: req,
                 // Convert config to object format if a config object
                 // is available, after we added the .value property
@@ -754,7 +897,9 @@ export const convertExuluToolsToAiSdkTools = async (
                 // Present only inside a routine run: routine.runs.current.update({ status }).
                 routine: routineHandleFactory?.({ kind: "tool", id: cur.id }),
               },
-              options,
+              // `modelInput` is the model's own validated input, before platform values were merged
+              // into the first argument. Set here, after `options`, so nothing can pre-set it.
+              { ...options, modelInput: inputs },
             );
 
             // @daniel.jost 

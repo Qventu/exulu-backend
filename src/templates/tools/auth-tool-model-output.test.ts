@@ -1,4 +1,5 @@
 import { buildAuthToolModelOutput } from "./auth-tool-model-output";
+import { buildToolModelOutput } from "./convert-exulu-tools-to-ai-sdk-tools";
 
 const credentialTool = {
   authentication: {
@@ -51,6 +52,42 @@ describe("buildAuthToolModelOutput", () => {
     }) as { type: string; value: string };
     expect(result.type).toBe("text");
     expect(result.value).not.toContain("accounts.google.com");
+  });
+
+  const listWithConnect = {
+    type: "sidekick_connector_tools",
+    tools: [{ name: "find", fingerprint: "fp-1" }],
+    result: "1 tool in crm.",
+    oauth: { authorizationUrl: "https://auth.example.com/authorize?state=SECRET" },
+  };
+
+  it("keeps a list that carries a Connect address and removes only the address", () => {
+    const result = buildAuthToolModelOutput(oauthTool)({ toolCallId: "c1", input: {}, output: listWithConnect }) as { type: string; value: any };
+    expect(result.type).toBe("json");
+    expect(result.value.tools).toEqual([{ name: "find", fingerprint: "fp-1" }]);
+    expect(JSON.stringify(result)).not.toContain("auth.example.com");
+    expect(listWithConnect.oauth).toBeDefined();
+  });
+
+  it("applies the same scrub to the Sidekick connector tools in the current turn", () => {
+    const tool = { id: "sidekick_connector_tools", category: "sidekick" } as any;
+    const result = buildToolModelOutput(tool)({ toolCallId: "c1", input: {}, output: listWithConnect }) as { type: string; value: any };
+    expect(result.value.tools[0].fingerprint).toBe("fp-1");
+    expect(JSON.stringify(result)).not.toContain("auth.example.com");
+    const connectOnly = buildToolModelOutput(tool)({
+      toolCallId: "c2",
+      input: {},
+      output: { result: "go", oauth: { authorizationUrl: "https://auth.example.com/x" } },
+    }) as { type: string; value: any };
+    expect(connectOnly.type).toBe("text");
+    expect(JSON.stringify(connectOnly)).not.toContain("auth.example.com");
+  });
+
+  it("falls back to the scrub text when the address is repeated elsewhere in a typed output", () => {
+    const output = { type: "x_tools", result: "go to https://auth.example.com/authorize?state=SECRET", oauth: { authorizationUrl: "https://auth.example.com/authorize?state=SECRET" } };
+    const result = buildAuthToolModelOutput(oauthTool)({ toolCallId: "c1", input: {}, output }) as { type: string; value: string };
+    expect(result.type).toBe("text");
+    expect(result.value).not.toContain("auth.example.com");
   });
 
   it("passes normal outputs through as json (the AI SDK default)", () => {

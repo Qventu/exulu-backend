@@ -1,4 +1,6 @@
 import type { ExuluSkill } from "@EXULU_TYPES/skill";
+import { changingActionPhrase } from "@EE/invoke-skills/skill-actions/phrases";
+import type { LoadedRequestActions } from "@EE/invoke-skills/skill-actions/load";
 
 /**
  * The chat system prompt, built only from content that is stable across the turns of a
@@ -76,6 +78,77 @@ ${skillsList}
           formats require, so the file will not open in the target application.
         - When the user mentions a workflow or domain that matches a skill name or description,
           read that skill's SKILL.md instead of reasoning from scratch.
+      `;
+}
+
+/**
+ * The skills block for this turn. An agent with file tools (or without any request
+ * actions) gets the block above, unchanged. An agent without file tools cannot read
+ * a skill's files, so it is told only what it can do: run the skills' request actions
+ * with run_skill_action. Pass the request actions only when that tool is registered.
+ */
+export function skillsBlockFor(p: {
+    skills: Pick<ExuluSkill, "name" | "description">[];
+    hasFileTools: boolean;
+    requestActions: LoadedRequestActions;
+    /** Some skill's actions.yaml could not be read from storage this turn. */
+    actionsUnavailable?: boolean;
+    /** What an action that changes data does this turn (ChangingActions); absent = "refuse", as the tool. */
+    changingActions?: "ask" | "auto" | "refuse";
+}): string | undefined {
+    if (!p.skills.length) return undefined;
+    const block =
+        p.hasFileTools || Object.keys(p.requestActions).length === 0
+            ? buildSkillsBlock(p.skills)
+            : buildRequestActionsSkillsBlock(p.skills, p.requestActions, p.changingActions ?? "refuse");
+    return p.actionsUnavailable ? `${block}\n        ${SKILL_ACTIONS_UNAVAILABLE}\n      ` : block;
+}
+
+export const SKILL_ACTIONS_UNAVAILABLE = "The actions of your skills could not be loaded for this turn.";
+
+/** The agent can work with files: it has the sandbox's readFile or bash. */
+export function agentHasFileTools(tools: Record<string, unknown>): boolean {
+    return "readFile" in tools || "bash" in tools;
+}
+
+function buildRequestActionsSkillsBlock(
+    skills: Pick<ExuluSkill, "name" | "description">[],
+    requestActions: LoadedRequestActions,
+    changingActions: "ask" | "auto" | "refuse",
+): string {
+    const lines: string[] = [];
+    for (const skill of skills) {
+        if (!Object.hasOwn(requestActions, skill.name)) continue;
+        const description = (skill.description ?? "").trim();
+        lines.push(description ? `        - ${skill.name}: ${description}` : `        - ${skill.name}`);
+        for (const [name, action] of Object.entries(requestActions[skill.name]!.actions)) {
+            const inputs = Object.entries(action.inputs).map(([inputName, input]) => {
+                const optional = input.type === "text" && !input.required ? ", optional" : "";
+                const about = input.description ? `: ${input.description}` : "";
+                return `${inputName} (${input.type}${optional})${about}`;
+            });
+            const changes = action.request.changesData ? " (changes data)" : "";
+            const inputText = inputs.length ? ` Inputs: ${inputs.join("; ")}.` : "";
+            lines.push(`          - ${name}${changes}: ${action.description}${inputText}`);
+        }
+    }
+
+    return `
+        Skills are enabled for this session.
+
+        CRITICAL — Skills are NOT tools. You cannot invoke a skill by calling its name as a tool.
+        In this session you have no access to the skills' files. What you can do with a skill is
+        run its actions: call the run_skill_action tool with the skill's name, the action's name
+        and the action's inputs (all text), as listed below. An action sends one request to another
+        system and returns its answer. An action marked "(changes data)" changes data in that
+        system and ${changingActionPhrase(changingActions)}.
+
+        Available skills and their actions:
+${lines.join("\n")}
+
+        Match the user's request to an action by its description; the user does not always name
+        the skill. Report what the action answered; when it was refused or is waiting, say so
+        and why, in plain words.
       `;
 }
 

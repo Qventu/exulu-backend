@@ -1,7 +1,14 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { ACTION_INPUT_TYPES, ACTIONS_FILE, parseActionsYaml } from "@EE/invoke-skills/skill-actions/schema";
+import {
+  ACTION_INPUT_TYPES,
+  ACTIONS_FILE,
+  MAX_ACTIONS,
+  parseActionsYaml,
+  REQUEST_RESULT_DEFAULT_CHARS,
+  REQUEST_RESULT_MAX_CHARS,
+} from "@EE/invoke-skills/skill-actions/schema";
 import { readableContextFields } from "@SRC/templates/tools/context-read-tools";
 import { ARTIFACTS_BLOCK_HEADER } from "@EE/invoke-skills/artifact-filter";
 import {
@@ -30,6 +37,10 @@ test.each([
   "get_<context>_item",
 ])("the guide names %s", (term) => {
   expect(SKILL_AUTHORING_GUIDE).toContain(term);
+});
+
+test("the guide says a review applies only to what the approving card showed", () => {
+  expect(SKILL_AUTHORING_GUIDE).toContain("A review is applied only when the person approved on the card that showed the actions");
 });
 
 test("the example in the guide parses", () => {
@@ -116,4 +127,47 @@ test("the guide says the skill folder is read-only, with the degraded-mode limit
   expect(source).toContain("denyWrite: [skillsDirectory],");
   expect(source).toContain("await ensureRealDirectory(sessionDir, 'skills')");
   expect(source).toMatch(/if \(await landsInside\(sessionDir, file\.path, 'skills'\)\) \{\s*throw/);
+});
+
+test("the guide documents request actions and still says scripts have no network", () => {
+  for (const term of ["request", "{{input:", "{{key:", "changes_data", "result.max_chars", "result.fields", "https://"]) {
+    expect([term, SKILL_AUTHORING_GUIDE.includes(term)]).toEqual([term, true]);
+  }
+  expect(SKILL_AUTHORING_GUIDE).toContain("The sandbox is configured to allow no network access");
+  expect(SKILL_AUTHORING_GUIDE).toContain("scripts");
+  expect(SKILL_AUTHORING_GUIDE).toContain(`default ${REQUEST_RESULT_DEFAULT_CHARS}, maximum ${REQUEST_RESULT_MAX_CHARS}`);
+  expect(SKILL_AUTHORING_GUIDE).toContain(`at most ${MAX_ACTIONS}`);
+});
+
+test("the request example in the guide parses and shows a key, an input and a changing action", () => {
+  const fences = [...SKILL_AUTHORING_GUIDE.matchAll(/```yaml\n([\s\S]*?)```/g)].map((m) => m[1]!);
+  expect(fences).toHaveLength(2);
+  const parsed = parseActionsYaml(fences[1]!);
+  expect(parsed.ok).toBe(true);
+  if (!parsed.ok) return;
+  const requests = Object.values(parsed.actions).map((a) => (a.kind === "request" ? a.request : null));
+  expect(requests.every(Boolean)).toBe(true);
+  expect(requests.some((r) => r!.changesData === false)).toBe(true);
+  expect(requests.some((r) => r!.changesData === true)).toBe(true);
+  expect(fences[1]).toContain("{{key:");
+  expect(fences[1]).toContain("{{input:");
+});
+
+test("every yaml example in the guide parses and every input has a description", () => {
+  const fences = [...SKILL_AUTHORING_GUIDE.matchAll(/```yaml\n([\s\S]*?)```/g)].map((m) => m[1]!);
+  expect(fences.length).toBeGreaterThanOrEqual(2);
+  for (const yaml of fences) {
+    const parsed = parseActionsYaml(yaml);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) continue;
+    for (const action of Object.values(parsed.actions)) {
+      for (const [name, input] of Object.entries(action.inputs)) expect([name, !!input.description]).toEqual([name, true]);
+    }
+  }
+});
+
+test("the guide says what an agent without a sandbox sees, and no longer says a missing sandbox hides request actions", () => {
+  expect(SKILL_AUTHORING_GUIDE).toContain("An agent without a file sandbox is shown only the skill's description");
+  expect(SKILL_AUTHORING_GUIDE).toContain("changed while a conversation is running");
+  expect(SKILL_AUTHORING_GUIDE).not.toContain("the agent has no sandbox or the file is invalid");
 });

@@ -264,9 +264,10 @@ function documentReadability(output: unknown): Readability {
  * Important 7: it was the one arm with no inclusion test). Two shapes the
  * backend really records and the client cannot parse:
  *
- *  - `{ result: "Max retries exceeded for perplexity research for query." }`
- *    — a `result` string that is not JSON, returned after three
- *    rate-limited attempts;
+ *  - a `result` string that is not JSON (older runs recorded
+ *    `{ result: "Max retries exceeded for perplexity research for query." }`
+ *    after three rate-limited attempts; the provider now throws instead, but
+ *    stored outputs of that shape still exist);
  *  - an offloaded payload, because `internet_search` is **not** in
  *    `OUTPUT_OFFLOAD_EXEMPT_TOOL_IDS`.
  *

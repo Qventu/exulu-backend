@@ -9,6 +9,12 @@ jest.mock("./credential-store", () => ({
   },
 }));
 
+const mockConnectorGet = jest.fn();
+jest.mock("@SRC/postgres/client", () => ({ postgresClient: async () => ({ db: {} }) }));
+jest.mock("@EE/connectors/store", () => ({
+  connectorStore: { get: (...args: any[]) => mockConnectorGet(...args) },
+}));
+
 jest.mock("../../validators/requests", () => ({
   requestValidators: {
     authenticate: (...args: any[]) => mockAuthenticate(...args),
@@ -64,7 +70,20 @@ describe("handleCredentialList", () => {
     await handleCredentialList(mockReq(), res);
     expect(mockListByUser).toHaveBeenCalledWith(7);
     expect(res.statusCode).toBe(200);
-    expect(res.body).toEqual({ ok: true, credentials: stored });
+    expect(res.body).toEqual({ ok: true, credentials: [{ ...stored[0], label: "moco" }] });
+  });
+
+  it("labels connector rows with the connector name and leaves out rows of removed connectors", async () => {
+    mockAuthenticate.mockResolvedValue({ error: false, user: { id: 7 } });
+    const meta = { authType: "oauth", createdAt: new Date(0), updatedAt: new Date(0) };
+    mockListByUser.mockResolvedValue([
+      { provider: "connector:aaa", ...meta },
+      { provider: "connector:gone", ...meta },
+    ]);
+    mockConnectorGet.mockImplementation(async (_db: any, id: string) => (id === "aaa" ? { id: "aaa", name: "hubspot" } : null));
+    const res = mockRes();
+    await handleCredentialList(mockReq(), res);
+    expect(res.body).toEqual({ ok: true, credentials: [{ provider: "connector:aaa", ...meta, label: "hubspot" }] });
   });
 });
 

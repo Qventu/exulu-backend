@@ -1,4 +1,6 @@
 import type { ExuluTableDefinition } from "@EXULU_TYPES/exulu-table-definition";
+import { isProtectedConfigKey, SERVER_OWNED_FIELDS } from "@SRC/exulu/protected-config-keys";
+import { canWriteVariables } from "@SRC/exulu/variable-rights";
 import type { ExuluContext } from "@SRC/exulu/context";
 import { getChunksTableName, getTableName } from "@SRC/exulu/context";
 import { deleteChunks } from "@SRC/exulu/chunk-writes";
@@ -58,6 +60,7 @@ import {
   saveInstanceSetting,
 } from "@EE/session-optimization/settings";
 import { sessionOptimizationLicensed } from "@EE/session-optimization/licence";
+import { sidekickSessionWriteRefusal } from "@EE/sidekick/gates";
 import { markSessionSeenForViewer } from "./mark-session-seen";
 import { setChatPinned } from "../chat-pins";
 import { assertSuperAdminKeyGrants, newApiKeyCredentials } from "./create-api-key";
@@ -606,6 +609,12 @@ export function createMutations(
       if (!item) {
         throw new Error("Record not found");
       }
+      // A session naming the Sidekick needs someone who may use it (ee/sidekick/gates.ts).
+      const sidekickRefusal = sidekickSessionWriteRefusal({ table: tableNamePlural, agent: item.agent, user: context.user });
+      if (sidekickRefusal) throw new Error(sidekickRefusal);
+
+      // A copy starts without server-owned columns (skills.request_approvals): it must be reviewed afresh.
+      for (const field of SERVER_OWNED_FIELDS[tableNamePlural] ?? []) delete item[field];
 
       // For copied records we set the rights
       // mode to private and the created_by to
@@ -685,6 +694,13 @@ export function createMutations(
       const requestedFields = getRequestedFields(info);
       let { input } = args;
       guardMeetingFields(input, args.upsert);
+      // A session naming the Sidekick needs someone who may use it (ee/sidekick/gates.ts).
+      const sidekickRefusal = sidekickSessionWriteRefusal({ table: tableNamePlural, agent: input?.agent, user: context.user });
+      if (sidekickRefusal) throw new Error(sidekickRefusal);
+      // Same gate as the update path (validateWriteAccess): creating a variable needs the right.
+      if (tableNamePlural === "variables" && !canWriteVariables(context.user)) {
+        throw new Error("Access control error: no role found for current user or no access to entity type.");
+      }
       if (tableNamePlural === "agents" && input.tools !== undefined) {
         if (!context.user?.super_admin && context.user?.role?.agents !== "write") {
           throw new Error("Agent write access required to configure tools.");
@@ -840,6 +856,9 @@ export function createMutations(
     [`${tableNamePlural}UpdateOne`]: async (_, args, context, info) => {
       const { db, req } = context;
       let { where, input } = args;
+      // A session naming the Sidekick needs someone who may use it (ee/sidekick/gates.ts).
+      const sidekickRefusal = sidekickSessionWriteRefusal({ table: tableNamePlural, agent: input?.agent, user: context.user });
+      if (sidekickRefusal) throw new Error(sidekickRefusal);
       // As sent by the client, before RBAC / created_by are stripped below.
       const inputKeys = Object.keys(input ?? {});
       const inputAsSent = { ...(input ?? {}) };
@@ -1019,6 +1038,9 @@ export function createMutations(
     [`${tableNamePlural}UpdateOneById`]: async (_, args, context, info) => {
       const { db, req } = context;
       let { id, input } = args;
+      // A session naming the Sidekick needs someone who may use it (ee/sidekick/gates.ts).
+      const sidekickRefusal = sidekickSessionWriteRefusal({ table: tableNamePlural, agent: input?.agent, user: context.user });
+      if (sidekickRefusal) throw new Error(sidekickRefusal);
 
       // The companion server may edit content, never who may see or change a
       // row, nor its id. Refused loudly (not stripped) and before anything is
@@ -2069,6 +2091,68 @@ export function createMutations(
       (mutations as Record<string, any>)[key] = async (parent: any, args: any, context: any, info: any) => {
         if (context?.user?.super_admin !== true) {
           throw new Error(`${table.name.plural} rows may only be changed by super admins through this API.`);
+        }
+        return inner(parent, args, context, info);
+      };
+    }
+  }
+
+  // Server-owned columns (skills.request_approvals) are written by the review code only:
+  // whatever a client sends for them is dropped before the generated resolver runs.
+  const serverOwned = SERVER_OWNED_FIELDS[tableNamePlural] ?? [];
+  if (serverOwned.length > 0) {
+    for (const key of [`${tableNamePlural}CreateOne`, `${tableNamePlural}UpdateOne`, `${tableNamePlural}UpdateOneById`]) {
+      const inner = (mutations as Record<string, any>)[key];
+      if (!inner) continue;
+      (mutations as Record<string, any>)[key] = async (parent: any, args: any, context: any, info: any) => {
+        const input = args?.input && typeof args.input === "object" ? { ...args.input } : args?.input;
+        if (input) for (const field of serverOwned) delete input[field];
+        return inner(parent, { ...args, input }, context, info);
+      };
+    }
+  }
+
+  // platform_configurations rows under a protected key (PROTECTED_CONFIG_KEYS) change only
+  // by a super admin. Judged on the row as stored AND on the key the write would leave,
+  // so a rename can neither leave a protected key nor move another row into one.
+  if (tableNamePlural === "platform_configurations") {
+    const refuse = () => {
+      throw new Error("This setting can only be changed by super admins.");
+    };
+    /** Keys of every row a write can reach: by id, or ALL rows the filter matches (no filter = every row). */
+    const rowKeys = async (context: any, args: any): Promise<unknown[]> => {
+      const { db } = context;
+      if (args?.id !== undefined && args?.id !== null) {
+        const row = await db.from(tableNamePlural).where({ id: args.id }).first();
+        return [row?.config_key];
+      }
+      const rows = await applyFilters(db.from(tableNamePlural).select("config_key"), args?.where ?? [], table);
+      return (rows ?? []).map((r: any) => r?.config_key);
+    };
+    for (const key of [
+      `${tableNamePlural}CreateOne`,
+      `${tableNamePlural}CopyOneById`,
+      `${tableNamePlural}UpdateOne`,
+      `${tableNamePlural}UpdateOneById`,
+      `${tableNamePlural}RemoveOneById`,
+      `${tableNamePlural}RemoveOne`,
+    ]) {
+      const inner = (mutations as Record<string, any>)[key];
+      if (!inner) continue;
+      (mutations as Record<string, any>)[key] = async (parent: any, args: any, context: any, info: any) => {
+        if (context?.user?.super_admin !== true) {
+          if (isProtectedConfigKey(args?.input?.config_key)) refuse();
+          // A create has no stored row to judge: the input key above and the upsert check below are its guard.
+          if (!key.endsWith("CreateOne") && (await rowKeys(context, args)).some(isProtectedConfigKey)) refuse();
+          // An upsert lands on the row named by id or by key.
+          if (key.endsWith("CreateOne") && args?.upsert) {
+            const { db } = context;
+            const byId = args.input?.id ? await db.from(tableNamePlural).where({ id: args.input.id }).first() : undefined;
+            const byKey = args.input?.config_key
+              ? await db.from(tableNamePlural).where({ config_key: args.input.config_key }).first()
+              : undefined;
+            if (isProtectedConfigKey(byId?.config_key) || isProtectedConfigKey(byKey?.config_key)) refuse();
+          }
         }
         return inner(parent, args, context, info);
       };

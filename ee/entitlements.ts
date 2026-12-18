@@ -13,6 +13,7 @@ export const ENTITLEMENTS: {
     "claim-check": boolean,
     "channels": boolean,
     "session-optimization": boolean,
+    "sidekick": boolean,
 } = {
     "rbac": false,
     "advanced-markdown-chunker": false,
@@ -28,6 +29,7 @@ export const ENTITLEMENTS: {
     "claim-check": false,
     "channels": false,
     "session-optimization": false,
+    "sidekick": false,
 }
 
 export const checkLicense = () => {
@@ -55,6 +57,7 @@ export const checkLicense = () => {
             "claim-check": true,
             "channels": true,
             "session-optimization": true,
+            "sidekick": true,
         }
     }
 

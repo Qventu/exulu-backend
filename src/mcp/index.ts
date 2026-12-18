@@ -10,6 +10,7 @@ import { type Tracer } from "@opentelemetry/api";
 import { requestValidators } from "../validators/requests.ts";
 import { checkRecordAccess } from "@SRC/utils/check-record-access.ts";
 import { getEnabledTools } from "@SRC/utils/enabled-tools.ts";
+import { isSidekickAgentId } from "@EE/sidekick/access";
 import { resolveModel } from "@SRC/exulu/resolve-model.ts";
 import { isLiteLLMEnabled } from "@SRC/exulu/litellm/supervisor.ts";
 import { postgresClient } from "../postgres/client";
@@ -337,6 +338,14 @@ export class ExuluMCP {
       if (!req.params.agent) {
         res.status(400).json({
           error: "Bad Request: No agent ID provided",
+        });
+        return;
+      }
+
+      // The Sidekick answers people in the app only, never over MCP.
+      if (isSidekickAgentId(req.params.agent)) {
+        res.status(404).json({
+          error: "Agent not found",
         });
         return;
       }

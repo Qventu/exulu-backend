@@ -43,7 +43,8 @@ jest.mock("@SRC/templates/tools/convert-exulu-tools-to-ai-sdk-tools.ts", () => {
               : mockSearchResult === undefined
                 ? { ok: true }
                 : { result: mockSearchResult },
-          toModelOutput: buildToolModelOutput({ id: "agentic_context_search" }, args[args.length - 1]),
+          // `hooks` is the 24th positional parameter (index 23); sidekickContext follows it.
+          toModelOutput: buildToolModelOutput({ id: "agentic_context_search" }, args[23]),
         }),
       };
     },

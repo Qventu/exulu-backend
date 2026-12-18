@@ -18,6 +18,7 @@ import { registerChannelQueue } from "@SRC/exulu/channels/queue";
 import { todoTools } from "@SRC/templates/tools/todo/todo.ts";
 import { questionTools } from "@SRC/templates/tools/question/question.ts";
 import { perplexityTools } from "@SRC/templates/tools/perplexity.ts";
+import { readWebPageTools } from "@SRC/templates/tools/read-web-page.ts";
 import { emailTool } from "@SRC/templates/tools/email.ts";
 import { createImageGenerationWidgetTool } from "@SRC/templates/tools/image-generation.ts";
 import { parseImageGenerationModels } from "@SRC/exulu/litellm/parse-image-models.ts";
@@ -33,6 +34,11 @@ import type { ExuluAgent } from "@EXULU_TYPES/models/agent";
 import { exuluApp } from "./singleton";
 import { RBACResolver } from "../../../ee/rbac-resolver.ts";
 import { checkLicense } from "@EE/entitlements.ts";
+import { isSidekickLicensed } from "@EE/sidekick/access";
+import { buildSidekickAgent } from "@EE/sidekick/agent";
+import { resolveSidekickSettings } from "@EE/sidekick/settings";
+import { resolveCodeAgent } from "./code-agent";
+import { fileUploadsConfigured } from "@SRC/utils/file-uploads-configured";
 import { createWorkers } from "@EE/workers.ts";
 import { reportSystemDependencies } from "@SRC/exulu/system-dependencies.ts";
 import {
@@ -169,6 +175,16 @@ export type ExuluConfig = {
    * at use time instead. Recommended `true` in production deployments.
    */
   requireSystemDependencies?: boolean;
+  /** The built-in Sidekick (licence key `sidekick`). */
+  sidekick?: {
+    /** Preselected for a new Sidekick session; without it the user must choose a model. */
+    recommendedModel?: string;
+    /**
+     * The NAME of the vault variable holding the Perplexity API key for the
+     * Sidekick's web search. Without it the Sidekick has no web search.
+     */
+    internetSearchVariable?: string;
+  };
 };
 
 export class ExuluApp {
@@ -194,14 +210,12 @@ export class ExuluApp {
     evals,
     queues
   }: {
-    // mcps
     contexts?: Record<string, ExuluContext>;
     config: ExuluConfig;
     agents?: ExuluAgent[];
     evals?: ExuluEval[];
     tools?: ExuluTool[];
     queues?: Promise<ExuluQueueConfig>[]
-    // mcps?: ExuluMcpToolsClient[]
   }): Promise<ExuluApp> => {
     this._evals =
       redisServer.host?.length && redisServer.port?.length
@@ -221,20 +235,11 @@ export class ExuluApp {
     this.registry = new ContextRegistry(Object.values({ ...contexts, ...builtInContexts }));
 
     this._agents = [...(agents ?? [])];
+    if (isSidekickLicensed()) {
+      this._agents.push(buildSidekickAgent(config));
+    }
 
     this._config = config;
-
-    /* let mcpTools: ExuluTool[] = [];
-        if (mcps) {
-            const promises = mcps.map(async (mcp) => {
-                console.log('[EXULU] Loading MCP tools from: ' + mcp.name);
-                const response = await mcp.tools();
-                console.log('[EXULU] Adding MCP tools from: ' + mcp.name + ' tools: ' + response.map(x => x.name + " (" + x.id + ")").join(', '));
-                return response;
-            });
-            const responses = await Promise.all(promises);
-            mcpTools.push(...responses.flat());
-        } */
 
     // A single image_generation tool — the per-model loop was replaced by
     // one unified tool that opens an in-chat widget where the user picks
@@ -245,12 +250,7 @@ export class ExuluApp {
     // supports_edit, max_n), so misconfiguration fails the boot fast with
     // one actionable error message.
     const imageGenerationTools: ExuluTool[] = [];
-    const s3Configured =
-      !!config?.fileUploads &&
-      !!config.fileUploads.s3region &&
-      !!config.fileUploads.s3key &&
-      !!config.fileUploads.s3secret &&
-      !!config.fileUploads.s3Bucket;
+    const s3Configured = fileUploadsConfigured(config);
     if (isLiteLLMEnabled() && s3Configured) {
       const configPath =
         process.env.LITELLM_CONFIG_PATH ??
@@ -271,12 +271,12 @@ export class ExuluApp {
       ...todoTools,
       ...questionTools,
       ...perplexityTools,
+      ...readWebPageTools,
       emailTool,
       ...imageGenerationTools,
       // Because agents are stored in the database, we add those as tools
       // at request time, not during ExuluApp initialization. We add them
       // in the grahql tools resolver.
-      // ...mcpTools
     ];
 
     this._audit = await initAudit(config, {
@@ -284,6 +284,7 @@ export class ExuluApp {
         todoTools,
         questionTools,
         perplexityTools,
+        readWebPageTools,
         emailTool,
         imageGenerationTools,
       }),
@@ -572,19 +573,11 @@ export class ExuluApp {
     // First check if the agent is defined as code
     // and provided to the ExuluApp constructor.
     if (this._agents.length > 0 && include.source.code) {
-      agentInstance = this._agents.find((x) => x.id === id);
+      // The Sidekick is rebuilt here from its stored settings on every lookup.
+      agentInstance = await resolveCodeAgent(this._agents, id, async () =>
+        buildSidekickAgent(this._config as ExuluConfig, await resolveSidekickSettings(this._config)),
+      );
       if (agentInstance) {
-        if (!agentInstance.RBAC) {
-          // Set default RBAC for agents that are defined
-          // as code in the ExuluApp constructor to public.
-          agentInstance.RBAC = {
-            type: "public",
-            users: [],
-            roles: [],
-          }
-          agentInstance.rights_mode = "public";
-        }
-        agentInstance.source = "code";
         return agentInstance;
       }
     }

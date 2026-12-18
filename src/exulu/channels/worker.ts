@@ -18,6 +18,7 @@ import { handleChannelMessage, type ChannelMessageJob, type RunDeps } from "./ru
 import { createRunLock } from "./run-lock";
 import { channelStoreFromRedis } from "./wiring";
 import type { AgentChannelRow } from "./types";
+import { withoutSidekick } from "@EE/sidekick/gates";
 
 const LOG_PREFIX = "[EXULU-CHANNEL]";
 
@@ -174,7 +175,8 @@ export const createChannelWorkerEnv = (ctx: {
   config: ExuluConfig;
 }): ChannelWorkerEnv => {
   const getDb = async () => (await postgresClient()).db;
-  const loadAgent = (id: string) => exuluApp.get().agent(id);
+  // The Sidekick answers people in the app only, never on a channel.
+  const loadAgent = withoutSidekick((id: string) => exuluApp.get().agent(id));
   return {
     getDb,
     getRedis: async () => (await redisClient()).client,

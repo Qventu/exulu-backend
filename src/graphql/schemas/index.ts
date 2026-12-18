@@ -1,4 +1,5 @@
 import { managedContextId } from "@SRC/exulu/managed-contexts";
+import { SERVER_OWNED_FIELDS } from "@SRC/exulu/protected-config-keys";
 import { knowledgeAgentsResolver, knowledgeAgentType } from "../resolvers/knowledge-search";
 import { knowledgeHealth } from "../resolvers/knowledge-health";
 import { fileKnowledgeBase } from "@SRC/postgres/knowledge-folders";
@@ -54,6 +55,7 @@ import { processUiMessagesFlow, validateWorkflowPayload } from "@EE/workers.ts";
 import { createRunSession } from "@SRC/exulu/routines/run-session.ts";
 import { cancelRoutineRunRow, casJobResultState, deleteRoutineRunRow, parseRunMetadata } from "@SRC/exulu/routines/run-state.ts";
 import { guardRoutineWorkStatusWrites } from "@SRC/exulu/routines/work-status-save.ts";
+import { readWorkflowSchedule, removeWorkflowSchedule, workflowScheduleKey } from "@SRC/exulu/routines/schedule.ts";
 import { defaultWorkStatusColumns, loadRoutineWorkStatusConfig, setRunWorkStatusManually } from "@SRC/exulu/routines/work-status-store.ts";
 import { applyRoutineRunFilters, mapRoutineRunRow } from "@SRC/exulu/routines/runs-query.ts";
 import { routineRunForSession } from "@SRC/exulu/routines/run-for-session.ts";
@@ -106,6 +108,8 @@ import { EDGE_LIMIT_DEFAULT, POINTS_LIMIT_DEFAULT } from "@SRC/exulu/projection/
 import { resolveConflict, suggestMerge } from "@SRC/exulu/memory/conflicts/resolve";
 import { runScan } from "@SRC/exulu/memory/conflicts/scan";
 import { makeMergeSuggester, makeModelJudge } from "@SRC/exulu/memory/conflicts/judge";
+import { isSidekickAgentId } from "@EE/sidekick/access";
+import { changingActionsForRoutine } from "@EE/invoke-skills/skill-actions/tool";
 
 /* 
 Auto generate schemas based on Exulu Table definitions in core-schema.ts
@@ -213,7 +217,12 @@ export function createExuluContextsTypeDefs(table: ExuluTableDefinition): string
   // payloads (graphqlFields above). The sole name-based exclusion here is
   // guest_password_hash: clients must never set it directly; they use the
   // guest_password input field instead (the resolver derives the hash).
-  const inputFields = table.fields.filter((f) => f.name !== "guest_password_hash");
+  // Server-owned columns (SERVER_OWNED_FIELDS, e.g. skills.request_approvals) are readable
+  // but never accepted from a client.
+  const serverOwned = SERVER_OWNED_FIELDS[table.name.plural] ?? [];
+  const inputFields = table.fields.filter(
+    (f) => f.name !== "guest_password_hash" && !serverOwned.includes(f.name),
+  );
   const inputExtra =
     table.name.singular === "agent" ? "  guest_password: String" : "";
   const inputDef = `
@@ -1205,6 +1214,11 @@ type PageInfo {
     availableEmbeddingModels: [EmbeddingModelOption!]!
     `;
 
+  // The approval card's preview of a skill's request actions (host and key states).
+  typeDefs += `
+    skillRequestReview(skillId: ID, skillName: String, actionsYaml: String): JSON
+    `;
+
   typeDefs += `
     workflowSchedule(workflow: ID!): WorkflowScheduleResult
     `;
@@ -1666,6 +1680,43 @@ type EmbeddingModelOption {
     return fetchLiteLLMCatalog();
   };
 
+  // skillRequestReview: what the person reviewing a skill's request actions will approve, and
+  // what still waits for whom. Names and states only, never a key value. Null without request
+  // actions; an `actionsYaml` that is not valid is an error. `actionsYaml` is a file not saved yet; without it the saved skill's file is read.
+  // The skill is named by `skillId` or by `skillName` (exact name; the card before a changing
+  // run_skill_action call knows only the name). Given both, they must name the same skill.
+  resolvers.Query["skillRequestReview"] = async (_, args, context) => {
+    if (!context.user) throw new Error("Authentication required to review a skill's request actions.");
+    const byName = typeof args.skillName === "string";
+    let skillId: string | undefined;
+    if (args.skillId || byName) {
+      const skill = await context.db
+        .from("skills")
+        .where(args.skillId ? { id: args.skillId } : { name: args.skillName })
+        .first();
+      // Unknown and unreadable look the same: the query must not reveal that a skill exists.
+      if (!skill) return null;
+      if (byName && skill.name !== args.skillName) return null;
+      const { canAccessSkill } = await import("@SRC/skills/skill-access");
+      if (!(await canAccessSkill(context.db, skill, "read", context.user))) return null;
+      skillId = skill.id;
+    }
+    const { buildRequestReview } = await import("@EE/invoke-skills/skill-actions/review-summary");
+    if (typeof args.actionsYaml === "string") {
+      // A file that cannot be used is an error, not "no request actions": the card must not offer approve.
+      const { parseActionsYaml } = await import("@EE/invoke-skills/skill-actions/schema");
+      const parsed = parseActionsYaml(args.actionsYaml);
+      if (!parsed.ok) throw new Error(`actions.yaml is not valid: ${parsed.error}`);
+    }
+    const { s3SkillFileStore } = await import("@EE/invoke-skills/skill-actions/load");
+    return buildRequestReview(context.db, {
+      skillId,
+      actionsYaml: args.actionsYaml ?? undefined,
+      user: context.user,
+      store: config?.fileUploads ? s3SkillFileStore(config) : undefined,
+    });
+  };
+
   // availableEmbeddingModels: the embedding models declared in
   // config.litellm.yaml, for the context-settings embedder picker. Registered
   // once here (not per context) — same reasoning as litellmCatalog/queues
@@ -1752,12 +1803,16 @@ type EmbeddingModelOption {
       throw new Error("Agent instance not found for workflow template.");
     }
 
-    return {
-      id: undefined,
-      schedule: undefined,
-      next: undefined,
-      iteration: undefined,
-    };
+    const none = { id: workflow_template_id, schedule: null, next: null, iteration: null };
+    const queue = exuluApp
+      .get()
+      .queues()
+      .find((x: ExuluQueueConfig) => x.queue.name === workflowTemplate.queue);
+    if (!workflowTemplate.queue || !queue?.queue) {
+      return none;
+    }
+    const found = await readWorkflowSchedule(queue.queue, workflow_template_id);
+    return found ? { ...none, ...found } : none;
   };
 
   // The queues the knowledge pages show: those of the contexts' processors,
@@ -1844,9 +1899,15 @@ type EmbeddingModelOption {
       throw new Error("Agent instance not found for workflow template.");
     }
 
-    return {
-      status: "not found",
-    };
+    const queue = exuluApp
+      .get()
+      .queues()
+      .find((x: ExuluQueueConfig) => x.queue.name === workflowTemplate.queue);
+    if (!workflowTemplate.queue || !queue?.queue) {
+      return { status: "not found" };
+    }
+    const removed = await removeWorkflowSchedule(queue.queue, workflow_template_id);
+    return { status: removed ? "deleted" : "not found" };
   };
   resolvers.Mutation["upsertWorkflowSchedule"] = async (_, args, context, info) => {
     // Creates a scheduled workflow execution, takes args.workflow (id) args.queue and args.schedule and args.variables
@@ -1934,7 +1995,7 @@ type EmbeddingModelOption {
 
     // Create jobs every day at 3:15 (am)
     const firstJob = await queue.queue?.upsertJobScheduler(
-      workflow_template_id + "-workflow-schedule",
+      workflowScheduleKey(workflow_template_id),
       { pattern: args.schedule },
       {
         name: "my-job-name",
@@ -2344,6 +2405,16 @@ type EmbeddingModelOption {
                 // Marks tool writes of the work status as the run's own
                 // (never overriding a person), not as a chat continuation.
                 jobResultId,
+                // A tool call the model gets wrong is reported back to it and
+                // the step goes on, instead of failing the step and re-running
+                // what it had already done (eval-case-session.ts).
+                tolerateToolCallErrors: true,
+                // A skill action that changes data runs unasked only when the routine's own
+                // setting says so; otherwise it is refused, since no worker resumes this run.
+                changingActions: changingActionsForRoutine({
+                  autoApproveTools: workflow.auto_approve_tools === true,
+                  canWaitForApproval: false,
+                }),
               });
               resolve(messages);
               break;
@@ -3334,7 +3405,8 @@ type EmbeddingModelOption {
 
     // Get all active agents and add them as tools
     // so agents can call other agents as tools.
-    const instances = await exuluApp.get().agents();
+    // The Sidekick is never offered as a tool for other agents.
+    const instances = (await exuluApp.get().agents()).filter((agent) => !isSidekickAgentId(agent.id));
     let agentTools = await Promise.all(
       instances.map(async (agent: ExuluAgent) => {
         return await createAgentTool(agent.id, contexts)

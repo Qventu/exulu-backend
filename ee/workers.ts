@@ -38,6 +38,9 @@ import type { EvalRunEvalFunction } from "@EXULU_TYPES/models/eval-run";
 import type { ExuluWorkflow } from "@EXULU_TYPES/workflow.ts";
 import type { STATISTICS_LABELS } from "@EXULU_TYPES/statistics.ts";
 import { sanitizeToolName } from "@SRC/utils/sanitize-tool-name.ts";
+import { changingActionsForRoutine, type ChangingActions } from "@EE/invoke-skills/skill-actions/tool";
+import { createToolCallErrorTolerance, withEvalCaseSession } from "@SRC/exulu/evals/eval-case-session";
+import { disposeSessionSandbox } from "@EE/invoke-skills/create-sandbox";
 import type { ExuluConfig } from "@SRC/exulu/app/index.ts";
 import { updateStatistic } from "@SRC/exulu/statistics";
 import { saveChat, getAgentMessages, generateStream } from "@SRC/exulu/generate-stream";
@@ -57,6 +60,7 @@ import { runImport, ImportAbort } from "@SRC/exulu/import/run-import.ts";
 import { buildWorkerDeps, finalizeCancelled, parseMetadata } from "@SRC/exulu/import/worker-deps.ts";
 import { importFieldsFor } from "@SRC/exulu/import/mapping.ts";
 import type { ImportJobData } from "@EXULU_TYPES/queue-config.ts";
+import { refuseSidekickJob } from "@EE/sidekick/gates";
 
 /**
  * Session-backed runs persist messages at each step boundary, so retries must
@@ -632,6 +636,15 @@ export const createWorkers = async (
                           // Approval-gated tools pause unless the routine opted
                           // back into blanket pre-approval (spec §5.2).
                           respectToolApprovals: workflow.auto_approve_tools !== true,
+                          // Queued: a run that respects approvals has the waiting state.
+                          changingActions: changingActionsForRoutine({
+                            autoApproveTools: workflow.auto_approve_tools === true,
+                            canWaitForApproval: true,
+                          }),
+                          // A tool call the model gets wrong is reported back to it and
+                          // the step goes on, instead of failing the step and re-running
+                          // what it had already done (eval-case-session.ts).
+                          tolerateToolCallErrors: true,
                         });
                         resolve(messages);
                         break;
@@ -823,14 +836,33 @@ export const createWorkers = async (
               }>(async (resolve, reject) => {
                 while (attempts < retries) {
                   try {
-                    const messages = await processUiMessagesFlow({
-                      agent,
-                      inputMessages,
-                      contexts,
-                      user,
-                      tools,
-                      config,
-                    });
+                    // A session of its own per attempt: the sandbox (and so
+                    // the agent's skills) exists only for a session, and a
+                    // retry must not see the failed attempt's messages
+                    // (eval-case-session.ts). The flow mutates the input
+                    // messages, hence the copy.
+                    const messages = await withEvalCaseSession(
+                      db,
+                      {
+                        agentId: agent.id,
+                        userId: user.id as number,
+                        evalRunId: evalRun.id,
+                        testCaseId: testCase.id,
+                        title: `Test run: ${testCase.name ?? testCase.id}`,
+                      },
+                      (sessionId) =>
+                        processUiMessagesFlow({
+                          agent,
+                          inputMessages: structuredClone(inputMessages),
+                          contexts,
+                          user,
+                          tools,
+                          config,
+                          sessionId,
+                          tolerateToolCallErrors: true,
+                        }),
+                      disposeSessionSandbox,
+                    );
                     resolve(messages);
                     break;
                   } catch (error: unknown) {
@@ -841,8 +873,12 @@ export const createWorkers = async (
                     attempts++;
                     if (attempts >= retries) {
                       reject(new Error(error instanceof Error ? error.message : String(error)));
+                      break;
                     }
-                    await new Promise((resolve) => setTimeout((resolve) => resolve(true), 2000));
+                    // The callback used to shadow `resolve` with setTimeout's
+                    // (missing) argument, so this pause never ended and the
+                    // case hung until the job's time limit.
+                    await new Promise((resolveSleep) => setTimeout(() => resolveSleep(true), 2000));
                   }
                 }
               });
@@ -1569,6 +1605,8 @@ export const validateWorkflowPayload = async (
     throw new Error(`Workflow ${data.workflow} not found in the database.`);
   }
 
+  refuseSidekickJob(workflow.agent, "a routine");
+
   const agent = await exuluApp.get().agent(workflow.agent);
 
   if (!agent) {
@@ -1631,6 +1669,8 @@ const validateEvalPayload = async (
     throw new Error(`Eval run ${data.eval_run_id} not found in the database.`);
   }
 
+  refuseSidekickJob(evalRun.agent_id, "an eval run");
+
   const agent = await exuluApp.get().agent(evalRun.agent_id);
 
   if (!agent) {
@@ -1675,7 +1715,7 @@ const pollJobResult = async ({
 
     const job = await Job.fromId(queue.queue, jobId);
     if (!job) {
-      await new Promise((resolve) => setTimeout((resolve) => resolve(true), 2000));
+      await new Promise((resolve) => setTimeout(() => resolve(true), 2000));
       continue;
     }
 
@@ -1726,6 +1766,8 @@ export const processUiMessagesFlow = async ({
   sessionId,
   resumeFromIndex,
   respectToolApprovals,
+  tolerateToolCallErrors,
+  changingActions,
 }: {
   agent: ExuluAgent;
   inputMessages: UIMessage[];
@@ -1763,6 +1805,18 @@ export const processUiMessagesFlow = async ({
    * all legacy callers keep the blanket pre-approval (spec §5.2).
    */
   respectToolApprovals?: boolean;
+  /**
+   * Who may let a skill request action that changes data run (ChangingActions in
+   * skill-actions/tool.ts). Not derived from respectToolApprovals: only a routine whose
+   * own setting approves its tools passes "auto"; nothing passed is "refuse".
+   */
+  changingActions?: ChangingActions;
+  /**
+   * When true, a tool call the model got wrong (unknown tool, invalid input)
+   * does not fail the step: the SDK reports it back to the model and the turn
+   * goes on, as in a chat. Eval runs set it; they grade the final answer.
+   */
+  tolerateToolCallErrors?: boolean;
 }): Promise<{
   messages: UIMessage[];
   metadata: {
@@ -1931,6 +1985,7 @@ export const processUiMessagesFlow = async ({
           };
         }>(async (resolve, reject) => {
           const startTime = Date.now();
+          const toleratedToolCallError = createToolCallErrorTolerance();
 
           try {
             const result = await generateStream({
@@ -1942,6 +1997,9 @@ export const processUiMessagesFlow = async ({
               approvedTools: respectToolApprovals
                 ? undefined
                 : tools.map((tool) => "tool-" + sanitizeToolName(tool.name)),
+              // Who may let a skill request action that changes data run: chosen by the
+              // caller of this flow, "refuse" when it chose nothing (eval runs).
+              changingActions: changingActions ?? "refuse",
               instructions: agent.instructions,
               session: sessionId,
               previousMessages: messageHistory.messages,
@@ -1993,6 +2051,9 @@ export const processUiMessagesFlow = async ({
               }),
               onError: (error) => {
                 console.error("[EXULU] Ui message stream error.", error);
+                if (tolerateToolCallErrors && toleratedToolCallError(error)) {
+                  return `Ui message stream error: ${error instanceof Error ? error.message : String(error)}`;
+                }
                 reject(new Error(error instanceof Error ? error.message : String(error)));
                 return `Ui message stream error: ${error instanceof Error ? error.message : String(error)}`;
               },

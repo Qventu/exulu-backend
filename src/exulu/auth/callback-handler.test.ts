@@ -15,6 +15,16 @@ jest.mock("./credential-store", () => ({
   },
 }));
 
+const mockCompleteSignIn = jest.fn();
+const mockConnectorGet = jest.fn();
+jest.mock("@SRC/postgres/client", () => ({ postgresClient: async () => ({ db: {} }) }));
+jest.mock("@EE/connectors/store", () => ({
+  connectorStore: { get: (...args: any[]) => mockConnectorGet(...args) },
+}));
+jest.mock("@EE/connectors/sign-in", () => ({
+  completeSignIn: (...args: any[]) => mockCompleteSignIn(...args),
+}));
+
 import { handleOauthCallback } from "./callback-handler";
 import { authRegistry, __resetAuthRegistryForTests } from "./registry";
 
@@ -127,5 +137,37 @@ describe("handleOauthCallback", () => {
     );
     expect(res.statusCode).toBe(200);
     expect(res.body).toContain("Connected");
+  });
+
+  it("completes a connector sign-in without touching the tool registry", async () => {
+    mockDecryptOauthState.mockReturnValue({ provider: "connector:abc", toolId: "hubspot", userId: 42, codeVerifier: "v", exp: 1 });
+    mockConnectorGet.mockResolvedValue({ id: "abc", name: "hubspot" });
+    mockCompleteSignIn.mockResolvedValue(undefined);
+    const res = makeRes();
+    await handleOauthCallback(makeReq({ code: "the-code", state: "ok" }), res);
+    expect(mockCompleteSignIn).toHaveBeenCalledWith({}, "abc", { code: "the-code", codeVerifier: "v", userId: 42 });
+    expect(mockExchangeCodeForTokens).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(200);
+  });
+
+  it("renders a failure page, without the error text, when a connector sign-in fails", async () => {
+    mockDecryptOauthState.mockReturnValue({ provider: "connector:abc", toolId: "hubspot", userId: 42, exp: 1 });
+    mockConnectorGet.mockResolvedValue({ id: "abc", name: "hubspot" });
+    mockCompleteSignIn.mockRejectedValue(new Error("The token request failed: HTTP 400 (invalid_grant)."));
+    const spy = jest.spyOn(console, "error").mockImplementation(() => {});
+    const res = makeRes();
+    await handleOauthCallback(makeReq({ code: "c", state: "ok" }), res);
+    spy.mockRestore();
+    expect(res.statusCode).toBe(502);
+    expect(res.body).not.toContain("invalid_grant");
+  });
+
+  it("answers 404 when the connector no longer exists", async () => {
+    mockDecryptOauthState.mockReturnValue({ provider: "connector:gone", toolId: "x", userId: 42, exp: 1 });
+    mockConnectorGet.mockResolvedValue(null);
+    const res = makeRes();
+    await handleOauthCallback(makeReq({ code: "c", state: "ok" }), res);
+    expect(res.statusCode).toBe(404);
+    expect(mockCompleteSignIn).not.toHaveBeenCalled();
   });
 });

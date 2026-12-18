@@ -8,6 +8,7 @@ import { exuluApp } from "@SRC/exulu/app/singleton";
 import { KB_EDITOR_TOOL_ID } from "@SRC/templates/tools/kb-editor-config";
 import { SKILL_AUTHOR_TOOL_ID } from "@SRC/templates/tools/skill-author-config";
 import { CREATE_PROJECT_TOOL_ID } from "@SRC/templates/tools/create-project-tool";
+import { CONNECTOR_TOOL_TYPE } from "@EE/connectors/types";
 import { createAgentTool } from "@SRC/exulu/agent-as-tool";
 
 export const getEnabledTools = async (
@@ -47,6 +48,11 @@ export const getEnabledTools = async (
           // tools in convertExuluToolsToAiSdkTools (which has the
           // agent/context closures).
           // Without this skip it would fall through to the registry lookup below.
+          return null;
+        }
+        if (type === CONNECTOR_TOOL_TYPE) {
+          // Config-only row: the connector's reviewed tools are built per turn in
+          // convertExuluToolsToAiSdkTools (they need the user and the turn's mode).
           return null;
         }
         if (type === "agent") {
