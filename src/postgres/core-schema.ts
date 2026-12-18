@@ -1008,6 +1008,7 @@ CREATE TABLE IF NOT EXISTS connectors (
     sign_in jsonb,
     client_id text,
     client_secret_variable text,
+    pending_hosts jsonb NOT NULL DEFAULT '[]'::jsonb,
     tools jsonb NOT NULL DEFAULT '{}'::jsonb,
     snapshot jsonb,
     created_by text NOT NULL,

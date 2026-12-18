@@ -155,7 +155,7 @@ const proposeSchema = z.object({
     .array(z.string().min(1).max(253))
     .max(5)
     .optional()
-    .describe("Other addresses the sign-in needs, when an earlier call named them. They are shown on the card; the person decides."),
+    .describe("Only the address(es) a previous answer named in `host`, so the card shows them. An address the server did not ask for makes the call approve nothing."),
 });
 type ProposeInput = z.infer<typeof proposeSchema> & { integrationReview?: CardDecision };
 
@@ -273,27 +273,46 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
 
         const decision = params.integrationReview;
         if (decision?.kind !== "connector_propose") return opError(NOT_FROM_CARD);
+        // What the server itself asked to have allowed: the stored address's host and the hosts
+        // discovery reported earlier. Nothing the model typed counts.
         const urlHost = hostOf(connector.url);
-        const shown = new Set([...(urlHost ? [urlHost] : []), ...(params.hosts ?? []).map((h) => h.trim().toLowerCase())]);
-        const allowed = decision.hosts.filter((h) => shown.has(h) && HOST_PATTERN.test(h));
-        await addApprovedHosts(db, allowed, user);
+        const askedFor = new Set([...(urlHost ? [urlHost] : []), ...connector.pendingHosts]);
+        const inputHosts = (params.hosts ?? []).map((h) => h.trim().toLowerCase());
+        const shown = new Set([...(urlHost ? [urlHost] : []), ...inputHosts]);
+        if (inputHosts.some((h) => !askedFor.has(h)) || decision.hosts.some((h) => !askedFor.has(h) || !shown.has(h) || !HOST_PATTERN.test(h))) {
+          return opError(
+            "The card showed an address the server did not ask for, so nothing was approved. Propose again with only the address named in the last answer.",
+          );
+        }
+        await addApprovedHosts(db, decision.hosts, user);
+        if (connector.pendingHosts.length > 0) {
+          connector = await connectorStore.update(db, connector.id, {
+            pendingHosts: connector.pendingHosts.filter((h) => !decision.hosts.includes(h)),
+          });
+        }
 
         let registration: "automatic" | "manual" | "failed" | undefined;
         if (!connector.signIn) {
           const found = await discoverSignIn(db, connector);
           if (!found.ok) {
-            const waits = await waitsOf(db, connector);
             if (found.reason === "host_not_approved") {
+              const host = found.host.toLowerCase();
+              // Remembered by the server: the next proposal may show and approve exactly this host.
+              connector = await connectorStore.update(db, connector.id, {
+                pendingHosts: [...new Set([...connector.pendingHosts, host])],
+              });
+              const waits = await waitsOf(db, connector);
               return {
                 type: "sidekick_connector_propose",
                 connector: ref(connector),
                 state: "needs_address",
-                host: found.host,
+                host,
                 waitsFor: waits,
                 whoCanApprove: whoCanApprove(waits),
-                result: `The sign-in of "${connector.name}" uses the address ${found.host}, which nobody has allowed yet, so it was not contacted. Call this tool again with hosts: ["${found.host}"] to show it on the card.`,
+                result: `The sign-in of "${connector.name}" uses the address ${host}, which nobody has allowed yet, so it was not contacted. Call this tool again with hosts: ["${host}"] to show it on the card.`,
               };
             }
+            const waits = await waitsOf(db, connector);
             return {
               type: "sidekick_connector_propose",
               connector: ref(connector),

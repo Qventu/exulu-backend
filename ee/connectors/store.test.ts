@@ -58,6 +58,9 @@ describe("connectorHosts", () => {
 });
 
 describe("waitsFor", () => {
+  it("waits for the address while a discovered host is not approved yet", () => {
+    expect(waitsFor(connector({ pendingHosts: ["login.other.com"] }), APPROVED)).toEqual(["address"]);
+  });
   it("is empty when ready", () => expect(waitsFor(connector(), APPROVED)).toEqual([]));
   it("waits for the address when a host is not approved", () => {
     expect(waitsFor(connector(), ["mcp.example.com"])).toEqual(["address"]);

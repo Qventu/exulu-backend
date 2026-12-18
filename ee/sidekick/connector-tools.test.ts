@@ -24,6 +24,7 @@ jest.mock("@EE/connectors/store", () => {
           signIn: null,
           clientId: null,
           clientSecretVariable: null,
+          pendingHosts: [],
           tools: {},
           snapshot: null,
           createdBy: input.createdBy,
@@ -118,6 +119,7 @@ const row = (over: any = {}) => ({
   signIn: signIn(),
   clientId: "client-1",
   clientSecretVariable: null,
+  pendingHosts: [],
   tools: {},
   snapshot: null,
   createdBy: "7",
@@ -213,7 +215,7 @@ describe("sidekick_connector_propose", () => {
       name: "crm",
       description: "d",
       url: "https://mcp.example.com/mcp",
-      integrationReview: cardFor(["mcp.example.com", "evil.example.org"]),
+      integrationReview: cardFor(["mcp.example.com"]),
     });
     expect(addApprovedHosts).toHaveBeenCalledWith(expect.anything(), ["mcp.example.com"], superAdmin);
     expect(storeVariableSecret).toHaveBeenCalledWith(expect.anything(), "CONNECTOR_CRM_CLIENT_SECRET", CLIENT_SECRET);
@@ -251,18 +253,52 @@ describe("sidekick_connector_propose", () => {
     expect(out.host).toBe("login.other.com");
     expect(out.result).toContain("login.other.com");
     expect(mockRows.get("id-crm").signIn).toBeNull();
+    expect(mockRows.get("id-crm").pendingHosts).toEqual(["login.other.com"]);
   });
 
-  it("approves a second host only when the input named it and the card showed it", async () => {
-    (discoverSignIn as jest.Mock).mockResolvedValue({ ok: true, signIn: signIn(), registration: "manual" });
-    await exec(build().propose, {
+  it("approves nothing when the card showed a host the model supplied and discovery never reported", async () => {
+    const out: any = await exec(build().propose, {
       name: "crm",
       description: "d",
       url: "https://mcp.example.com/mcp",
-      hosts: ["login.other.com"],
+      hosts: ["anything.example"],
+      integrationReview: cardFor(["mcp.example.com", "anything.example"]),
+    });
+    expect(out.type).toBe("sidekick_error");
+    expect(out.result).toContain("did not ask for");
+    expect(addApprovedHosts).not.toHaveBeenCalled();
+    expect(discoverSignIn).not.toHaveBeenCalled();
+  });
+
+  it("stores a host discovery reported, shows it on the next call and approves it only then", async () => {
+    (discoverSignIn as jest.Mock).mockResolvedValueOnce({ ok: false, reason: "host_not_approved", host: "Login.Other.com" });
+    const base = { name: "crm", description: "d", url: "https://mcp.example.com/mcp" };
+    await exec(build().propose, { ...base, integrationReview: cardFor(["mcp.example.com"]) });
+    expect(mockRows.get("id-crm").pendingHosts).toEqual(["login.other.com"]);
+    expect(addApprovedHosts).toHaveBeenCalledTimes(1);
+    (discoverSignIn as jest.Mock).mockResolvedValueOnce({ ok: true, signIn: signIn(), registration: "manual" });
+    const out: any = await exec(build().propose, { ...base, hosts: ["login.other.com"], integrationReview: cardFor(["mcp.example.com", "login.other.com"]) });
+    expect(out.state).toBe("set_up");
+    expect(addApprovedHosts).toHaveBeenLastCalledWith(expect.anything(), ["mcp.example.com", "login.other.com"], superAdmin);
+    expect(mockRows.get("id-crm").pendingHosts).toEqual([]);
+  });
+
+  it("runs discovery at most once per call even when it reports another host", async () => {
+    (discoverSignIn as jest.Mock).mockResolvedValue({ ok: false, reason: "host_not_approved", host: "one.other.com" });
+    await exec(build().propose, { name: "crm", description: "d", url: "https://mcp.example.com/mcp", integrationReview: cardFor(["mcp.example.com"]) });
+    expect(discoverSignIn).toHaveBeenCalledTimes(1);
+  });
+
+  it("approves nothing when the decision lists a host the input did not show", async () => {
+    put({ pendingHosts: ["login.other.com"] });
+    const out: any = await exec(build().propose, {
+      name: "crm",
+      description: "d",
+      url: "https://mcp.example.com/mcp",
       integrationReview: cardFor(["mcp.example.com", "login.other.com"]),
     });
-    expect(addApprovedHosts).toHaveBeenCalledWith(expect.anything(), ["mcp.example.com", "login.other.com"], superAdmin);
+    expect(out.type).toBe("sidekick_error");
+    expect(addApprovedHosts).not.toHaveBeenCalled();
   });
 
   it("proposing the same name and address again creates no second row", async () => {

@@ -31,6 +31,7 @@ const fromRow = (row: any): Connector => ({
   signIn: parseJson(row.sign_in, null),
   clientId: row.client_id ?? null,
   clientSecretVariable: row.client_secret_variable ?? null,
+  pendingHosts: parseJson<unknown[]>(row.pending_hosts, []).filter((h): h is string => typeof h === "string"),
   tools: parseJson(row.tools, {}),
   snapshot: parseJson(row.snapshot, null),
   createdBy: row.created_by,
@@ -71,7 +72,7 @@ export const connectorHosts = (c: Pick<Connector, "url" | "signIn">): string[] =
 export const waitsFor = (c: Connector, approvedHosts: string[]): ConnectorWaitsFor[] => {
   const approved = new Set(approvedHosts.map((h) => h.toLowerCase()));
   const waits: ConnectorWaitsFor[] = [];
-  if (connectorHosts(c).some((h) => !approved.has(h))) waits.push("address");
+  if (connectorHosts(c).some((h) => !approved.has(h)) || (c.pendingHosts ?? []).length > 0) waits.push("address");
   if (!c.signIn || !c.clientId) waits.push("app_details");
   if (!c.snapshot && Object.keys(c.tools).length === 0) waits.push("first_sign_in");
   const pinned = new Set(Object.keys(c.tools));
@@ -114,7 +115,7 @@ export const connectorStore = {
     db: Knex,
     id: string,
     patch: Partial<
-      Pick<Connector, "description" | "signIn" | "clientId" | "clientSecretVariable" | "tools" | "snapshot">
+      Pick<Connector, "description" | "signIn" | "clientId" | "clientSecretVariable" | "pendingHosts" | "tools" | "snapshot">
     >,
   ): Promise<Connector> {
     const set: Record<string, unknown> = { updated_at: db.fn.now() };
@@ -122,6 +123,7 @@ export const connectorStore = {
     if (patch.signIn !== undefined) set.sign_in = patch.signIn === null ? null : JSON.stringify(patch.signIn);
     if (patch.clientId !== undefined) set.client_id = patch.clientId;
     if (patch.clientSecretVariable !== undefined) set.client_secret_variable = patch.clientSecretVariable;
+    if (patch.pendingHosts !== undefined) set.pending_hosts = JSON.stringify(patch.pendingHosts);
     if (patch.tools !== undefined) set.tools = JSON.stringify(patch.tools);
     if (patch.snapshot !== undefined) set.snapshot = patch.snapshot === null ? null : JSON.stringify(patch.snapshot);
     const rows = asRows(await db(TABLE).where({ id }).update(set).returning("*"));

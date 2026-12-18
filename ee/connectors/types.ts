@@ -33,6 +33,8 @@ export type Connector = {
   signIn: ConnectorSignIn | null;
   clientId: string | null;
   clientSecretVariable: string | null;
+  /** Hosts discovery named that a super admin has not allowed yet; the next proposal shows them on the card. */
+  pendingHosts: string[];
   tools: Record<string, PinnedTool>;
   snapshot: { tools: SnapshotTool[]; by: string; at: string } | null;
   createdBy: string;
