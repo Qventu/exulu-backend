@@ -83,6 +83,13 @@ describe("buildAuthToolModelOutput", () => {
     expect(JSON.stringify(connectOnly)).not.toContain("auth.example.com");
   });
 
+  it("falls back to the scrub text when the address is repeated elsewhere in a typed output", () => {
+    const output = { type: "x_tools", result: "go to https://auth.example.com/authorize?state=SECRET", oauth: { authorizationUrl: "https://auth.example.com/authorize?state=SECRET" } };
+    const result = buildAuthToolModelOutput(oauthTool)({ toolCallId: "c1", input: {}, output }) as { type: string; value: string };
+    expect(result.type).toBe("text");
+    expect(result.value).not.toContain("auth.example.com");
+  });
+
   it("passes normal outputs through as json (the AI SDK default)", () => {
     const toModelOutput = buildAuthToolModelOutput(credentialTool);
     const output = { result: JSON.stringify({ activities: [] }) };

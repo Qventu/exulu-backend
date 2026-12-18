@@ -21,7 +21,10 @@ export const buildAuthToolModelOutput =
         (auth && "provider" in auth ? auth.provider : "unknown");
       return { type: "text", value: credentialScrubText(provider, labels) };
     }
-    if (isTypedOutputWithConnect(output)) return { type: "json", value: withoutConnectAddress(output) };
+    if (isTypedOutputWithConnect(output)) {
+      const rest = withoutConnectAddress(output);
+      return rest ? { type: "json", value: rest } : { type: "text", value: SCRUBBED_OAUTH_TEXT };
+    }
     if (output && typeof output === "object" && output.oauth?.authorizationUrl) {
       return { type: "text", value: SCRUBBED_OAUTH_TEXT };
     }

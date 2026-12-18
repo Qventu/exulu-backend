@@ -22,7 +22,7 @@ export const sanitizeAuthPayloadsInUiMessages = (messages: UIMessage[]): UIMessa
       }
       if (isTypedOutputWithConnect(output)) {
         changed = true;
-        return { ...part, output: withoutConnectAddress(output) };
+        return { ...part, output: withoutConnectAddress(output) ?? { result: SCRUBBED_OAUTH_TEXT } };
       }
       if (output && typeof output === "object" && output.oauth?.authorizationUrl) {
         changed = true;

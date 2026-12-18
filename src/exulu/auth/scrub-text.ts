@@ -21,8 +21,14 @@ export const SCRUBBED_CREDENTIAL_TEXT =
 export const isTypedOutputWithConnect = (output: unknown): output is Record<string, unknown> & { oauth: unknown } =>
   !!output && typeof output === "object" && typeof (output as any).type === "string" && !!(output as any).oauth?.authorizationUrl;
 
-export const withoutConnectAddress = (output: Record<string, unknown>): Record<string, unknown> => {
-  const { oauth: _oauth, ...rest } = output;
+/**
+ * The output without its Connect address, or null when the rest still contains the address
+ * (repeated in a text field, say): the caller then falls back to the fixed scrub text.
+ */
+export const withoutConnectAddress = (output: Record<string, unknown>): Record<string, unknown> | null => {
+  const { oauth, ...rest } = output;
+  const address = (oauth as { authorizationUrl?: unknown } | undefined)?.authorizationUrl;
+  if (typeof address === "string" && address && JSON.stringify(rest).includes(address)) return null;
   return rest;
 };
 

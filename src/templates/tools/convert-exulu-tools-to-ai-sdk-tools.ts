@@ -100,6 +100,13 @@ export type RetrievalHooks = {
   onUtilityCalls?: (count: number) => void;
 };
 
+/**
+ * One answer to "can this tool return a sign-in (Connect or credential) output?", used both
+ * where the converter attaches `toModelOutput` and inside `buildToolModelOutput`.
+ */
+export const canReturnSignInOutput = (tool: Pick<ExuluTool, "id" | "category" | "authentication">): boolean =>
+  !!tool.authentication || tool.category === CONNECTOR_TOOL_CATEGORY || tool.id.startsWith("sidekick_connector_");
+
 export const buildToolModelOutput = (tool: ExuluTool, hooks?: RetrievalHooks) => {
   // The retrieval builder is synchronous, so the id set just before it runs is the id it reports for.
   let currentCallId = "";
@@ -113,10 +120,7 @@ export const buildToolModelOutput = (tool: ExuluTool, hooks?: RetrievalHooks) =>
       : undefined;
   // Connector tools have no `authentication` config, but their connect output has the same shape
   // ({ result, oauth: { authorizationUrl } }) and the model must not see the address either.
-  const auth =
-    tool.authentication || tool.category === CONNECTOR_TOOL_CATEGORY || tool.id.startsWith("sidekick_connector_")
-      ? buildAuthToolModelOutput(tool)
-      : undefined;
+  const auth = canReturnSignInOutput(tool) ? buildAuthToolModelOutput(tool) : undefined;
   return (arg: { toolCallId: string; input: unknown; output: any }) => {
     currentCallId = arg.toolCallId;
     if (auth) {
@@ -815,7 +819,7 @@ export const convertExuluToolsToAiSdkTools = async (
           // Auth-wrapped tools: the model sees scrub text instead of the
           // credentialRequest/oauth payload; the UI stream keeps the raw
           // output (spec 2026-07-22 §1.2).
-          ...(cur.authentication || cur.category === CONNECTOR_TOOL_CATEGORY || cur.id === "agentic_context_search"
+          ...(canReturnSignInOutput(cur) || cur.id === "agentic_context_search"
             ? { toModelOutput: buildToolModelOutput(cur, hooks) }
             : {}),
           async *execute(inputs: any, options: any) {

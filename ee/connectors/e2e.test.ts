@@ -60,6 +60,8 @@ const colleague = { id: 8, email: "colleague@example.com", role: { id: "r2", nam
 let db: FakeDb;
 let provider: FakeProvider;
 let outputs: string[];
+/** What the model would see for each call: the tool's toModelOutput applied to the raw output. */
+let modelViews: string[];
 let logs: string[];
 const envBefore = { secret: process.env.NEXTAUTH_SECRET, backend: process.env.BACKEND };
 
@@ -81,6 +83,7 @@ const fresh = (config: { registration?: boolean; tokenHost?: string; tokenAuthMe
   mockNet.current = provider.net;
   mockAudit.length = 0;
   outputs = [];
+  modelViews = [];
   logs = [];
   __clearLiveToolsCache();
 };
@@ -132,6 +135,7 @@ const call = async (tools: Record<string, any>, name: string, input: Record<stri
   let last: any;
   for await (const value of tools[name].execute(input, { toolCallId, messages: [] })) last = value;
   outputs.push(JSON.stringify(last));
+  if (typeof tools[name].toModelOutput === "function") modelViews.push(JSON.stringify(tools[name].toModelOutput({ toolCallId, input, output: last })));
   return last;
 };
 const needsApproval = async (tools: Record<string, any>, name: string, toolCallId = "approval-probe") =>
@@ -221,6 +225,9 @@ const assertNoSecretAnywhere = (extra: string[] = []) => {
     ["log calls", logs.join("\n")],
     ["audit events", JSON.stringify(mockAudit)],
   ];
+  // The sign-in address carries the encrypted state: it must never be in what the model sees.
+  expect(modelViews.length).toBeGreaterThan(0);
+  expect(modelViews.join("\n")).not.toMatch(/\/authorize\?/);
   for (const [where, text] of haystacks) {
     for (const secret of secrets) expect({ where, leaked: text.includes(secret) }).toEqual({ where, leaked: false });
   }
