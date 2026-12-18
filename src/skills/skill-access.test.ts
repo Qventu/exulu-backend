@@ -7,6 +7,7 @@ jest.mock("@EE/entitlements", () => ({ checkLicense: () => ({ rbac: true }) }));
 
 import { canAccessSkill, ensureSkillRead, ensureSkillWrite } from "./skill-access";
 import { checkRecordAccess } from "@SRC/utils/check-record-access";
+import { asKeyIdentity } from "@SRC/auth/key-identity";
 
 const fakeDb = (rbacRows: any[] = []) => {
   const fn: any = () => fn;
@@ -153,9 +154,9 @@ describe("canAccessSkill on a public skill", () => {
   it("lets a super admin write it", async () => {
     expect(await canAccessSkill(fakeDb(), publicSkill(), "write", user({ super_admin: true }))).toBe(true);
   });
-  it("lets a super-admin API key write it", async () => {
-    expect(await canAccessSkill(fakeDb(), publicSkill(), "write", user({ type: "api", scope_mode: null, super_admin: true }))).toBe(true);
-    expect(await canAccessSkill(fakeDb(), publicSkill(), "write", user({ type: "api", scope_mode: "admin", super_admin: true }))).toBe(true);
+  it("gives a key stored as super admin no write bypass (asKeyIdentity, as authentication applies it)", async () => {
+    expect(await canAccessSkill(fakeDb(), publicSkill(), "write", asKeyIdentity(user({ type: "api", scope_mode: null, super_admin: true })))).toBe(false);
+    expect(await canAccessSkill(fakeDb(), publicSkill(), "write", asKeyIdentity(user({ type: "api", scope_mode: "admin", super_admin: true })))).toBe(false);
   });
   it("gives an admin-scope API key that is not a super admin no write bypass", async () => {
     expect(await canAccessSkill(fakeDb(), publicSkill(), "write", user({ type: "api", scope_mode: null }))).toBe(false);
@@ -275,11 +276,11 @@ describe("ensureSkillWrite", () => {
     expect(res.status).not.toHaveBeenCalled();
   });
 
-  it("lets a super-admin API key through (same as the registry publish route)", async () => {
+  it("refuses a key stored as super admin with 403 (asKeyIdentity, as authentication applies it)", async () => {
     const res = fakeRes();
     const skill = { id: nextId(), rights_mode: "private", created_by: 1 };
-    expect(await ensureSkillWrite(fakeDb(), skill, user({ type: "api", scope_mode: null, super_admin: true }), res)).toBe(true);
-    expect(res.status).not.toHaveBeenCalled();
+    expect(await ensureSkillWrite(fakeDb(), skill, asKeyIdentity(user({ type: "api", scope_mode: null, super_admin: true })), res)).toBe(false);
+    expect(res.status).toHaveBeenCalledWith(403);
   });
 
   it("refuses a signed-in non-owner writing a public skill with 403 (public grants read, not write)", async () => {

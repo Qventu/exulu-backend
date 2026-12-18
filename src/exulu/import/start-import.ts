@@ -135,8 +135,8 @@ export async function startImport(
   // `user_<id>/` upload prefix is refused, because an import is a read
   // primitive -- it would otherwise stream another user's private upload and
   // materialise its contents as items the caller can read. Super admins
-  // (people or super-admin API keys) are exempt there, so they are exempt
-  // here too; any other API key owns the shared `user_api/` prefix, not
+  // (people; a key is never one) are exempt there, so they are exempt
+  // here too; an API key owns the shared `user_api/` prefix, not
   // `user_<its row id>/`. Keys with no `user_` segment at all (shared/global
   // prefixes such as `imports/...`) are unaffected.
   const keyWithoutBucket = args.s3Key.split("/").slice(1).join("/");

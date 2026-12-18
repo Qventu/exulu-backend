@@ -16,6 +16,7 @@ jest.mock("@aws-sdk/s3-request-presigner", () => ({
 
 import { authentication } from "../auth/auth";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { asKeyIdentity } from "@SRC/auth/key-identity";
 import {
   createUppyRoutes,
   getS3SignedUploadUrl,
@@ -272,9 +273,13 @@ describe("mayReadGenericS3Key — the user_ rule applies to the first path segme
     expect(mayReadGenericS3Key("tenant/user_2/a.pdf", u1, "tenant")).toBe(false);
     expect(mayReadGenericS3Key("tenant/user_2/user_1/a.pdf", u1, "tenant")).toBe(false);
   });
-  it("super admins read anything, people and keys alike", () => {
+  it("super-admin people read anything", () => {
     expect(mayReadGenericS3Key("user_2/a", { id: 9, super_admin: true })).toBe(true);
-    expect(mayReadGenericS3Key("user_2/a", { id: 9, type: "api", super_admin: true })).toBe(true);
+  });
+  it("a key stored as super admin authenticates as an ordinary key (asKeyIdentity) and reads only user_api/", () => {
+    const key = asKeyIdentity({ id: 9, type: "api", super_admin: true });
+    expect(mayReadGenericS3Key("user_2/a", key)).toBe(false);
+    expect(mayReadGenericS3Key("user_api/a", key)).toBe(true);
   });
   it("an API key that is not a super admin reads user_api/ and shared keys, never a person's uploads", () => {
     const key = { id: 9, type: "api", super_admin: false };
@@ -286,13 +291,13 @@ describe("mayReadGenericS3Key — the user_ rule applies to the first path segme
     expect(mayReadGenericS3Key("global/a.png", key)).toBe(true);
     expect(mayReadGenericS3Key("user_api/../user_2/a", key)).toBe(false);
   });
-  it("delete: a non-super-admin key only inside user_api/, a super-admin key anywhere", () => {
+  it("delete: a key only inside user_api/, a super-admin person anywhere", () => {
     const key = { id: 9, type: "api", super_admin: false };
     expect(mayDeleteGenericS3Key("user_api/a", key)).toBe(true);
     expect(mayDeleteGenericS3Key("user_2/a", key)).toBe(false);
     expect(mayDeleteGenericS3Key("global/a.png", key)).toBe(false);
     expect(mayDeleteGenericS3Key("items/a.pdf", key)).toBe(false);
-    expect(mayDeleteGenericS3Key("user_2/a", { id: 9, type: "api", super_admin: true })).toBe(true);
+    expect(mayDeleteGenericS3Key("user_2/a", asKeyIdentity({ id: 9, type: "api", super_admin: true }))).toBe(false);
     expect(mayDeleteGenericS3Key("user_2/a", { id: 9, super_admin: true })).toBe(true);
   });
 });
