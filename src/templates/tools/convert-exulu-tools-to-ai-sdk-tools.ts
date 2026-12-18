@@ -5,6 +5,7 @@ import { updateStatistic } from "@SRC/exulu/statistics";
 import type { ExuluAgentToolConfig } from "@EXULU_TYPES/models/exulu-agent-tool-config";
 import { buildToolArtifactsFor } from "./tool-artifacts";
 import { postgresClient } from "@SRC/postgres/client";
+import { treatAsGuest } from "@SRC/exulu/public-surface";
 import CryptoJS from "crypto-js";
 import type { User } from "@EXULU_TYPES/models/user";
 import type { ExuluConfig } from "@SRC/exulu/app";
@@ -41,6 +42,9 @@ import {
 } from "@EE/invoke-skills/skill-actions/load";
 import type { SkillRequestAuditEvent } from "@EE/invoke-skills/skill-actions/request-sender";
 import { buildSkillRequestEvent } from "@SRC/exulu/audit/emitters/skill-request";
+import { buildConnectorCallEvent } from "@SRC/exulu/audit/emitters/connector-call";
+import { CONNECTOR_TOOL_CATEGORY, createConnectorTools } from "@EE/connectors/turn-tools";
+import { CONNECTOR_TOOL_TYPE } from "@EE/connectors/types";
 import {
   createFreshRequestSender,
   createRunSkillActionTool,
@@ -107,7 +111,9 @@ export const buildToolModelOutput = (tool: ExuluTool, hooks?: RetrievalHooks) =>
           capTokens: hooks?.retrievalCapTokens,
         })
       : undefined;
-  const auth = tool.authentication ? buildAuthToolModelOutput(tool) : undefined;
+  // Connector tools have no `authentication` config, but their connect output has the same shape
+  // ({ result, oauth: { authorizationUrl } }) and the model must not see the address either.
+  const auth = tool.authentication || tool.category === CONNECTOR_TOOL_CATEGORY ? buildAuthToolModelOutput(tool) : undefined;
   return (arg: { toolCallId: string; input: unknown; output: any }) => {
     currentCallId = arg.toolCallId;
     if (auth) {
@@ -282,6 +288,12 @@ export const convertExuluToolsToAiSdkTools = async (
   requestActions?: LoadedRequestActions,
   /** Approved Sidekick decide cards → what each card showed of a skill's request actions, keyed by toolCallId. */
   integrationReviews?: Map<string, IntegrationReview>,
+  /**
+   * A person is looking at this turn and can press a Connect button: the streaming chat only,
+   * outside routine runs. Absent = false: a connector tool without a connection then refuses in
+   * words (channels, the non-streaming API, agents called as tools, routines, direct calls).
+   */
+  canAnswerCards?: boolean,
 ): Promise<Record<string, Tool>> => {
   if (!currentTools) return {};
 
@@ -630,6 +642,35 @@ export const convertExuluToolsToAiSdkTools = async (
     }
   }
 
+  // Connector tools: the reviewed tools of every connector row in agent.tools, per person. Guests
+  // (the rule request actions use) get none. Pushed into currentTools, so they pass the approval,
+  // guard and audit wrapper below like every tool.
+  if (
+    agent &&
+    user &&
+    !treatAsGuest(req as any, user) &&
+    Array.isArray(agent.tools) &&
+    (agent.tools as Array<{ type?: string }>).some((t) => t?.type === CONNECTOR_TOOL_TYPE)
+  ) {
+    const auditLogger = getAuditLogger(exuluConfig ?? {});
+    const connectorTools = await createConnectorTools({
+      db: (await postgresClient()).db,
+      agent: { id: agent.id, name: agent.name, tools: agent.tools },
+      user,
+      changing: effectiveChangingActions(changingActions, req as any, user),
+      canAnswerCards: canAnswerCards === true && !inRoutineRun,
+      inRoutine: inRoutineRun === true,
+      guest: false,
+      // Gated like the tool-call audit of the tool itself.
+      audit: (event) => {
+        if (auditLogger.shouldAuditTool(event.toolId)) auditLogger.record(buildConnectorCallEvent(event));
+      },
+    });
+    for (const tool of connectorTools) {
+      if (!disabled.has(tool.id)) currentTools.push(tool);
+    }
+  }
+
   const sanitizedTools = currentTools
     ? currentTools.map((tool) => ({
       ...tool,
@@ -755,7 +796,7 @@ export const convertExuluToolsToAiSdkTools = async (
           // Auth-wrapped tools: the model sees scrub text instead of the
           // credentialRequest/oauth payload; the UI stream keeps the raw
           // output (spec 2026-07-22 §1.2).
-          ...(cur.authentication || cur.id === "agentic_context_search"
+          ...(cur.authentication || cur.category === CONNECTOR_TOOL_CATEGORY || cur.id === "agentic_context_search"
             ? { toModelOutput: buildToolModelOutput(cur, hooks) }
             : {}),
           async *execute(inputs: any, options: any) {

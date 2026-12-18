@@ -12,6 +12,7 @@ export const AUDIT_EVENT_TYPES = {
   TOOL_CALL: "tool.call",
   SKILL_SANDBOX_CREATED: "skill.sandbox.created",
   SKILL_REQUEST_SENT: "skill.request.sent",
+  CONNECTOR_CALL: "connector.call",
 } as const;
 
 export type AuditEvent = {
@@ -107,6 +108,31 @@ export type AuditSkillRequestInput = {
     | "no_approver"
     | "unavailable"
     | "changes_data";
+  durationMs: number;
+  userId?: unknown;
+  agentId?: string;
+};
+
+// Context handed to the connector-call emitter (see emitters/connector-call.ts).
+// Deliberately closed: no input, no answer text, no token, no address.
+export type AuditConnectorCallInput = {
+  connector: { id: string; name: string };
+  /** The server's own tool name. */
+  tool: string;
+  changesData: boolean;
+  /** One code per call; never message text. */
+  outcome:
+    | "ok"
+    | "server_error"
+    | "not_connected"
+    | "signed_out"
+    | "forbidden"
+    | "changed"
+    | "unavailable"
+    | "no_approver"
+    | "no_user"
+    | "host_not_approved"
+    | "failed";
   durationMs: number;
   userId?: unknown;
   agentId?: string;

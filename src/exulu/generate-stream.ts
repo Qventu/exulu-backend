@@ -1083,6 +1083,8 @@ export const generateStream = async ({
         changingActions,
         turnRequestActions.actions,
         integrationReviews,
+        // The streaming chat shows a Connect button; generateSync above passes nothing (false).
+        true,
     )
     console.log("[EXULU] Converted tools", Object.keys(tools));
 
