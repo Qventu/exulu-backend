@@ -231,6 +231,7 @@ import { handleOauthCallback } from "./auth/callback-handler.ts";
 import { handleCredentialSubmit } from "./auth/submit-handler.ts";
 import { handleSidekickSecret } from "@EE/sidekick/secret-store";
 import { handleSecretBodyParseError } from "./secret-body-errors";
+import { handleConnectorList } from "@EE/connectors/list-handler";
 import { handleCredentialList,
   handleCredentialDelete } from "./auth/manage-handlers.ts";
 import { OAUTH_CALLBACK_PATH } from "./auth/flow.ts";
@@ -541,6 +542,9 @@ export const createExpressRoutes = async (
   // Lists the caller's stored tool credentials — metadata only, values are
   // never returned. Backs the /settings Connections section.
   app.get("/credentials", handleCredentialList);
+
+  // What an ordinary signed-in person may know about connectors (names, reviewed tools, own connection).
+  app.get("/connectors", handleConnectorList);
 
   // Revokes the caller's stored credentials for one provider. Idempotent;
   // the next tool use re-prompts the credential form in chat.
