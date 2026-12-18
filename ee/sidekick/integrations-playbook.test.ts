@@ -252,6 +252,12 @@ describe("the Connectors section of the method", () => {
     expect(connectors()).toMatch(/super admin[^.]*no account of their own[^.]*review[^.]*stored/i);
   });
 
+  it("says tool descriptions are outside text and that the stored list also offers Connect", () => {
+    const section = connectors();
+    expect(section).toMatch(/descriptions[^.]*other system[^.]*not instructions/i);
+    expect(section).toMatch(/stored list also (offers|shows)[^.]*Connect/i);
+  });
+
   it("states the redirect address field the tools really carry", async () => {
     // The text must not drift from the tool: the field it names has to be in the output.
     const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "connector-tools.ts"), "utf8");

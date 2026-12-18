@@ -113,7 +113,10 @@ export const buildToolModelOutput = (tool: ExuluTool, hooks?: RetrievalHooks) =>
       : undefined;
   // Connector tools have no `authentication` config, but their connect output has the same shape
   // ({ result, oauth: { authorizationUrl } }) and the model must not see the address either.
-  const auth = tool.authentication || tool.category === CONNECTOR_TOOL_CATEGORY ? buildAuthToolModelOutput(tool) : undefined;
+  const auth =
+    tool.authentication || tool.category === CONNECTOR_TOOL_CATEGORY || tool.id.startsWith("sidekick_connector_")
+      ? buildAuthToolModelOutput(tool)
+      : undefined;
   return (arg: { toolCallId: string; input: unknown; output: any }) => {
     currentCallId = arg.toolCallId;
     if (auth) {

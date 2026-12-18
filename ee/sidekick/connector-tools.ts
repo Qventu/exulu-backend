@@ -90,8 +90,9 @@ export type SidekickConnectorOutput =
       }>;
       /** live: just read with the person's own account; stored: the list another person saved. */
       source: "live" | "stored";
-      storedBy?: string;
       storedAt?: string;
+      /** Stored list without an own connection: the Connect button. The model never sees the address. */
+      oauth?: { authorizationUrl: string };
       waitsFor: ConnectorWaitsFor[];
       whoCanApprove: string;
       result: string;
@@ -455,6 +456,14 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
 
   // ---- tools snapshot -----------------------------------------------------------------------
 
+  const connectAddress = (c: Connector): { oauth?: { authorizationUrl: string } } => {
+    try {
+      return { oauth: { authorizationUrl: authorizationUrlFor(c, user!.id as number) } };
+    } catch {
+      return {};
+    }
+  };
+
   /** The tools output for a snapshot, with each tool's state and saved setting from the connector's pins. */
   const toolsOutput = async (c: Connector, list: SnapshotTool[], source: "live" | "stored"): Promise<SidekickConnectorOutput> => {
     const db = await getDb();
@@ -482,13 +491,14 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
     const head =
       source === "live"
         ? `${count} found in "${c.name}" and saved for review.`
-        : `${count} in "${c.name}", as stored by another person on ${(c.snapshot?.at ?? "").slice(0, 10)}. The person's own account is not connected; connecting one refreshes the list.`;
+        : `${count} in "${c.name}", as stored by another person on ${(c.snapshot?.at ?? "").slice(0, 10)}. The person's own account is not connected; use the Connect button to connect one, which refreshes the list.`;
     return {
       type: "sidekick_connector_tools",
       connector: ref(c),
       tools,
       source,
-      ...(source === "stored" && c.snapshot ? { storedBy: c.snapshot.by, storedAt: c.snapshot.at } : {}),
+      ...(source === "stored" && c.snapshot ? { storedAt: c.snapshot.at } : {}),
+      ...(source === "stored" ? connectAddress(c) : {}),
       waitsFor: waits,
       whoCanApprove: whoCanApprove(waits),
       result: `${head}${cutSentence} ${waitingSentence(c.name, waits)}`,

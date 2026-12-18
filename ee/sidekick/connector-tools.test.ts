@@ -463,9 +463,9 @@ describe("sidekick_connector_tools", () => {
     const out: any = await exec(build(superAdmin).tools, { connector: "crm" });
     expect(out.type).toBe("sidekick_connector_tools");
     expect(out.source).toBe("stored");
-    expect(out.storedBy).toBe("3");
+    expect(out).not.toHaveProperty("storedBy");
     expect(out.storedAt).toBe("2026-12-01T10:00:00.000Z");
-    expect(out).not.toHaveProperty("oauth");
+    expect(out.oauth).toEqual({ authorizationUrl: "https://auth.example.com/authorize?state=abc" });
     expect(out.tools.map((t: any) => t.name)).toEqual(["a", "b"]);
     expect(out.result).toContain("another person");
     expect(out.result).toContain("2026-12-01");
@@ -484,6 +484,19 @@ describe("sidekick_connector_tools", () => {
     const out: any = await exec(build().tools, { connector: "crm" });
     expect(forgetToken).toHaveBeenCalledWith("id-crm", 7);
     expect(out.source).toBe("stored");
+    expect(out.oauth).toEqual({ authorizationUrl: "https://auth.example.com/authorize?state=abc" });
+    expect(out.tools.map((t: any) => t.name)).toEqual(["a"]);
+  });
+
+  it("does not serve a stored snapshot behind a connector that is not reachable", async () => {
+    put({ snapshot: stored([snap("a")]), clientId: null });
+    (accessTokenFor as jest.Mock).mockResolvedValue(null);
+    const out: any = await exec(build().tools, { connector: "crm" });
+    expect(out.type).toBe("sidekick_error");
+    expect(out).not.toHaveProperty("tools");
+    (loadApprovedHosts as jest.Mock).mockResolvedValue([]);
+    put({ snapshot: stored([snap("a")]) });
+    expect(((await exec(build().tools, { connector: "crm" })) as any).type).toBe("sidekick_error");
   });
 
   it("marks a live list with source live", async () => {
