@@ -68,7 +68,7 @@ const connector = (over: Partial<Connector> = {}): Connector => ({
     resource: "https://mcp.hubspot.com/",
   },
   clientId: "cid",
-  clientSecretVariable: "HS_SECRET",
+  clientSecretVariable: "CONNECTOR_HUBSPOT_CLIENT_SECRET",
   tools: {},
   snapshot: null,
   createdBy: "1",
@@ -208,6 +208,18 @@ describe("clientSecretOf", () => {
   it("decrypts the variable", async () => {
     expect(await clientSecretOf(db, connector())).toBe(SECRET_VALUE);
     expect(await clientSecretOf(db, connector({ clientSecretVariable: null }))).toBeNull();
+  });
+
+  it("yields no secret for a row that names any other variable than CONNECTOR_<NAME>_CLIENT_SECRET", async () => {
+    expect(await clientSecretOf(db, connector({ clientSecretVariable: "OPENAI_API_KEY" }))).toBeNull();
+    expect(await clientSecretOf(db, connector({ clientSecretVariable: "CONNECTOR_OTHER_CLIENT_SECRET" }))).toBeNull();
+  });
+
+  it("refuses the token request in plain words when the row names a foreign variable, sending nothing", async () => {
+    mockConnectorGet.mockResolvedValue(connector({ clientSecretVariable: "OPENAI_API_KEY" }));
+    approve("mcp.hubspot.com");
+    await expect(completeSignIn(db, "c1", { code: "abc", userId: 7 }, net)).rejects.toThrow("The client secret of this connector is missing.");
+    expect(calls).toHaveLength(0);
   });
 });
 

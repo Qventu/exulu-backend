@@ -204,9 +204,9 @@ const attachToAgent = async (store: { tools: unknown[] }, change: Record<string,
 const bringUp = async (): Promise<unknown[]> => {
   await proposeUntilSetUp();
   const out = await sidekick();
-  await storeVariableSecret(db, "CRM_CLIENT_SECRET", CLIENT_SECRET);
+  await storeVariableSecret(db, "CONNECTOR_CRM_CLIENT_SECRET", CLIENT_SECRET);
   provider.registerClient("app-1", CLIENT_SECRET);
-  await call(out, "sidekick_connector_app", { connector: "crm", clientId: "app-1", clientSecretVariable: "CRM_CLIENT_SECRET" });
+  await call(out, "sidekick_connector_app", { connector: "crm", clientId: "app-1", hasClientSecret: true });
   const connect = await call(out, "sidekick_connector_tools", { connector: "crm" });
   await signInThrough(connect.oauth.authorizationUrl);
   const listed = await call(out, "sidekick_connector_tools", { connector: "crm" });
@@ -271,11 +271,11 @@ describe("connectors end to end against a fake provider", () => {
     expect((await connectorRow()).pendingHosts).toEqual([]);
 
     // 3. App details: the secret is stored as an encrypted variable; only its name goes into the tool.
-    await storeVariableSecret(db, "CRM_CLIENT_SECRET", CLIENT_SECRET);
+    await storeVariableSecret(db, "CONNECTOR_CRM_CLIENT_SECRET", CLIENT_SECRET);
     provider.registerClient("app-1", CLIENT_SECRET);
     expect(db.tables.variables[0].value).not.toContain(CLIENT_SECRET);
     const sk = await sidekick();
-    const app = await call(sk, "sidekick_connector_app", { connector: "crm", clientId: "app-1", clientSecretVariable: "CRM_CLIENT_SECRET" });
+    const app = await call(sk, "sidekick_connector_app", { connector: "crm", clientId: "app-1", hasClientSecret: true });
     expect(app).toMatchObject({ type: "sidekick_connector_app", waitsFor: ["first_sign_in"] });
 
     // 4. First sign-in: no token yet, so the snapshot tool answers with the Connect card; the callback stores the token.
@@ -493,12 +493,34 @@ describe("connectors end to end against a fake provider", () => {
     expect(credentialRows()).toHaveLength(1);
   });
 
+  it("binds only CONNECTOR_<NAME>_CLIENT_SECRET: another stored key can never be bound and its value never leaves", async () => {
+    const OTHER_KEY = "sk-OTHER-STORED-KEY-0815";
+    await proposeUntilSetUp();
+    await storeVariableSecret(db, "OPENAI_API_KEY", OTHER_KEY);
+    provider.registerClient("app-1", CLIENT_SECRET);
+    const sk = await sidekick();
+    // The model names another variable: there is no such input, and without the connector's own variable nothing is bound.
+    const refused = await call(sk, "sidekick_connector_app", { connector: "crm", clientId: "app-1", hasClientSecret: true, clientSecretVariable: "OPENAI_API_KEY" });
+    expect(refused.type).toBe("sidekick_error");
+    expect(refused.result).toContain("CONNECTOR_CRM_CLIENT_SECRET");
+    expect((await connectorRow()).clientSecretVariable).toBeNull();
+    // A row that names a foreign variable anyway (written by hand): the token request is refused before anything is sent.
+    await connectorStore.update(db as any, (await connectorRow()).id, { clientId: "app-1", clientSecretVariable: "OPENAI_API_KEY" });
+    const connect = await call(sk, "sidekick_connector_tools", { connector: "crm" });
+    const page = await signInThrough(connect.oauth.authorizationUrl);
+    expect(page.statusCode).toBe(502);
+    expect(provider.tokenRequests).toHaveLength(0);
+    expect(JSON.stringify(provider.log)).not.toContain(OTHER_KEY);
+    expect(logs.join("\n")).toContain("SignInRequestError");
+    assertNoSecretAnywhere([OTHER_KEY]);
+  });
+
   describe("a failed code exchange or registration", () => {
     const signedUp = async () => {
       await proposeUntilSetUp();
-      await storeVariableSecret(db, "CRM_CLIENT_SECRET", CLIENT_SECRET);
+      await storeVariableSecret(db, "CONNECTOR_CRM_CLIENT_SECRET", CLIENT_SECRET);
       provider.registerClient("app-1", CLIENT_SECRET);
-      await call(await sidekick(), "sidekick_connector_app", { connector: "crm", clientId: "app-1", clientSecretVariable: "CRM_CLIENT_SECRET" });
+      await call(await sidekick(), "sidekick_connector_app", { connector: "crm", clientId: "app-1", hasClientSecret: true });
       return call(await sidekick(), "sidekick_connector_tools", { connector: "crm" });
     };
     it.each([

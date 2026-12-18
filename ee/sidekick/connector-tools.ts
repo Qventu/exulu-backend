@@ -21,6 +21,7 @@ import {
 import { connectorStore, waitsFor } from "@EE/connectors/store";
 import {
   CONNECTOR_NAME_PATTERN,
+  clientSecretVariableFor,
   type Connector,
   type ConnectorSignIn,
   type ConnectorWaitsFor,
@@ -191,12 +192,11 @@ type ProposeInput = z.infer<typeof proposeSchema> & { integrationReview?: CardDe
 const appSchema = z.object({
   connector: z.string().min(1).describe("The connector's name."),
   clientId: z.string().min(1).max(500).describe("The app's client id (not a secret)."),
-  clientSecretVariable: z
-    .string()
-    .min(1)
-    .max(100)
-    .optional()
-    .describe("The NAME of the stored variable holding the client secret. Ask for the secret with sidekick_request_secret first; never type it here."),
+  hasClientSecret: z
+    .boolean()
+    .describe(
+      "True when the provider issued a client secret. It must be stored first with sidekick_request_secret under exactly the name CONNECTOR_<NAME>_CLIENT_SECRET (the connector's name in capitals); never type it here. False for an app without a client secret.",
+    ),
   scopes: z.array(z.string().min(1).max(200)).max(50).optional().describe("The scopes to ask for; leave out to keep the ones found."),
 });
 type AppInput = z.infer<typeof appSchema>;
@@ -358,7 +358,7 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
             try {
               const registered = await registerAutomatically(db, signIn, connector.name);
               if (registered.clientSecret) {
-                const variable = `CONNECTOR_${connector.name.toUpperCase()}_CLIENT_SECRET`;
+                const variable = clientSecretVariableFor(connector.name);
                 await storeVariableSecret(db, variable, registered.clientSecret);
                 patch = { clientId: registered.clientId, clientSecretVariable: variable };
               } else {
@@ -413,7 +413,7 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
     config: [],
     needsApproval: false,
     description:
-      "Save the app details of a connector once its address is allowed: the client id, the NAME of the stored variable that holds the client secret (ask for the secret with sidekick_request_secret first), and optional scopes. Needs a person who may manage keys.",
+      "Save the app details of a connector once its address is allowed: the client id, whether the app has a client secret (stored first with sidekick_request_secret under exactly the name CONNECTOR_<NAME>_CLIENT_SECRET), and optional scopes. Needs a person who may manage keys.",
     inputSchema: appSchema,
     execute: async (params: AppInput): Promise<SidekickConnectorOutput> => {
       if (!user?.id) return opNoAccess(NO_USER);
@@ -427,14 +427,16 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
         if (!connector.signIn) return opError(`The sign-in details of "${connector.name}" are not known yet. A super admin proposes the connector again to find them; nothing was saved.`);
         const clientId = params.clientId.trim();
         if (!clientId) return opError("The client id is empty. Nothing was saved.");
-        if (params.clientSecretVariable) {
-          const variable = await db.from("variables").where({ name: params.clientSecretVariable }).select("encrypted").first();
-          if (!variable) return opError(`There is no variable named "${params.clientSecretVariable}". Ask for the secret with sidekick_request_secret first. Nothing was saved.`);
-          if (variable.encrypted !== true) return opError(`The variable "${params.clientSecretVariable}" is not encrypted, so it cannot hold a client secret. Nothing was saved.`);
+        // The only variable a connector can bind: never one the model names.
+        const secretVariable = params.hasClientSecret === true ? clientSecretVariableFor(connector.name) : null;
+        if (secretVariable) {
+          const variable = await db.from("variables").where({ name: secretVariable }).select("encrypted").first();
+          if (!variable) return opError(`There is no variable named "${secretVariable}". Ask for the client secret with sidekick_request_secret under exactly that name first. Nothing was saved.`);
+          if (variable.encrypted !== true) return opError(`The variable "${secretVariable}" is not encrypted, so it cannot hold a client secret. Nothing was saved.`);
         }
         const updated = await connectorStore.update(db, connector.id, {
           clientId,
-          ...(params.clientSecretVariable ? { clientSecretVariable: params.clientSecretVariable } : {}),
+          clientSecretVariable: secretVariable,
           ...(params.scopes ? { signIn: { ...connector.signIn, scopes: params.scopes } } : {}),
         });
         const waits = await waitsOf(db, updated);

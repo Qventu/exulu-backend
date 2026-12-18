@@ -89,7 +89,11 @@ const nobody = makeUser();
 const opts = { toolCallId: "call-1", messages: [] };
 const exec = (tool: any, input: unknown = {}) => tool.tool.execute(input, opts);
 
-const variables: Record<string, any> = { CRM_SECRET: { encrypted: true }, PLAIN: { encrypted: false } };
+const variables: Record<string, any> = {};
+const resetVariables = () => {
+  for (const k of Object.keys(variables)) delete variables[k];
+  Object.assign(variables, { CONNECTOR_CRM_CLIENT_SECRET: { encrypted: true }, CRM_SECRET: { encrypted: true }, OPENAI_API_KEY: { encrypted: true } });
+};
 const makeDb = () =>
   ({
     from: (_t: string) => ({
@@ -150,6 +154,7 @@ beforeEach(() => {
   mockRows.clear();
   mockCreateError = null;
   mockCreateCalls = 0;
+  resetVariables();
   logged = [];
   jest.spyOn(console, "error").mockImplementation((...a: unknown[]) => void logged.push(a.map(String).join(" ")));
   (loadApprovedHosts as jest.Mock).mockResolvedValue([
@@ -373,7 +378,7 @@ describe("sidekick_connector_propose", () => {
 });
 
 describe("sidekick_connector_app", () => {
-  const call = { connector: "crm", clientId: "client-9", clientSecretVariable: "CRM_SECRET", scopes: ["read"] };
+  const call = { connector: "crm", clientId: "client-9", hasClientSecret: true, scopes: ["read"] };
 
   it("is refused for a person who may not manage keys", async () => {
     put({ clientId: null });
@@ -391,11 +396,27 @@ describe("sidekick_connector_app", () => {
     expect(mockRows.get("id-crm").clientId).toBeNull();
   });
 
-  it("refuses a variable that does not exist or is not encrypted", async () => {
+  it("refuses when CONNECTOR_<NAME>_CLIENT_SECRET does not exist or is not encrypted, and names that exact variable", async () => {
     put({ clientId: null });
-    expect(((await exec(build(keyManager).app, { ...call, clientSecretVariable: "NOPE" })) as any).type).toBe("sidekick_error");
-    expect(((await exec(build(keyManager).app, { ...call, clientSecretVariable: "PLAIN" })) as any).result).toContain("not encrypted");
+    delete variables.CONNECTOR_CRM_CLIENT_SECRET;
+    const missing: any = await exec(build(keyManager).app, call);
+    expect(missing.type).toBe("sidekick_error");
+    expect(missing.result).toContain("CONNECTOR_CRM_CLIENT_SECRET");
+    expect(missing.result).toContain("sidekick_request_secret");
+    variables.CONNECTOR_CRM_CLIENT_SECRET = { encrypted: false };
+    expect(((await exec(build(keyManager).app, call)) as any).result).toContain("not encrypted");
     expect(mockRows.get("id-crm").clientId).toBeNull();
+  });
+
+  it("can never bind another variable: the input has no variable name and a smuggled one is ignored", async () => {
+    const { app } = build(keyManager);
+    expect(Object.keys((app as any).inputSchema.shape).sort()).toEqual(["clientId", "connector", "hasClientSecret", "scopes"]);
+    put({ clientId: null });
+    await exec(app, { ...call, clientSecretVariable: "OPENAI_API_KEY" });
+    expect(mockRows.get("id-crm").clientSecretVariable).toBe("CONNECTOR_CRM_CLIENT_SECRET");
+    put({ clientId: null });
+    await exec(app, { ...call, hasClientSecret: false, clientSecretVariable: "OPENAI_API_KEY" });
+    expect(mockRows.get("id-crm").clientSecretVariable).toBeNull();
   });
 
   it("carries the redirect address while the connector still waits for app details, and says so without BACKEND", async () => {
@@ -407,13 +428,13 @@ describe("sidekick_connector_app", () => {
       const stillWaiting = () => connectorStore.update.mockImplementationOnce(async (_db: any, id: string) => ({ ...mockRows.get(id), clientId: null }));
       process.env.BACKEND = "https://imp.example.com";
       stillWaiting();
-      const withAddress: any = await exec(build(keyManager).app, { connector: "crm", clientId: "c1" });
+      const withAddress: any = await exec(build(keyManager).app, { connector: "crm", clientId: "c1", hasClientSecret: false });
       expect(withAddress.waitsFor).toContain("app_details");
       expect(withAddress.redirectAddress).toMatch(/^https:\/\/imp\.example\.com\//);
       expect(withAddress.result).toContain(`Enter this redirect address when creating the app at the provider: ${withAddress.redirectAddress}`);
       delete process.env.BACKEND;
       stillWaiting();
-      const without: any = await exec(build(keyManager).app, { connector: "crm", clientId: "c1" });
+      const without: any = await exec(build(keyManager).app, { connector: "crm", clientId: "c1", hasClientSecret: false });
       expect(without.redirectAddress).toBeUndefined();
       expect(without.result).toContain("public address of this instance is not configured");
     } finally {
@@ -427,13 +448,13 @@ describe("sidekick_connector_app", () => {
     expect(((await exec(build(keyManager).app, call)) as any).redirectAddress).toBeUndefined();
   });
 
-  it("stores the client id, the variable name and the scopes", async () => {
+  it("stores the client id, binds CONNECTOR_<NAME>_CLIENT_SECRET and the scopes", async () => {
     put({ clientId: null });
     const out: any = await exec(build(keyManager).app, call);
     expect(out.type).toBe("sidekick_connector_app");
     const saved = mockRows.get("id-crm");
     expect(saved.clientId).toBe("client-9");
-    expect(saved.clientSecretVariable).toBe("CRM_SECRET");
+    expect(saved.clientSecretVariable).toBe("CONNECTOR_CRM_CLIENT_SECRET");
     expect(saved.signIn.scopes).toEqual(["read"]);
     expect(out.waitsFor).toContain("first_sign_in");
   });

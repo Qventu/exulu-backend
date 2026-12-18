@@ -248,6 +248,14 @@ describe("the Connectors section of the method", () => {
     expect(section).toMatch(/never ask[^.]*secret[^.]*chat/i);
   });
 
+  it("asks for the client secret on the secure card under exactly CONNECTOR_<NAME>_CLIENT_SECRET and passes hasClientSecret", () => {
+    const section = connectors();
+    expect(section).toContain("`CONNECTOR_<NAME>_CLIENT_SECRET`");
+    expect(section).toMatch(/exactly the name `CONNECTOR_<NAME>_CLIENT_SECRET`/);
+    expect(section).toContain("`hasClientSecret`");
+    expect(section).not.toContain("the name it was stored under");
+  });
+
   it("says a super admin without an own account can review the list another person stored", () => {
     expect(connectors()).toMatch(/super admin[^.]*no account of their own[^.]*review[^.]*stored/i);
   });

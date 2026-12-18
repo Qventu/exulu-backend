@@ -15,7 +15,7 @@ import type { guardedFetch } from "@SRC/exulu/net/guarded-fetch";
 import { loadApprovedHosts } from "@EE/invoke-skills/skill-actions/approvals";
 import { approvedFetch, HostNotApprovedError } from "./guarded";
 import { connectorStore } from "./store";
-import { providerKeyOf, type ClientAuth, type Connector, type ConnectorSignIn } from "./types";
+import { clientSecretVariableFor, providerKeyOf, type ClientAuth, type Connector, type ConnectorSignIn } from "./types";
 
 /** Test seam: the request and address lookup of guardedFetch. */
 export type Net = Pick<NonNullable<Parameters<typeof guardedFetch>[1]>, "requestImpl" | "lookup">;
@@ -216,7 +216,8 @@ export const authorizationUrlFor = (connector: Connector, userId: number): strin
 
 /** The decrypted client secret from the connector's variable; never logged or returned to a tool. */
 export const clientSecretOf = async (db: any, connector: Connector): Promise<string | null> => {
-  if (!connector.clientSecretVariable) return null;
+  // Only the connector's own variable: a row naming any other one (another stored key) yields nothing.
+  if (!connector.clientSecretVariable || connector.clientSecretVariable !== clientSecretVariableFor(connector.name)) return null;
   const row = await db.from("variables").where({ name: connector.clientSecretVariable }).select("value", "encrypted").first();
   if (!row || typeof row.value !== "string") return null;
   if (!row.encrypted) return row.value === "" ? null : row.value;

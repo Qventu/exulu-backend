@@ -51,3 +51,5 @@ export const connectorIdOf = (providerKey: string): string | null =>
     : null;
 export const CONNECTOR_NAME_PATTERN = /^[a-z][a-z0-9_]{1,30}$/;
 export const CONNECTOR_TOOL_TYPE = "connector"; // agent.tools row type
+/** The only variable that can hold a connector's client secret. */
+export const clientSecretVariableFor = (connectorName: string): string => `CONNECTOR_${connectorName.toUpperCase()}_CLIENT_SECRET`;
