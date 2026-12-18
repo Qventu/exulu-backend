@@ -193,6 +193,10 @@ IMP provides two integration surfaces for external clients:
 - **[LiteLLM gateway](/api-reference/rest/gateways-litellm)** — direct OpenAI-compatible pass-through at `/litellm/{project}/v1/...`. Call any model in your `config.litellm.yaml` by name using any OpenAI-compatible SDK or tool. Use this for raw model calls, embeddings, and batch jobs.
 - **[MCP endpoint](/api-reference/rest/mcp)** — Streamable HTTP MCP server at `/mcp/:agent` for Claude Desktop, Cursor, and any MCP-compatible client. Use this to expose a specific IMP agent with its instructions and knowledge.
 
+## Personal tokens
+
+Two endpoints invalidate personal tokens, one for your own and one for an admin acting on another user. They are documented on the [Personal token endpoints](/api-reference/rest/personal-tokens) page.
+
 ## GDPR / DSGVO
 
 Operator endpoints for fulfilling data-subject access and erasure requests are documented on the [GDPR endpoints](/api-reference/rest/gdpr) page. Both require `super_admin` and are intentionally API-only.

@@ -156,6 +156,8 @@ Messages you will commonly see:
 | `Access control error: no role found or no access to entity type.` | Your role lacks read access to this entity type |
 | `Insufficient permissions to edit this record` | Write blocked by RBAC |
 | `Invalid token` | The session JWT failed verification |
+| `This token was invalidated. Get a new one from the token page.` | The personal token was issued before you renewed it or an admin invalidated it (HTTP `401`) |
+| `This token has expired. Get a new one from the token page.` | The personal token is older than its lifetime, 90 days by default (HTTP `401`) |
 
 ## Next steps
 

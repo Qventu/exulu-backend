@@ -89,7 +89,7 @@ Your personal token is a JWT that identifies you. It is valid for 90 days from t
 Navigate to **Personal token** in the sidebar (under the Develop group). If you are signed in, your current bearer token is displayed. The panel shows:
 
 - **Token** — the full JWT value, with a **Copy token** button.
-- **Expires in** — how long until the token expires (displayed in hours or minutes as the expiry approaches, or "Expired — sign in again" if it has lapsed).
+- **Expires in** — how long until the token expires (displayed as "Expires in N days" while 48 hours or more remain, in hours below that and in minutes under an hour, or "Expired — sign in again" if it has lapsed).
 - A security note: "This token acts as you. Keep it private."
 
 ### Usage example
@@ -121,6 +121,7 @@ Use this when a token was copied somewhere it should not be, for example into a 
 - Renewing does not sign you out anywhere.
 - Update every IDE or script configuration that holds the old token.
 - API keys are not affected.
+- Renewing does not undo what someone did with the old token while it worked. After a suspected leak, also review the [API keys](/administration/api-keys) page for keys you do not recognise.
 
 An admin can do the same for another user. See [Invalidating a user's tokens](/administration/users-access/overview#invalidate-tokens).
 

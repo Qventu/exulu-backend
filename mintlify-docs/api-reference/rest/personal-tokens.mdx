@@ -1,0 +1,68 @@
+---
+title: "Personal token endpoints"
+description: "Invalidate every personal token issued to you, or, as an admin, to another person."
+---
+
+A personal token is the bearer token shown on the `/token` page. These two endpoints set a cutoff on the user: every personal token issued before that moment stops working at once, and requests that use one are answered with `401`. API keys are not affected. For the page that calls the first endpoint, see [Renewing a token](/administration/api-keys#renewing-a-token).
+
+Both endpoints take a session JWT in the `Authorization: Bearer <session-jwt>` header (see [Authentication](/api-reference/rest/introduction#authentication)). Neither takes a request body.
+
+## Invalidate your own tokens — `POST /me/tokens/invalidate`
+
+Invalidates every personal token issued to the caller before now. Only a signed-in person can use it. API keys cannot.
+
+```bash
+curl -X POST "https://your-imp-host:9001/me/tokens/invalidate" \
+  -H "Authorization: Bearer <session-jwt>"
+```
+
+### Response
+
+`200 application/json`, with the cutoff as epoch seconds:
+
+```json
+{ "valid_after": 1766059200 }
+```
+
+A token is refused when it was issued before this moment. A token issued in the same second is accepted.
+
+### Error responses
+
+| Status | Cause |
+|---|---|
+| `401` | Not authenticated. |
+| `403` | The caller is not a signed-in person (for example an API key). The body is `{ "detail": "Personal tokens can only be renewed by the signed-in person." }`. |
+| `500` | The cutoff could not be stored. The body is `{ "detail": "Could not invalidate tokens." }`. |
+
+## Invalidate another user's tokens — `POST /users/{id}/tokens/invalidate`
+
+Invalidates every personal token issued to the target user before now. The caller must be a signed-in person who is a `super_admin` or whose role has the `users` right set to `write`.
+
+```bash
+curl -X POST "https://your-imp-host:9001/users/42/tokens/invalidate" \
+  -H "Authorization: Bearer <session-jwt>"
+```
+
+### Response
+
+`200 application/json`, same shape as above:
+
+```json
+{ "valid_after": 1766059200 }
+```
+
+### Error responses
+
+| Status | Cause |
+|---|---|
+| `401` | Not authenticated. |
+| `403` | The caller is not allowed to administer users. The body is `{ "detail": "You are not authorized to invalidate this user's tokens." }`. |
+| `404` | `id` is not a valid user id, no user has that id, or the user is an API key user. The body is `{ "detail": "User not found." }`. |
+| `500` | The cutoff could not be stored. The body is `{ "detail": "Could not invalidate tokens." }`. |
+
+## What a refused token looks like
+
+A token that was invalidated, or is older than its lifetime (90 days by default), is rejected on every endpoint with `401` and one of these messages:
+
+- `This token was invalidated. Get a new one from the token page.`
+- `This token has expired. Get a new one from the token page.`
