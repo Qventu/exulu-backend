@@ -9,6 +9,7 @@ export type UserRole = {
   api?: "read" | "write" | null;
   evals?: "read" | "write" | null;
   budget_management?: "read" | "write" | null;
+  inference?: boolean | null;
   createdAt?: string;
   updatedAt?: string;
 };

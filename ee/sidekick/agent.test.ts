@@ -40,6 +40,10 @@ describe("buildSidekickAgent", () => {
     expect(agent.instructions).toContain(SIDEKICK_PROMPT);
   });
 
+  it("collects feedback like any agent: thumbs up and down under each answer", () => {
+    expect(buildSidekickAgent(withUploads).feedback).toBe(true);
+  });
+
   it("carries the shipped question and todo tools as editor-shaped entries", () => {
     const tools = buildSidekickAgent(withoutUploads).tools ?? [];
     expect(tools.map((t) => t.id)).toEqual(["question_ask", "question_read", "todo_write", "todo_read", "read_web_page"]);

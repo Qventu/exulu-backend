@@ -27,6 +27,8 @@ The overflow menu in the header provides quick utilities for the project:
 - **Download Cowork config** — downloads a ready-made JSON configuration file for the Cowork client. Requests route through the project's gateway, so usage is tracked against the project's budget.
 - **Download Claude Code config** — downloads a `settings.json` file for Claude Code, pre-configured with the project gateway as the API endpoint. Requests route through the project's gateway, so usage is tracked against the project's budget.
 - **Download continue.dev config** — downloads a YAML configuration file for continue.dev. Requests route through the project's gateway, so usage is tracked against the project's budget.
+
+The three configuration downloads need the Inference right on your role (super admins always have it). Without it they are shown disabled, with a note to ask an admin, because the gateway would refuse the requests.
 - **Edit details** — opens the project's Settings tab in edit mode.
 - **Delete project…** — opens the deletion confirmation dialog.
 

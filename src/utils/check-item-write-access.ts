@@ -31,8 +31,9 @@ export const checkItemWriteAccess = async (
   if (user.super_admin === true) {
     return true;
   }
-  // No bypass for API keys as such (matches checkRecordAccess): a
-  // super-admin key passed above, every other key is judged like a user.
+  // No bypass for API keys as such (matches checkRecordAccess): a key is
+  // never a super admin at request time (asKeyIdentity), so every key is
+  // judged like a user.
   if (record.rights_mode === "public") {
     return true;
   }

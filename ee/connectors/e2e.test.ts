@@ -46,6 +46,7 @@ import { createSidekickAgentTools } from "@EE/sidekick/agent-tools";
 import { storeVariableSecret } from "@EE/sidekick/secret-store";
 import { loadApprovedHosts } from "@EE/invoke-skills/skill-actions/approvals";
 import { __clearLiveToolsCache } from "./live-list";
+import { reviewList } from "./review-list";
 import { connectorStore, waitsFor } from "./store";
 import { createFakeDb, type FakeDb } from "./test-support/fake-db";
 import { createFakeProvider, MCP_HOST, MCP_URL, type FakeProvider } from "./test-support/fake-mcp-server";
@@ -183,9 +184,15 @@ const reviewDecision = (snapshot: any[], choices: Record<string, "reads" | "chan
   kind: "connector_review",
   tools: Object.fromEntries(snapshot.map((t) => [t.name, { choice: choices[t.name], fingerprint: t.fingerprint }])),
 });
-const reviewTools = async (snapshot: any[], choices: Record<string, "reads" | "changes" | "off">, toolCallId: string) => {
-  const tools = await turn({ sidekick: true, reviews: reviewsOf(approvedCard("sidekick_connector_review", toolCallId, reviewDecision(snapshot, choices))) });
-  return call(tools, "sidekick_connector_review", { connector: "crm", fingerprints: Object.fromEntries(snapshot.map((t) => [t.name, t.fingerprint])) }, toolCallId);
+/** What the review card loads (GET /connectors/review-list): every tool in its shown form, with its fingerprint. */
+const cardList = async () => {
+  const row = await connectorRow();
+  return reviewList(row, row.snapshot!.tools);
+};
+/** The card decides on the list it loaded; the model's call names the connector only. */
+const reviewTools = async (choices: Record<string, "reads" | "changes" | "off">, toolCallId: string) => {
+  const tools = await turn({ sidekick: true, reviews: reviewsOf(approvedCard("sidekick_connector_review", toolCallId, reviewDecision(await cardList(), choices))) });
+  return call(tools, "sidekick_connector_review", { connector: "crm" }, toolCallId);
 };
 /** The real sidekick_agent_update tool; the agent lives in `store`. */
 const attachToAgent = async (store: { tools: unknown[] }, change: Record<string, unknown>) => {
@@ -211,7 +218,7 @@ const bringUp = async (): Promise<unknown[]> => {
   const connect = await call(out, "sidekick_connector_tools", { connector: "crm" });
   await signInThrough(connect.oauth.authorizationUrl);
   const listed = await call(out, "sidekick_connector_tools", { connector: "crm" });
-  await reviewTools(listed.tools, { find_contact: "reads", update_contact: "changes" }, "review-1");
+  await reviewTools({ find_contact: "reads", update_contact: "changes" }, "review-1");
   const store = { tools: [] as unknown[] };
   const attached = await attachToAgent(store, { connectors: { attach: [{ id: "crm" }] } });
   expect(attached.type).toBe("sidekick_changed");
@@ -312,7 +319,7 @@ describe("connectors end to end against a fake provider", () => {
 
     // 6. Review: a card for a super admin; the card's choices are what is saved.
     await expect(needsApproval(sk, "sidekick_connector_review")).resolves.toBe(true);
-    const reviewed = await reviewTools(listed.tools, { find_contact: "reads", update_contact: "changes" }, "review-1");
+    const reviewed = await reviewTools({ find_contact: "reads", update_contact: "changes" }, "review-1");
     expect(reviewed).toMatchObject({ type: "sidekick_connector_review", waitsFor: [] });
     const pinned = (await connectorRow()).tools;
     expect(pinned.find_contact).toMatchObject({ changesData: false, enabled: true });
@@ -379,7 +386,7 @@ describe("connectors end to end against a fake provider", () => {
     // The snapshot shows it as changed; a new review (with the new definition) brings it back.
     const relisted = await call(await sidekick(), "sidekick_connector_tools", { connector: "crm" });
     expect(relisted.tools.find((t: any) => t.name === "find_contact").state).toBe("changed");
-    await reviewTools(relisted.tools, { find_contact: "reads", update_contact: "changes" }, "review-2");
+    await reviewTools({ find_contact: "reads", update_contact: "changes" }, "review-2");
     expect((await connectorRow()).tools.find_contact.changed).toBeUndefined();
     const restored = await turn({ agentTools: store.tools, changing: "ask", canAnswerCards: true });
     expect(Object.keys(restored)).toContain("crm_find_contact");
@@ -424,7 +431,9 @@ describe("connectors end to end against a fake provider", () => {
     };
     const agentTools = await bringUp();
     const listed = await call(await sidekick(), "sidekick_connector_tools", { connector: "crm" });
-    const shownTool = listed.tools.find((t: any) => t.name === "find_contact");
+    // The model's overview carries none of it; the card's list is what the reviewer reads.
+    expect(JSON.stringify(listed)).not.toContain(FAR);
+    const shownTool = (await cardList()).find((t) => t.name === "find_contact")!;
     const chat = await turn({ agentTools, changing: "ask", canAnswerCards: true });
     const offered = chat.crm_find_contact;
     const schema: any = (offered.inputSchema as any).jsonSchema ?? z.toJSONSchema(offered.inputSchema);

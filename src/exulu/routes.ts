@@ -187,6 +187,7 @@ import { tagInfo,
   type BudgetDuration } from "./litellm/admin-client.ts";
 import { LiteLLMAdminError } from "./litellm/env.ts";
 import { isLiteLLMPassthroughPathAllowed } from "./litellm/passthrough-allowlist.ts";
+import { checkGatewayAccess } from "./litellm/gateway-access.ts";
 import {
   getTagDailyActivity,
   listTagsByPrefix,
@@ -232,7 +233,7 @@ import { handleOauthCallback } from "./auth/callback-handler.ts";
 import { handleCredentialSubmit } from "./auth/submit-handler.ts";
 import { handleSidekickSecret } from "@EE/sidekick/secret-store";
 import { handleSecretBodyParseError } from "./secret-body-errors";
-import { handleConnectorList } from "@EE/connectors/list-handler";
+import { handleConnectorList, handleConnectorReviewList } from "@EE/connectors/list-handler";
 import { handleCredentialList,
   handleCredentialDelete } from "./auth/manage-handlers.ts";
 import { OAUTH_CALLBACK_PATH } from "./auth/flow.ts";
@@ -546,6 +547,7 @@ export const createExpressRoutes = async (
 
   // What an ordinary signed-in person may know about connectors (names, reviewed tools, own connection).
   app.get("/connectors", handleConnectorList);
+  app.get("/connectors/review-list", handleConnectorReviewList);
 
   // Revokes the caller's stored credentials for one provider. Idempotent;
   // the next tool use re-prompts the credential form in chat.
@@ -2802,8 +2804,9 @@ export const createExpressRoutes = async (
 
   // Generic LiteLLM pass-through. Anything under /litellm/:project/v1/* is
   // forwarded to the local LiteLLM server with the master key injected as the
-  // Authorization header, so callers never see it. Exulu user authentication
-  // gates access, and the request is tagged with the user+role+project for
+  // Authorization header, so callers never see it. Exulu authentication gates
+  // access and the identity needs the role right Inference (super-admin people
+  // always pass, Agents-scoped API keys are always refused), and the request is tagged with the user+role+project for
   // cost attribution (same scheme as resolve-model.ts). Restricted to the /v1
   // OpenAI-compatible surface — LiteLLM admin paths (/model/new,
   // /key/generate, /user/*, etc.) are not reachable.
@@ -2837,6 +2840,12 @@ export const createExpressRoutes = async (
       return;
     }
     const user = authenticationResult.user;
+
+    const gatewayAccess = checkGatewayAccess(user);
+    if (!gatewayAccess.allowed) {
+      res.status(gatewayAccess.code).json({ detail: gatewayAccess.reason });
+      return;
+    }
 
     // Allowlist the OpenAI-compatible surface. Admin paths fail closed so
     // future LiteLLM admin endpoints don't accidentally become reachable.

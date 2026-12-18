@@ -48,6 +48,7 @@ jest.mock("@EE/rbac-update.ts", () => ({ handleRBACUpdate: jest.fn() }));
 jest.mock("@EE/entitlements", () => ({ checkLicense: () => ({ rbac: true }) }));
 
 import { createMutations } from "./index";
+import { asKeyIdentity } from "@SRC/auth/key-identity";
 import { applyAccessControl } from "@SRC/graphql/utilities/access-control";
 
 const skillsTable: any = {
@@ -163,7 +164,11 @@ describe("GraphQL skill mutations on a public skill", () => {
   it.each([
     ["the creator", nonOwner({ id: 1 }), []],
     ["a super admin", nonOwner({ super_admin: true }), []],
-    ["a super-admin API key", nonOwner({ type: "api", scope_mode: "admin", super_admin: true }), []],
+    [
+      "an API key with a write grant, also one stored as super admin",
+      asKeyIdentity(nonOwner({ type: "api", scope_mode: "admin", super_admin: true })),
+      [{ access_type: "User", user_id: "7", rights: "write" }],
+    ],
     ["a user with a write grant", nonOwner(), [{ access_type: "User", user_id: "7", rights: "write" }]],
     ["a role with a write grant", nonOwner(), [{ access_type: "Role", role_id: "r1", rights: "write" }]],
     ["a team with a write grant", nonOwner({ team: { id: "t1" } }), [{ access_type: "Team", team_id: "t1", rights: "write" }]],
@@ -174,6 +179,18 @@ describe("GraphQL skill mutations on a public skill", () => {
       skillMutations.skillsUpdateOneById(null, { id: skill.id, input: { description: "x" } }, ctx(db, user), {}),
     );
     expect(out).toEqual({ refused: false, message: PAST_GUARD });
+  });
+
+  it("refuses a non-owner API key without a grant, also one stored as super admin", async () => {
+    // asKeyIdentity is what authentication applies to every key row.
+    const skill = publicSkill();
+    const { db, writes } = makeDb("skills", skill, []);
+    const key = asKeyIdentity(nonOwner({ type: "api", scope_mode: "admin", super_admin: true }));
+    const out = await attempt(() =>
+      skillMutations.skillsUpdateOneById(null, { id: skill.id, input: { tags: ["a"] } }, ctx(db, key), {}),
+    );
+    expect(out.refused).toBe(true);
+    expect(writes).toEqual([]);
   });
 
   it("leaves reads alone: the skills query filter still matches every public row for a non-owner", () => {

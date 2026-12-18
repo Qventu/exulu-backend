@@ -130,6 +130,8 @@ export const buildSidekickAgent = (config: ExuluConfig, settings?: ResolvedSidek
     tools,
     skills: [],
     active: true,
+    // Thumbs up / down under each answer, stored like any agent's feedback (needs the agent-feedback licence).
+    feedback: true,
   };
 };
 

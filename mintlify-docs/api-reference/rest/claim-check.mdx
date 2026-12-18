@@ -236,7 +236,7 @@ curl -X POST "https://your-imp-host/claims/check" \
   }'
 ```
 
-This call has no `agent`, so the model comes from the platform's default claim-check model (`CLAIM_CHECK_DEFAULT_MODEL`). To use an `agent` with its own `claim_check.model` configuration instead, add `"agent": "<uuid>"`. Only a super-admin key may add `"model": "<model-id>"` to pick a model per call; any other caller gets `403` for that field.
+This call has no `agent`, so the model comes from the platform's default claim-check model (`CLAIM_CHECK_DEFAULT_MODEL`). To use an `agent` with its own `claim_check.model` configuration instead, add `"agent": "<uuid>"`. Only a super-admin person's token may add `"model": "<model-id>"` to pick a model per call; any other caller, every API key included, gets `403` for that field.
 
 The minimal version of the same call needs nothing but `content`: `"sources": [{ "content": "Die FST-2XT arbeitet mit 230 Volt." }]` works unchanged — see Source shape above.
 

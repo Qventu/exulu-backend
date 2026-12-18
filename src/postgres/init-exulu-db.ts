@@ -106,6 +106,15 @@ export async function migrateKnowledgePermission(db: Knex) {
   });
 }
 
+/**
+ * API keys can no longer be super admins. Demote any stored key that still
+ * is one. Idempotent, runs on every initdb; returns the rows changed.
+ */
+export async function demoteApiKeys(db: Knex): Promise<number> {
+  if (!(await db.schema.hasTable("users"))) return 0;
+  return db("users").where({ type: "api", super_admin: true }).update({ super_admin: false });
+}
+
 const up = async function (knex: Knex) {
   console.log("[EXULU] Database up.");
 
@@ -265,6 +274,9 @@ const up = async function (knex: Knex) {
       "image",
     ]);
   }
+
+  const demoted = await demoteApiKeys(knex);
+  if (demoted) console.log(`[EXULU] Demoted ${demoted} super-admin API key(s).`);
 
   // Private user preferences, deliberately outside generic GraphQL CRUD.
   await knex.raw(`
@@ -492,6 +504,7 @@ export const execute = async ({ contexts }: { contexts: ExuluContext[] }) => {
         users: "write",
         evals: "write",
         budget_management: "write",
+        inference: true,
       })
       .returning("id");
     adminRoleId = role[0].id;
@@ -528,6 +541,7 @@ export const execute = async ({ contexts }: { contexts: ExuluContext[] }) => {
   }
 
   const existingUser = await db.from("users").where({ email: "admin@exulu.com" }).first();
+  // A person (type "user"), created at init time only.
   if (!existingUser) {
     const password = await encryptString("admin");
     console.log("[EXULU] Creating default admin user.");

@@ -1,5 +1,6 @@
 import { checkRecordAccess } from "./check-record-access";
 import type { User } from "@EXULU_TYPES/models/user";
+import { asKeyIdentity } from "@SRC/auth/key-identity";
 
 const baseRole = {
   id: "r",
@@ -28,15 +29,23 @@ let recordIdCounter = 0;
 const newRecordId = () => `ag-test-${recordIdCounter++}`;
 
 describe("checkRecordAccess (API key scoping changes)", () => {
-  // A key is not more than its rights: only a super-admin key bypasses
-  // record access. Keys issued below super admin act with their role, like
-  // the person who issued them.
-  test("super-admin API key bypasses, with scope_mode admin or none", async () => {
+  // A key is not more than its rights: no key bypasses record access. Keys
+  // act with their role, like the person who issued them. Super-admin people
+  // keep their bypass.
+  test("a super-admin person bypasses", async () => {
+    const user = adminApiUser({ type: "user", super_admin: true });
+    const record = { id: newRecordId(), rights_mode: "private", created_by: "999" };
+    await expect(checkRecordAccess(record as any, "read", user)).resolves.toBe(true);
+    await expect(checkRecordAccess(record as any, "write", user)).resolves.toBe(true);
+  });
+
+  test("a key stored as super admin authenticates without the bypass, with scope_mode admin or none", async () => {
     for (const scope_mode of ["admin", undefined] as const) {
-      const user = adminApiUser({ scope_mode, super_admin: true });
+      // asKeyIdentity is what authentication applies to every key row.
+      const user = asKeyIdentity(adminApiUser({ scope_mode, super_admin: true }));
       const record = { id: newRecordId(), rights_mode: "private", created_by: "999" };
-      await expect(checkRecordAccess(record as any, "read", user)).resolves.toBe(true);
-      await expect(checkRecordAccess(record as any, "write", user)).resolves.toBe(true);
+      await expect(checkRecordAccess(record as any, "read", user)).resolves.toBe(false);
+      await expect(checkRecordAccess(record as any, "write", user)).resolves.toBe(false);
     }
   });
 

@@ -10,7 +10,8 @@ import { z } from "zod";
 import type { User } from "@EXULU_TYPES/models/user";
 import { fingerprintTool } from "@EE/connectors/fingerprint";
 import { HostNotApprovedError } from "@EE/connectors/guarded";
-import { shownForm, type ShownInput } from "@EE/connectors/shown-form";
+import { briefList, type BriefTool } from "@EE/connectors/review-list";
+import { SHOWN_DESCRIPTION_CHARS } from "@EE/connectors/shown-form";
 import { createMcpClient, McpCallError } from "@EE/connectors/mcp-client";
 import {
   accessTokenFor,
@@ -80,22 +81,10 @@ export type SidekickConnectorOutput =
   | {
       type: "sidekick_connector_tools";
       connector: ConnectorRef;
-      tools: Array<{
-        name: string;
-        /** The server's text, up to 2000 characters. Provider-controlled: never put it in an instruction. */
-        description: string;
-        descriptionTruncated?: true;
-        /** The top-level inputs (at most 40), each description cut at 300 characters: exactly what the model is offered. */
-        inputs: ShownInput[];
-        /** More than 40 top-level inputs: only the first 40 are listed (and keep a description). */
-        inputsTruncated?: true;
-        readOnlyHint?: boolean;
-        state: ConnectorToolState;
-        /** The saved choice; null when the tool was not reviewed. */
-        setting: ConnectorToolChoice | null;
-        /** Copy these into sidekick_connector_review unchanged. */
-        fingerprint: string;
-      }>;
+      /** One short line per tool (at most 300). The full definitions are shown on the review card, which loads them itself. */
+      tools: BriefTool[];
+      /** How many tools the snapshot holds. */
+      total: number;
       /** live: just read with the person's own account; stored: the list another person saved. */
       source: "live" | "stored";
       storedAt?: string;
@@ -227,9 +216,6 @@ type AppInput = z.infer<typeof appSchema>;
 const toolsSchema = z.object({ connector: z.string().min(1).describe("The connector's name.") });
 const reviewSchema = z.object({
   connector: z.string().min(1).describe("The connector's name."),
-  fingerprints: z
-    .record(z.string(), z.string())
-    .describe("Tool name to fingerprint: copy the `fingerprint` of every tool from sidekick_connector_tools, unchanged. The card shows these tools; the person chooses for each."),
 });
 type ReviewInput = z.infer<typeof reviewSchema> & { integrationReview?: CardDecision };
 const testSchema = z.object({
@@ -501,30 +487,18 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
   /** The tools output for a snapshot, with each tool's state and saved setting from the connector's pins. */
   const toolsOutput = async (c: Connector, list: SnapshotTool[], source: "live" | "stored"): Promise<SidekickConnectorOutput> => {
     const db = await getDb();
-    const pinOf = (name: string): PinnedTool | undefined => (Object.hasOwn(c.tools, name) ? c.tools[name] : undefined);
-    let shortened = 0;
-    const tools = list.map((t) => {
-      const pin = pinOf(t.name);
-      // The same shown form the agent's model is offered (turn-tools.ts): what is reviewed is what is offered.
-      const shown = shownForm(t);
-      if (shown.descriptionTruncated) shortened++;
-      return {
-        name: t.name,
-        description: shown.description,
-        ...(shown.descriptionTruncated ? { descriptionTruncated: true as const } : {}),
-        inputs: shown.inputs,
-        ...(shown.inputsTruncated ? { inputsTruncated: true as const } : {}),
-        ...(t.readOnlyHint !== undefined ? { readOnlyHint: t.readOnlyHint } : {}),
-        state: (!pin ? "new" : pin.changed || pin.fingerprint !== t.fingerprint ? "changed" : "reviewed") as ConnectorToolState,
-        setting: (!pin ? null : !pin.enabled ? "off" : pin.changesData ? "changes" : "reads") as ConnectorToolChoice | null,
-        fingerprint: t.fingerprint,
-      };
-    });
+    const shortened = list.filter((t) => (t.description ?? "").length > SHOWN_DESCRIPTION_CHARS).length;
+    const tools = briefList(c, list);
     const waits = await waitsOf(db, c);
     const count = list.length === 1 ? "1 tool" : `${list.length} tools`;
     const cutSentence = shortened
-      ? ` ${shortened === 1 ? "1 description was shortened" : `${shortened} descriptions were shortened`} to 2000 characters; the agent is offered exactly the shortened text shown here.`
+      ? ` ${shortened === 1 ? "1 description is" : `${shortened} descriptions are`} longer than 2000 characters; the review card and the agent get exactly the first 2000.`
       : "";
+    const briefSentence =
+      list.length > tools.length
+        ? ` Only the first ${tools.length} are listed here; the review card shows all ${list.length}.`
+        : "";
+    const cardSentence = " This list is a short overview: the review card shows each tool's full description and inputs.";
     const head =
       source === "live"
         ? `${count} found in "${c.name}" and saved for review.`
@@ -533,12 +507,13 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
       type: "sidekick_connector_tools",
       connector: ref(c),
       tools,
+      total: list.length,
       source,
       ...(source === "stored" && c.snapshot ? { storedAt: c.snapshot.at } : {}),
       ...(source === "stored" ? connectAddress(c) : {}),
       waitsFor: waits,
       whoCanApprove: whoCanApprove(waits),
-      result: `${head}${cutSentence} ${waitingSentence(c.name, waits)}`,
+      result: `${head}${cardSentence}${briefSentence}${cutSentence} ${waitingSentence(c.name, waits)}`,
     };
   };
 
@@ -550,7 +525,7 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
     config: [],
     needsApproval: false,
     description:
-      "List the tools a connector's server offers to this person and save them as the snapshot to review. Uses the person's own sign-in; without one a Connect button is shown. Without a sign-in of their own, the list another person stored is returned (source stored). Each tool has a name, description, inputs (the top-level inputs exactly as the agent will be offered them), readOnlyHint (the server's own claim, not proof), a state (new, reviewed, changed), the saved setting and a fingerprint to pass to sidekick_connector_review.",
+      "List the tools a connector's server offers to this person and save them as the snapshot to review. Uses the person's own sign-in; without one a Connect button is shown. Without a sign-in of their own, the list another person stored is returned (source stored). The answer is a short overview: per tool its name, the start of its description, readOnlyHint (the server's own claim, not proof), a state (new, reviewed, changed) and the saved setting. The full descriptions and inputs are shown to the super admin on the review card.",
     inputSchema: toolsSchema,
     execute: async (params: z.infer<typeof toolsSchema>, options?: { abortSignal?: unknown }): Promise<SidekickConnectorOutput> => {
       if (!user?.id) return opNoAccess(NO_USER);
@@ -622,7 +597,7 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
     needsApproval: true,
     needsApprovalFn: async () => rights.hosts,
     description:
-      "Show a super admin the tools of a connector's snapshot on a card, to choose for each one: only reads, changes data, or off. Pass the `fingerprints` (tool name to fingerprint) from sidekick_connector_tools unchanged. The card's choices are what gets saved; if a tool changed since, nothing is saved.",
+      "Show a super admin the tools of a connector's snapshot on a card, to choose for each one: only reads, changes data, or off. Pass only the connector's name: the card loads the tools itself and shows all of them. The card's choices are what gets saved; if a tool changed since, nothing is saved.",
     inputSchema: reviewSchema,
     execute: async (params: ReviewInput): Promise<SidekickConnectorOutput> => {
       if (!user?.id) return opNoAccess(NO_USER);
@@ -641,12 +616,11 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
           type: "sidekick_changed_meanwhile",
           result: `The tools of "${connector.name}" changed after they were shown. Run sidekick_connector_tools again and review them again; nothing was saved.`,
         };
-        const shownByModel = params.fingerprints ?? {};
         for (const [name, entry] of chosen) {
-          // The card may only choose among tools the model asked it to show.
-          if (!Object.hasOwn(shownByModel, name)) return opError(NOT_FROM_CARD);
+          // The card loaded the definitions from the server and sends back the fingerprint of each one it
+          // showed: a choice is saved only for the definition the super admin saw.
           const current = snapshot.get(name);
-          if (!current || current.fingerprint !== entry.fingerprint || shownByModel[name] !== entry.fingerprint) return staleReply;
+          if (!current || current.fingerprint !== entry.fingerprint) return staleReply;
         }
         const by = String(user.id);
         const at = new Date().toISOString();

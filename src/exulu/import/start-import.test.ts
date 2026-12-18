@@ -11,6 +11,7 @@ jest.mock("@SRC/uppy", () => ({
 import knexFactory from "knex";
 import { startImport, cancelImport, StartImportError } from "./start-import";
 import type { StartImportArgs, StartImportDeps } from "./start-import";
+import { asKeyIdentity } from "@SRC/auth/key-identity";
 
 // Connectionless real knex instance (same pattern as worker-deps.test.ts):
 // lets `db.raw(...)` compile genuine SQL -- via `.toString()` -- without a
@@ -245,14 +246,20 @@ describe("startImport", () => {
     expect(queue.add).toHaveBeenCalledTimes(1);
   });
 
-  it("I4: allows a super admin, person or key, to read any user's key", async () => {
+  it("I4: allows a super-admin person to read any user's key, not a key stored as super admin", async () => {
     const args = { ...baseArgs, s3Key: "test-bucket/user_42/imports/file.csv" };
 
     const admin = makeDeps({ user: { id: 7, super_admin: true } }, { first: undefined });
     await expect(startImport(admin.deps, args)).resolves.toEqual({ jobResultId: "job-1" });
 
-    const adminKey = makeDeps({ user: { id: 7, type: "api", super_admin: true } }, { first: undefined });
-    await expect(startImport(adminKey.deps, args)).resolves.toEqual({ jobResultId: "job-1" });
+    // Authentication presents every key through asKeyIdentity: no super admin.
+    const storedAdminKey = makeDeps(
+      { user: asKeyIdentity({ id: 7, type: "api", super_admin: true }) },
+      { first: undefined },
+    );
+    await expect(startImport(storedAdminKey.deps, args)).rejects.toMatchObject({
+      code: "IMPORT_S3_KEY_NOT_ALLOWED",
+    });
   });
 
   it("I4: an API key that is not a super admin imports from user_api/, not from a person's uploads", async () => {

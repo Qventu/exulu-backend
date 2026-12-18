@@ -54,3 +54,17 @@ describe("speakerCanWrite", () => {
     expect(postgresClient).toHaveBeenCalledTimes(2); // project row + rbac, same as before
   });
 });
+
+it("judges the owner on a row that is never a super-admin key", async () => {
+  const { resolveSandboxProjectId } = jest.requireMock("@EE/invoke-skills/project-sync") as {
+    resolveSandboxProjectId: jest.Mock;
+  };
+  let owner: unknown;
+  resolveSandboxProjectId.mockImplementationOnce(async (_a: unknown, deps: { getUser: (id: number) => Promise<unknown> }) => {
+    owner = await deps.getUser(9);
+    return null;
+  });
+  postgresClient.mockResolvedValue(dbWith({ id: 9, type: "api", super_admin: true }));
+  await resolveSessionProject({ projectId: "p1", ownerId: 9 });
+  expect(owner).toMatchObject({ id: 9, super_admin: false });
+});
