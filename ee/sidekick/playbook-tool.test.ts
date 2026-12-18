@@ -1,7 +1,7 @@
 import { parse, validate } from "graphql";
 
 import { createSDL } from "@SRC/graphql/schemas/index";
-import { evalRunsSchema, evalSetsSchema, rolesSchema, testCasesSchema, workflowTemplatesSchema } from "@EE/schemas";
+import { evalRunsSchema, evalSetsSchema, feedbackSchema, rolesSchema, testCasesSchema, workflowTemplatesSchema } from "@EE/schemas";
 import { addCoreFields, coreSchemas } from "@SRC/postgres/core-schema";
 
 import { findCustomerName } from "@SRC/__tests__/sidekick/customer-names";
@@ -190,6 +190,28 @@ describe("playbook content", () => {
     expect(body).not.toMatch(/so the results compare like for like/);
   });
 
+  it("method: improving an agent from feedback counts first, checks access before reading a conversation, and changes nothing unasked", () => {
+    const body = PLAYBOOKS.method.body;
+    expect(body).toMatch(/## Improving an agent from feedback/);
+    expect(body).toMatch(/Count first/);
+    expect(body).toMatch(/check whether the user may read the conversation, and only then read its messages/);
+    expect(body).toMatch(/Never read messages of a conversation the check did not answer for/);
+    expect(body).toMatch(/nothing is changed before the user confirms/);
+    expect(body).toMatch(/never names or contact details of the people who wrote them/);
+    expect(PLAYBOOKS.method.summary).toMatch(/feedback/);
+  });
+
+  it("reading-the-instance: the conversation behind a feedback entry is read only after the access check", () => {
+    const titles = READ_QUERIES.map((q) => q.title);
+    const check = titles.indexOf("The conversation a feedback entry was given in (may this person read it?)");
+    const messages = titles.indexOf("Messages of that conversation");
+    expect(check).toBeGreaterThan(-1);
+    expect(messages).toBe(check + 1);
+    expect(READ_QUERIES[messages]!.when).toMatch(/^Only after the query above answered for this session/);
+    expect(READ_QUERIES[messages]!.query).toMatch(/filters: \[\{ session: \{ eq: \$session \} \}\]/);
+    expect(PLAYBOOKS["reading-the-instance"].summary).toMatch(/feedback/);
+  });
+
   it("testing-and-scheduling: on a first switch-on, leaving the senders out means anyone may send", () => {
     const body = PLAYBOOKS["testing-and-scheduling"].body;
     expect(body).toMatch(/On a routine with no trigger yet, leaving it out means anyone who knows the address may send/);
@@ -296,6 +318,9 @@ describe("reading-the-instance queries", () => {
       addCoreFields(testCasesSchema),
       addCoreFields(evalRunsSchema),
       addCoreFields(workflowTemplatesSchema),
+      addCoreFields(feedbackSchema),
+      core.agentSessionsSchema(),
+      core.agentMessagesSchema(),
     ],
     [products],
     [],
