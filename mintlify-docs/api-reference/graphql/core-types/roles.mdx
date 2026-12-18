@@ -19,6 +19,7 @@ type role {
   users: String
   evals: String
   budget_management: String
+  inference: Boolean
   last_processed_at: Date
   embeddings_updated_at: Date
   createdAt: Date
@@ -39,6 +40,7 @@ type role {
 | `users` | Permission level for user and role administration. |
 | `evals` | Permission level for eval runs, sets, and test cases. |
 | `budget_management` | Permission level for budget administration. |
+| `inference` | Boolean. Allows the role's holders to call the model gateway (`/litellm/:project`). Only `true` allows; `false` and `null` deny. The column defaults to `false`, so existing roles have it off after the upgrade. Not a `"read"`/`"write"` level. |
 | `budget` | JSON budget envelope constraining total spend for users in this role. |
 | `last_processed_at` | Timestamp of the last knowledge-embedding pass over this record. |
 | `embeddings_updated_at` | Timestamp when vector embeddings were last regenerated. |
@@ -61,6 +63,7 @@ query {
       users
       evals
       budget_management
+      inference
     }
     pageInfo {
       currentPage

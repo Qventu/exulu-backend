@@ -39,6 +39,8 @@ API keys have the format `sk_<secret>/<keyname>`.
 
 Unauthenticated requests return `401`.
 
+The gateway also needs the **Inference** right. It answers `403` unless the caller is a super-admin person or the caller's role has Inference on. Agents-scoped API keys are always refused ("Agents-scoped API keys cannot use the model gateway."). Callers without a role are refused, with the message "Your role does not have the Inference right, which is required for the model gateway." See the [upgrade runbook](/self-hosting/upgrade-api-key-rights).
+
 ## Exposed surface
 
 Only paths under `/v1/` are proxied. Requests to any other path (LiteLLM admin paths like `/model/new`, `/key/generate`, `/user/*`) return `403 "Path ... is not exposed through the Exulu LiteLLM proxy."` — admin paths fail closed by design.
@@ -132,7 +134,7 @@ for await (const chunk of stream) {
 | Status | Condition |
 |---|---|
 | `401` | Missing or invalid credentials |
-| `403` | Path is not under `/v1/` |
+| `403` | Path is not under `/v1/`, or the caller lacks the Inference right |
 | `404` | Project ID not found or caller lacks access |
 | `503` | `EXULU_USE_LITELLM` is not `true`, or `LITELLM_MASTER_KEY` is not set |
 | `502` | Upstream LiteLLM proxy request failed (network or proxy error) |
