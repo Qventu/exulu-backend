@@ -15,7 +15,7 @@ export type OauthTokenRecord = {
 };
 
 /** The shape stored as the JSON blob in user_credentials.data for oauth rows. */
-interface OauthBlob {
+export interface OauthBlob {
   accessToken: string;
   refreshToken: string | null;
   tokenType: string | null;
@@ -24,7 +24,7 @@ interface OauthBlob {
   expiresAt: string | null;
 }
 
-function oauthRecordToBlob(r: OauthTokenRecord): OauthBlob {
+export function oauthRecordToBlob(r: OauthTokenRecord): OauthBlob {
   return {
     accessToken: r.accessToken,
     refreshToken: r.refreshToken ?? null,
@@ -34,7 +34,7 @@ function oauthRecordToBlob(r: OauthTokenRecord): OauthBlob {
   };
 }
 
-function oauthBlobToRecord(b: OauthBlob): OauthTokenRecord {
+export function oauthBlobToRecord(b: OauthBlob): OauthTokenRecord {
   return {
     accessToken: b.accessToken,
     refreshToken: b.refreshToken,
@@ -45,9 +45,9 @@ function oauthBlobToRecord(b: OauthBlob): OauthTokenRecord {
 }
 
 export const OAUTH_CALLBACK_PATH = "/oauth/callback";
-const STATE_TTL_MS = 10 * 60 * 1000;
+export const STATE_TTL_MS = 10 * 60 * 1000;
 // Treat tokens about to expire as expired so they don't die mid-request.
-const EXPIRY_SKEW_MS = 30 * 1000;
+export const EXPIRY_SKEW_MS = 30 * 1000;
 
 export const getOauthRedirectUri = () => {
   if (!process.env.BACKEND) {

@@ -1,0 +1,257 @@
+const mockHosts = jest.fn();
+const mockGet = jest.fn();
+const mockUpsert = jest.fn();
+const mockDelete = jest.fn();
+const mockConnectorGet = jest.fn();
+
+jest.mock("@EE/invoke-skills/skill-actions/approvals", () => ({ loadApprovedHosts: (...a: any[]) => mockHosts(...a) }));
+jest.mock("@SRC/exulu/auth/credential-store", () => ({
+  credentialStore: {
+    get: (...a: any[]) => mockGet(...a),
+    upsert: (...a: any[]) => mockUpsert(...a),
+    delete: (...a: any[]) => mockDelete(...a),
+  },
+}));
+jest.mock("./store", () => ({ connectorStore: { get: (...a: any[]) => mockConnectorGet(...a) } }));
+
+import CryptoJS from "crypto-js";
+import { decryptOauthState } from "@SRC/exulu/auth/flow";
+import { approvedFetchFn, HostNotApprovedError } from "./guarded";
+import {
+  accessTokenFor,
+  authorizationUrlFor,
+  clientSecretOf,
+  completeSignIn,
+  discoverSignIn,
+  registerAutomatically,
+} from "./sign-in";
+import type { Connector } from "./types";
+
+const SECRET_VALUE = "client-secret-VALUE";
+process.env.NEXTAUTH_SECRET = "test-secret";
+process.env.BACKEND = "https://imp.example.com";
+
+type Call = { url: string; method: string; headers: Record<string, string>; body?: string };
+const calls: Call[] = [];
+let routes: Record<string, { status: number; json?: unknown; text?: string }> = {};
+const net = {
+  lookup: async () => [{ address: "93.184.216.34", family: 4 as const }],
+  requestImpl: async (t: any) => {
+    const key = t.url.toString();
+    calls.push({ url: key, method: t.method, headers: t.headers, body: t.body });
+    const r = routes[key] ?? { status: 404, text: "" };
+    const text = r.text ?? JSON.stringify(r.json ?? {});
+    return { status: r.status, headers: { "content-type": "application/json" }, body: (async function* () { yield Buffer.from(text); })() };
+  },
+};
+
+const hubspotAS = {
+  issuer: "https://mcp.hubspot.com",
+  authorization_endpoint: "https://app.hubspot.com/oauth/authorize",
+  token_endpoint: "https://mcp.hubspot.com/oauth/v3/token",
+  token_endpoint_auth_methods_supported: ["client_secret_post"],
+  code_challenge_methods_supported: ["S256"],
+  scopes_supported: [],
+};
+const approve = (...hosts: string[]) => mockHosts.mockResolvedValue(hosts.map((host) => ({ host, by: "a", at: "t" })));
+
+const connector = (over: Partial<Connector> = {}): Connector => ({
+  id: "c1",
+  name: "hubspot",
+  description: "",
+  url: "https://mcp.hubspot.com/",
+  signIn: {
+    authorizationEndpoint: "https://app.hubspot.com/oauth/authorize",
+    tokenEndpoint: "https://mcp.hubspot.com/oauth/v3/token",
+    clientAuth: "client_secret_post",
+    scopes: ["a", "b"],
+    resource: "https://mcp.hubspot.com/",
+  },
+  clientId: "cid",
+  clientSecretVariable: "HS_SECRET",
+  tools: {},
+  snapshot: null,
+  createdBy: "1",
+  createdAt: "",
+  updatedAt: "",
+  ...over,
+});
+const db = {
+  from: () => ({
+    where: () => ({
+      select: () => ({ first: async () => ({ value: CryptoJS.AES.encrypt(SECRET_VALUE, "test-secret").toString(), encrypted: true }) }),
+    }),
+  }),
+};
+const blob = (over: Record<string, unknown> = {}) => ({
+  provider: "connector:c1",
+  userId: 7,
+  authType: "oauth",
+  data: { accessToken: "old-access", refreshToken: "old-refresh", tokenType: "Bearer", scopes: null, expiresAt: new Date(Date.now() - 1000).toISOString(), ...over },
+});
+
+beforeEach(() => {
+  jest.resetAllMocks();
+  calls.length = 0;
+  routes = {};
+  approve("mcp.hubspot.com");
+});
+
+describe("discoverSignIn", () => {
+  it("reports manual registration for metadata without a registration endpoint", async () => {
+    routes["https://mcp.hubspot.com/.well-known/oauth-protected-resource"] = { status: 200, json: { resource: "https://mcp.hubspot.com/", authorization_servers: ["https://mcp.hubspot.com"] } };
+    routes["https://mcp.hubspot.com/.well-known/oauth-authorization-server"] = { status: 200, json: hubspotAS };
+    const out = await discoverSignIn(db, { url: "https://mcp.hubspot.com/" }, net);
+    expect(out).toMatchObject({ ok: true, registration: "manual" });
+    if (out.ok) {
+      expect(out.signIn).toMatchObject({ tokenEndpoint: hubspotAS.token_endpoint, clientAuth: "client_secret_post", scopes: [], resource: "https://mcp.hubspot.com/" });
+    }
+  });
+
+  it("reports automatic registration when a registration endpoint is published", async () => {
+    routes["https://mcp.hubspot.com/.well-known/oauth-authorization-server"] = {
+      status: 200,
+      json: { ...hubspotAS, registration_endpoint: "https://mcp.hubspot.com/register", token_endpoint_auth_methods_supported: ["none", "client_secret_basic"] },
+    };
+    const out = await discoverSignIn(db, { url: "https://mcp.hubspot.com/" }, net);
+    expect(out).toMatchObject({ ok: true, registration: "automatic" });
+    if (out.ok) expect(out.signIn.clientAuth).toBe("client_secret_basic");
+  });
+
+  it("does not contact an authorization server on an unapproved host", async () => {
+    routes["https://mcp.hubspot.com/.well-known/oauth-protected-resource"] = { status: 200, json: { authorization_servers: ["https://auth.other.example"] } };
+    const out = await discoverSignIn(db, { url: "https://mcp.hubspot.com/" }, net);
+    expect(out).toEqual({ ok: false, reason: "host_not_approved", host: "auth.other.example" });
+    expect(calls.every((c) => new URL(c.url).hostname === "mcp.hubspot.com")).toBe(true);
+  });
+
+  it("reports no_sign_in when nothing is published", async () => {
+    const out = await discoverSignIn(db, { url: "https://mcp.hubspot.com/" }, net);
+    expect(out).toMatchObject({ ok: false, reason: "no_sign_in" });
+  });
+});
+
+describe("approvedFetchFn", () => {
+  it("refuses an unapproved host and returns a Response for an approved one", async () => {
+    routes["https://mcp.hubspot.com/x"] = { status: 200, json: { a: 1 } };
+    const f = approvedFetchFn(db, net);
+    expect(await (await f("https://mcp.hubspot.com/x")).json()).toEqual({ a: 1 });
+    await expect(f("https://evil.example/x")).rejects.toBeInstanceOf(HostNotApprovedError);
+  });
+});
+
+describe("registerAutomatically", () => {
+  it("returns the client id and secret to the caller", async () => {
+    routes["https://mcp.hubspot.com/register"] = { status: 201, json: { client_id: "abc", client_secret: "shh" } };
+    const out = await registerAutomatically(db, { ...connector().signIn!, registrationEndpoint: "https://mcp.hubspot.com/register" }, "hubspot", net);
+    expect(out).toEqual({ clientId: "abc", clientSecret: "shh" });
+    expect(JSON.parse(calls[0].body!).redirect_uris).toEqual(["https://imp.example.com/oauth/callback"]);
+  });
+});
+
+describe("authorizationUrlFor", () => {
+  it("carries resource, PKCE S256 and a state for the connector provider", () => {
+    const url = new URL(authorizationUrlFor(connector(), 7));
+    expect(url.searchParams.get("resource")).toBe("https://mcp.hubspot.com/");
+    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(url.searchParams.get("code_challenge")).toBeTruthy();
+    expect(url.searchParams.get("scope")).toBe("a b");
+    const state = decryptOauthState(url.searchParams.get("state")!);
+    expect(state).toMatchObject({ provider: "connector:c1", toolId: "hubspot", userId: 7 });
+    expect(state.codeVerifier).toBeTruthy();
+  });
+});
+
+describe("clientSecretOf", () => {
+  it("decrypts the variable", async () => {
+    expect(await clientSecretOf(db, connector())).toBe(SECRET_VALUE);
+    expect(await clientSecretOf(db, connector({ clientSecretVariable: null }))).toBeNull();
+  });
+});
+
+describe("completeSignIn", () => {
+  it("exchanges the code with resource and the client secret, then stores the blob", async () => {
+    mockConnectorGet.mockResolvedValue(connector());
+    routes["https://mcp.hubspot.com/oauth/v3/token"] = { status: 200, json: { access_token: "new-access", refresh_token: "new-refresh", expires_in: 3600, token_type: "Bearer" } };
+    await completeSignIn(db, "c1", { code: "the-code", codeVerifier: "ver", userId: 7 }, net);
+    const body = new URLSearchParams(calls[0].body!);
+    expect(body.get("grant_type")).toBe("authorization_code");
+    expect(body.get("resource")).toBe("https://mcp.hubspot.com/");
+    expect(body.get("code_verifier")).toBe("ver");
+    expect(body.get("client_secret")).toBe(SECRET_VALUE);
+    expect(mockUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: "connector:c1",
+        userId: 7,
+        authType: "oauth",
+        data: expect.objectContaining({ accessToken: "new-access", refreshToken: "new-refresh", scopes: "a b", expiresAt: expect.any(String) }),
+      }),
+    );
+  });
+
+  it("sends no secret for client_auth none and basic auth in the header for basic", async () => {
+    routes["https://mcp.hubspot.com/oauth/v3/token"] = { status: 200, json: { access_token: "t" } };
+    const base = connector().signIn!;
+    mockConnectorGet.mockResolvedValue(connector({ signIn: { ...base, clientAuth: "none" } }));
+    await completeSignIn(db, "c1", { code: "c", userId: 7 }, net);
+    expect(calls[0].body).not.toContain("client_secret");
+    expect(calls[0].headers.Authorization).toBeUndefined();
+    mockConnectorGet.mockResolvedValue(connector({ signIn: { ...base, clientAuth: "client_secret_basic" } }));
+    await completeSignIn(db, "c1", { code: "c", userId: 7 }, net);
+    expect(calls[1].headers.Authorization).toMatch(/^Basic /);
+    expect(calls[1].body).not.toContain("client_secret");
+  });
+
+  it("puts only the status and the OAuth error code in the error", async () => {
+    mockConnectorGet.mockResolvedValue(connector());
+    routes["https://mcp.hubspot.com/oauth/v3/token"] = {
+      status: 400,
+      json: { error: "invalid_grant", error_description: "code the-code was used", client_secret: SECRET_VALUE },
+    };
+    const error = await completeSignIn(db, "c1", { code: "the-code", userId: 7 }, net).catch((e) => e);
+    expect(error.message).toBe("The token request failed: HTTP 400 (invalid_grant).");
+    expect(error.message).not.toContain("the-code");
+    expect(error.message).not.toContain(SECRET_VALUE);
+    expect(mockUpsert).not.toHaveBeenCalled();
+  });
+});
+
+describe("accessTokenFor", () => {
+  it("returns null without a stored token", async () => {
+    mockGet.mockResolvedValue(null);
+    expect(await accessTokenFor(db, connector(), 7, net)).toBeNull();
+  });
+
+  it("returns a token that has not expired", async () => {
+    mockGet.mockResolvedValue(blob({ expiresAt: new Date(Date.now() + 3_600_000).toISOString() }));
+    expect(await accessTokenFor(db, connector(), 7, net)).toBe("old-access");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("refreshes an expired token and keeps the old refresh token when none comes back", async () => {
+    mockGet.mockResolvedValue(blob());
+    routes["https://mcp.hubspot.com/oauth/v3/token"] = { status: 200, json: { access_token: "fresh", expires_in: 60 } };
+    expect(await accessTokenFor(db, connector(), 7, net)).toBe("fresh");
+    const body = new URLSearchParams(calls[0].body!);
+    expect(body.get("grant_type")).toBe("refresh_token");
+    expect(body.get("refresh_token")).toBe("old-refresh");
+    expect(body.get("resource")).toBe("https://mcp.hubspot.com/");
+    expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ accessToken: "fresh", refreshToken: "old-refresh" }) }));
+  });
+
+  it("deletes the row when the refresh fails, and logs no response detail", async () => {
+    mockGet.mockResolvedValue(blob());
+    routes["https://mcp.hubspot.com/oauth/v3/token"] = { status: 400, json: { error: "invalid_grant", error_description: "leak-me" } };
+    const spy = jest.spyOn(console, "error").mockImplementation(() => {});
+    expect(await accessTokenFor(db, connector(), 7, net)).toBeNull();
+    expect(JSON.stringify(spy.mock.calls)).not.toContain("leak-me");
+    spy.mockRestore();
+    expect(mockDelete).toHaveBeenCalledWith("connector:c1", 7);
+  });
+
+  it("deletes an expired row that has no refresh token", async () => {
+    mockGet.mockResolvedValue(blob({ refreshToken: null }));
+    expect(await accessTokenFor(db, connector(), 7, net)).toBeNull();
+    expect(mockDelete).toHaveBeenCalledWith("connector:c1", 7);
+  });
+});

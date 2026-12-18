@@ -1,5 +1,8 @@
 import type { Request, Response } from "express";
 import { credentialStore } from "./credential-store";
+import { postgresClient } from "@SRC/postgres/client";
+import { connectorIdOf } from "@EE/connectors/types";
+import { connectorStore } from "@EE/connectors/store";
 import { requestValidators } from "../../validators/requests";
 
 /**
@@ -13,7 +16,19 @@ export const handleCredentialList = async (req: Request, res: Response): Promise
     res.status(authResult.code ?? 401).json({ ok: false, error: "authentication required" });
     return;
   }
-  const credentials = await credentialStore.listByUser(authResult.user.id);
+  const stored = await credentialStore.listByUser(authResult.user.id);
+  const credentials: Array<(typeof stored)[number] & { label: string }> = [];
+  for (const credential of stored) {
+    const connectorId = connectorIdOf(credential.provider);
+    if (!connectorId) {
+      credentials.push({ ...credential, label: credential.provider });
+      continue;
+    }
+    const { db } = await postgresClient();
+    const connector = await connectorStore.get(db, connectorId);
+    // A row whose connector no longer exists is left out.
+    if (connector) credentials.push({ ...credential, label: connector.name });
+  }
   res.status(200).json({ ok: true, credentials });
 };
 
