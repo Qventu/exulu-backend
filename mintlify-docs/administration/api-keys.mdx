@@ -82,7 +82,7 @@ Looking for your personal token? See the [Personal token](#personal-token-token)
 
 <RightsCallout right="api (read)" />
 
-Your personal token is a short-lived JWT that identifies you. It is valid for the duration of your current session and expires when your session ends. Unlike org API keys, the personal token cannot be stored and reused across sessions.
+Your personal token is a JWT that identifies you. It is valid for 90 days from the moment it was issued, and it stops working earlier if you renew it or an admin invalidates it. Unlike org API keys, it expires, so do not build unattended integrations on it.
 
 ### Viewing the token
 
@@ -103,18 +103,39 @@ curl https://your-imp-host/api/... \
 
 Use **Copy example** to copy the full snippet with your current token substituted in.
 
-### When the token expires
+### How long a token is valid
 
-If the token is expired, the page shows "Expired — sign in again" and a **Sign in again** button. After signing back in, the page shows a fresh token.
+A token is valid for 90 days from the moment it was issued. The backend enforces this itself, so tokens issued earlier with a longer expiry also stop working 90 days after they were issued. A request with an expired token is answered with `401` and the message "This token has expired. Get a new one from the token page."
+
+Operators can change the lifetime with the optional `PERSONAL_TOKEN_MAX_AGE_DAYS` variable. See [Environment variables](/self-hosting/environment-variables#core).
+
+If the token on the page is expired, the page shows "Expired — sign in again" and a **Sign in again** button. After signing back in, the page shows a fresh token.
+
+### Renewing a token
+
+Click **Renew token** on the `/token` page and confirm. From that moment, every token that was issued to you earlier stops working immediately, and the page shows a new token. Requests with an old token are answered with `401` and the message "This token was invalidated. Get a new one from the token page."
+
+Use this when a token was copied somewhere it should not be, for example into a chat or a shared script.
+
+- Browsers where you are signed in keep working. They receive a fresh token automatically.
+- Renewing does not sign you out anywhere.
+- Update every IDE or script configuration that holds the old token.
+- API keys are not affected.
+
+An admin can do the same for another user. See [Invalidating a user's tokens](/administration/users-access/overview#invalidate-tokens).
 
 ### Difference from org API keys
 
 | | Org API key | Personal token |
 | --- | --- | --- |
-| **Lifetime** | Long-lived (until deleted) | Session-scoped (expires with your session) |
+| **Lifetime** | Long-lived (until deleted) | 90 days from issue, shorter if renewed or invalidated |
 | **Identity** | Acts as the org (or a role) | Acts as you personally |
-| **Storage** | Store securely for reuse | Do not store; re-fetch from this page per session |
-| **Use case** | Service integrations, scripts | Personal API exploration, one-off scripts |
+| **Storage** | Store securely for reuse | Do not rely on a stored copy; get a new one from this page when it expires |
+| **Use case** | Service integrations, CI, servers and other unattended scripts | Personal API exploration, IDE connections, one-off scripts |
+
+<Note>
+For long-running integrations such as CI, servers and scripts that run unattended, use an API key instead of a personal token. Personal tokens expire.
+</Note>
 
 <Note>
 Need an org-level key? See the [Org API keys](#org-api-keys-keys) section above. See the [Developers](/developers/setup) section and [API reference](/api-reference/graphql/introduction) for authentication details and the full API surface.

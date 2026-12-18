@@ -62,9 +62,15 @@ The panel opens as a sheet on the right side. It contains:
 
 **Access** — role and team selectors. Changing either prompts a confirmation dialog before committing the change.
 
-**Actions** — a **Reset password…** button that generates a temporary password you copy and deliver to the user manually.
+**Actions** — a **Reset password…** button that generates a temporary password you copy and deliver to the user manually. **Invalidate tokens** is described below.
 
 **Danger zone** — the super-admin toggle and a **Delete user** button.
+
+### Invalidating a user's tokens {#invalidate-tokens}
+
+**Invalidate tokens** in the **Actions** section of the user panel makes every personal token issued to that user before that moment stop working immediately. Their requests with an old token are answered with `401`. Browsers where the user is signed in continue to work and receive a fresh token automatically. The action does not sign the user out and does not affect API keys.
+
+Super admins and roles with the Users right set to Write can use it. API keys cannot. Users can do the same for themselves with **Renew token** on the [token page](/administration/api-keys#renewing-a-token).
 
 ### Super-admin toggle
 
