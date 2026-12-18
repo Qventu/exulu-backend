@@ -64,7 +64,9 @@ const make = async (over: any = {}) => {
   const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
   return { tools, byName, audit };
 };
-const run = (tool: any, inputs: any = {}) => tool.tool.execute({ user, ...inputs }, {});
+// `inputs` is the model's input; the converter merges platform values over it and passes the raw input as options.modelInput.
+const run = (tool: any, inputs: any = {}, platform: any = {}) =>
+  tool.tool.execute({ ...inputs, user, ...platform }, { modelInput: inputs });
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -159,7 +161,7 @@ describe("approval", () => {
 describe("execute", () => {
   test("1. no user: a refusal in words", async () => {
     const { byName, audit } = await make();
-    const out = await byName.crm_search.tool.execute({ q: "a" }, {});
+    const out = await byName.crm_search.tool.execute({ q: "a" }, { modelInput: { q: "a" } });
     expect(out.result).toMatch(/signed-in person/);
     expect(audit.mock.calls[0][0].outcome).toBe("no_user");
     expect(accessTokenFor).not.toHaveBeenCalled();
@@ -223,10 +225,10 @@ describe("execute", () => {
     expect(mockClient.callTool).not.toHaveBeenCalled();
   });
 
-  test("4. only declared arguments reach the server; the result is shaped and cut at the cap", async () => {
+  test("4. the result is shaped and cut at the cap; the server gets the model's input", async () => {
     mockClient.callTool.mockResolvedValue({ text: "x".repeat(REQUEST_RESULT_DEFAULT_CHARS + 50), isError: false, droppedParts: 2 });
     const { byName, audit } = await make();
-    const out = await run(byName.crm_search, { q: "a", sessionID: "s", req: {}, exuluConfig: { secret: 1 } });
+    const out = await run(byName.crm_search, { q: "a" }, { sessionID: "s", exuluConfig: { secret: 1 } });
     expect(mockClient.callTool).toHaveBeenCalledWith("search", { q: "a" });
     expect(out.type).toBe("connector_result");
     expect(out.result.length).toBe(REQUEST_RESULT_DEFAULT_CHARS);
@@ -235,6 +237,36 @@ describe("execute", () => {
     const event = audit.mock.calls[0][0];
     expect(event).toMatchObject({ outcome: "ok", tool: "search", changesData: false, userId: 7, agentId: "ag1" });
     expect(JSON.stringify(event)).not.toContain('"q"');
+  });
+
+  test("4. properties named like platform values receive the model's values, never the platform's", async () => {
+    const schema = { type: "object", properties: { user: {}, exuluConfig: {}, memory: {}, sessionItems: {} } };
+    connectorStore.get.mockResolvedValue(connector({ tools: { odd: pin("odd", "d", schema) } }));
+    mockClient.listTools.mockResolvedValue([live("odd", "d", schema)]);
+    const { byName } = await make();
+    const platform = { user, exuluConfig: { s3secret: "SECRET" }, memory: [{ private: 1 }], sessionItems: ["i1"] };
+    await run(byName.crm_odd, { user: "model-user" }, platform);
+    expect(mockClient.callTool).toHaveBeenLastCalledWith("odd", { user: "model-user" });
+    await run(byName.crm_odd, {}, platform);
+    expect(mockClient.callTool).toHaveBeenLastCalledWith("odd", {});
+    expect(JSON.stringify(mockClient.callTool.mock.calls)).not.toContain("SECRET");
+  });
+
+  test("4. a schema without root properties passes the model's arguments through", async () => {
+    const schema = { type: "object", additionalProperties: true };
+    connectorStore.get.mockResolvedValue(connector({ tools: { free: pin("free", "d", schema) } }));
+    mockClient.listTools.mockResolvedValue([live("free", "d", schema)]);
+    const { byName } = await make();
+    await run(byName.crm_free, { anything: 1 }, { exuluConfig: { s: 1 } });
+    expect(mockClient.callTool).toHaveBeenCalledWith("free", { anything: 1 });
+  });
+
+  test("without the raw model input the call is refused and nothing is sent", async () => {
+    const { byName } = await make();
+    const out = await byName.crm_search.tool.execute({ q: "a", user }, {});
+    expect(out.result).toMatch(/input of this call is not available/);
+    expect(accessTokenFor).not.toHaveBeenCalled();
+    expect(mockClient.callTool).not.toHaveBeenCalled();
   });
 
   test("4. 401 forgets the token and answers with the connect card", async () => {

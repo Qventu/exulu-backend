@@ -666,8 +666,24 @@ export const convertExuluToolsToAiSdkTools = async (
         if (auditLogger.shouldAuditTool(event.toolId)) auditLogger.record(buildConnectorCallEvent(event));
       },
     });
+    // A platform tool always wins a name: a connector tool whose id or name is already taken in this
+    // turn (or is an id the converter special-cases) is not offered. First connector wins as well.
+    const taken = new Set<string>(["agentic_context_search", "readFile", "writeFile", "bash", RUN_SKILL_ACTION_TOOL_ID]);
+    for (const t of [...(currentTools ?? []), ...(allExuluTools ?? [])]) {
+      taken.add(t.id);
+      taken.add(t.name);
+      taken.add(sanitizeToolName(t.name));
+    }
+    for (const c of configs ?? []) taken.add(c.id);
     for (const tool of connectorTools) {
-      if (!disabled.has(tool.id)) currentTools.push(tool);
+      if (disabled.has(tool.id)) continue;
+      const names = [tool.id, tool.name, sanitizeToolName(tool.name)];
+      if (names.some((n) => taken.has(n)) || isMemoryToolId(tool.id)) {
+        console.warn(`[EXULU] Connector tool "${tool.id}" not offered: the name is already used by another tool.`);
+        continue;
+      }
+      names.forEach((n) => taken.add(n));
+      currentTools.push(tool);
     }
   }
 
@@ -874,7 +890,9 @@ export const convertExuluToolsToAiSdkTools = async (
                 // Present only inside a routine run: routine.runs.current.update({ status }).
                 routine: routineHandleFactory?.({ kind: "tool", id: cur.id }),
               },
-              options,
+              // `modelInput` is the model's own validated input, before platform values were merged
+              // into the first argument. Set here, after `options`, so nothing can pre-set it.
+              { ...options, modelInput: inputs },
             );
 
             // @daniel.jost 

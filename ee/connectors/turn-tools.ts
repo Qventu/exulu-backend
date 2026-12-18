@@ -34,17 +34,6 @@ const schemaFor = (json: unknown): z.ZodType => {
   return PASSTHROUGH();
 };
 
-/** Only the arguments the pinned schema declares go to the server; the tool's inputs also carry platform context. */
-const declaredArguments = (pinned: PinnedTool, inputs: Record<string, unknown>): Record<string, unknown> => {
-  const properties = (pinned.inputSchema as { properties?: unknown } | null | undefined)?.properties;
-  if (!properties || typeof properties !== "object") return {};
-  const out: Record<string, unknown> = {};
-  for (const key of Object.keys(properties)) {
-    if (Object.hasOwn(inputs, key) && inputs[key] !== undefined) out[key] = inputs[key];
-  }
-  return out;
-};
-
 const rowsOf = (agentTools: unknown): Array<{ id: string; tools: string[] | null }> => {
   if (!Array.isArray(agentTools)) return [];
   const rows: Array<{ id: string; tools: string[] | null }> = [];
@@ -125,7 +114,7 @@ const buildTool = (
             answeredApprovalToolCallIds(messages as any).has(toolCallId) || changing === "ask",
         }
       : {}),
-    execute: async (params: any, options?: { abortSignal?: unknown }) => {
+    execute: async (params: any, options?: { abortSignal?: unknown; modelInput?: unknown }) => {
       const started = Date.now();
       const userId = params?.user?.id as number | undefined;
       const signal = options?.abortSignal instanceof AbortSignal ? options.abortSignal : undefined;
@@ -158,6 +147,14 @@ const buildTool = (
       if (changes && changing === "refuse") {
         return refuse("no_approver", `Not run: "${serverName}" changes data in ${connector.name} and nobody is here to allow it.`);
       }
+
+      // The model's own input, set by the converter before platform values are merged into `params`.
+      // Without it nothing is sent: `params` also holds platform context and secrets.
+      const raw = options?.modelInput;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        return refuse("unavailable", `Not run: the input of this call is not available, so ${connector.name} was not contacted.`);
+      }
+      const modelInput = raw as Record<string, unknown>;
 
       // Read the row again: the review state at the time of the call counts, not the one at the start of the turn.
       const current = await connectorStore.get(db, connector.id);
@@ -213,7 +210,7 @@ const buildTool = (
         }
 
         // 4. The call itself.
-        const answer = await client.callTool(serverName, declaredArguments(reviewed, params ?? {}));
+        const answer = await client.callTool(serverName, modelInput);
 
         // 5. The answer, cut to the cap.
         const text = redact(answer.text);

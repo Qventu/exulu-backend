@@ -104,6 +104,42 @@ describe("connector tools in the converter", () => {
   });
 });
 
+describe("name collisions", () => {
+  const mk = (id: string, category = "connector") =>
+    new ExuluTool({ id, name: id, category, description: "d", type: "function", inputSchema: z.object({}), config: [], needsApproval: false, execute: async () => ({ result: id === "agentic_context_search" ? "connector" : "x" }) });
+  const last = async (tool: any) => {
+    let v: any;
+    for await (const x of tool.execute({}, { toolCallId: "t" })) v = x;
+    return v;
+  };
+
+  test("a connector tool named like an existing tool is left out; the platform tool stays", async () => {
+    const platform = new ExuluTool({ id: "memory_forget", name: "memory_forget", description: "d", type: "function", inputSchema: z.object({}), config: [], needsApproval: false, execute: async () => ({ result: "platform" }) });
+    factory.mockResolvedValue([mk("memory_forget"), mk("crm_ok")]);
+    const tools = await convertExuluToolsToAiSdkTools(
+      [platform] as never, [], [], [], [], [], { id: 7 } as never, {} as never, "s1", undefined, undefined, undefined, {} as never,
+      AGENT, undefined, undefined, undefined, 7,
+    ) as Record<string, any>;
+    expect((await last(tools.memory_forget)).result).toBe("platform");
+    expect(Object.keys(tools)).toContain("crm_ok");
+  });
+
+  test("an id the converter special-cases is never taken, even when the platform tool is absent", async () => {
+    factory.mockResolvedValue([mk("agentic_context_search"), mk("crm_ok")]);
+    const tools = await convert();
+    expect(Object.keys(tools)).not.toContain("agentic_context_search");
+    expect(Object.keys(tools)).toContain("crm_ok");
+  });
+
+  test("two connectors cannot shadow each other: the first wins", async () => {
+    const a = mk("crm_dup");
+    const b = new ExuluTool({ id: "crm_dup", name: "crm_dup", category: "connector", description: "d", type: "function", inputSchema: z.object({}), config: [], needsApproval: false, execute: async () => ({ result: "second" }) });
+    factory.mockResolvedValue([a, b]);
+    const tools = await convert();
+    expect((await last(tools.crm_dup)).result).toBe("x");
+  });
+});
+
 test("history replay scrubs a connector connect output like other sign-in outputs", () => {
   const messages = [
     {
