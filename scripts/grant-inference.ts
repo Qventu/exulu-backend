@@ -120,13 +120,16 @@ function printReport(report: RunbookReport, options: RunbookOptions): void {
     );
   }
   console.log("");
-  if (options.apply) {
-    console.log(`Granted Inference to ${report.rolesToGrant.length} role(s).`);
-  } else {
-    console.log(
-      `Run again with --apply to grant Inference to ${report.rolesToGrant.length} role(s).`,
-    );
-  }
+  console.log(closingLine(report, options));
+}
+
+/** The report's last line. With no role to grant there is nothing to apply. */
+export function closingLine(report: Pick<RunbookReport, "rolesToGrant">, options: RunbookOptions): string {
+  const count = report.rolesToGrant.length;
+  if (count === 0) return "Nothing to grant.";
+  return options.apply
+    ? `Granted Inference to ${count} role(s).`
+    : `Run again with --apply to grant Inference to ${count} role(s).`;
 }
 
 async function main() {

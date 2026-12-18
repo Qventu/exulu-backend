@@ -1,7 +1,7 @@
 import { readFileSync } from "fs";
 import { join } from "path";
 import { getPostgresConnectionConfig } from "../src/postgres/client";
-import { parseArgs, runRunbook } from "./grant-inference";
+import { closingLine, parseArgs, runRunbook } from "./grant-inference";
 
 const target = { host: "h", port: "5432", database: "d" };
 
@@ -149,5 +149,21 @@ describe("grant-inference runbook", () => {
     ).toEqual({ host: "db", port: 5433, user: "u", database: "n", password: "p", ssl: { rejectUnauthorized: false } });
     const d = getPostgresConnectionConfig({} as any);
     expect(d).toMatchObject({ port: 5432, database: "exulu", ssl: false });
+  });
+});
+
+describe("closingLine", () => {
+  const role = { id: "r2", name: "editor" };
+  it("says there is nothing to grant when no role needs it, dry run or apply", () => {
+    expect(closingLine({ rolesToGrant: [] }, { apply: false, includeExternal: false })).toBe("Nothing to grant.");
+    expect(closingLine({ rolesToGrant: [] }, { apply: true, includeExternal: false })).toBe("Nothing to grant.");
+  });
+  it("names the count otherwise", () => {
+    expect(closingLine({ rolesToGrant: [role] }, { apply: false, includeExternal: false })).toBe(
+      "Run again with --apply to grant Inference to 1 role(s).",
+    );
+    expect(closingLine({ rolesToGrant: [role] }, { apply: true, includeExternal: false })).toBe(
+      "Granted Inference to 1 role(s).",
+    );
   });
 });
