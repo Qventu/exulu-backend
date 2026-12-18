@@ -1,18 +1,19 @@
 export const DEFAULT_PERSONAL_TOKEN_MAX_AGE_DAYS = 90;
 
 /**
- * Maximum age of a personal token in days. Optional override via
- * PERSONAL_TOKEN_MAX_AGE_DAYS; anything that is not a positive number falls
- * back to the default. Read at call time, never at import time.
+ * Maximum age of a personal token in whole days. Optional override via
+ * PERSONAL_TOKEN_MAX_AGE_DAYS: parsed with Number(), floored, and accepted only
+ * within 1..3650; anything else falls back to the default. Same rule as the
+ * frontend signer. Read at call time, never at import time.
  */
 export function personalTokenMaxAgeDays(
   env: Record<string, string | undefined> = process.env,
 ): number {
-  const parsed = Number(env.PERSONAL_TOKEN_MAX_AGE_DAYS);
-  if (!env.PERSONAL_TOKEN_MAX_AGE_DAYS || !Number.isFinite(parsed) || parsed <= 0) {
+  const days = Math.floor(Number(env.PERSONAL_TOKEN_MAX_AGE_DAYS));
+  if (!Number.isFinite(days) || days < 1 || days > 3650) {
     return DEFAULT_PERSONAL_TOKEN_MAX_AGE_DAYS;
   }
-  return parsed;
+  return days;
 }
 
 export type TokenFreshness =

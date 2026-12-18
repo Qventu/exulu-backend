@@ -23,10 +23,18 @@ describe("token freshness", () => {
     expect(checkTokenFreshness({ iat: sec("2026-09-19T11:59:59Z") }, {}, now, 90)).toEqual({ ok: false, reason: "expired" });
     expect(checkTokenFreshness({ iat: sec("2026-09-19T12:00:01Z") }, {}, now, 90)).toEqual({ ok: true });
   });
+  it("fails closed on an unparsable cutoff", () => {
+    expect(checkTokenFreshness({ iat: sec("2026-12-18T11:00:00Z") }, { tokens_valid_after: "not a date" }, now, 90))
+      .toEqual({ ok: false, reason: "invalidated" });
+  });
+  it("accepts a token issued exactly at the maximum age", () => {
+    const iat = Math.floor(now.getTime() / 1000) - 90 * 86400;
+    expect(checkTokenFreshness({ iat }, {}, now, 90)).toEqual({ ok: true });
+  });
   it.each([undefined, null, "1766059200", NaN])("refuses iat = %p", (iat) => {
     expect(checkTokenFreshness({ iat }, {}, now, 90)).toEqual({ ok: false, reason: "no-iat" });
   });
-  it.each([[undefined, 90], ["", 90], ["abc", 90], ["0", 90], ["-5", 90], ["30", 30], ["365", 365]])(
+  it.each([[undefined, 90], ["", 90], ["abc", 90], ["0", 90], ["-5", 90], ["0.5", 90], ["1e21", 90], ["1e-7", 90], ["Infinity", 90], ["99999", 90], ["3651", 90], ["30", 30], ["365", 365], ["30.9", 30], ["3650", 3650]])(
     "personalTokenMaxAgeDays(%p) = %p", (raw, expected) => {
       expect(personalTokenMaxAgeDays({ PERSONAL_TOKEN_MAX_AGE_DAYS: raw as any })).toBe(expected);
     });
