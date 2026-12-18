@@ -212,6 +212,11 @@ describe("playbook content", () => {
     expect(PLAYBOOKS["reading-the-instance"].summary).toMatch(/feedback/);
   });
 
+  it("agent-settings: names the feedback switch in the editor's words, and the agent query reads it", () => {
+    expect(PLAYBOOKS["agent-settings"].body).toMatch(/`feedback` \("Feedback collection"\): shows a thumbs up and a thumbs down/);
+    expect(READ_QUERIES.find((q) => q.title === "One agent in full")!.query).toMatch(/\bfeedback\b/);
+  });
+
   it("testing-and-scheduling: on a first switch-on, leaving the senders out means anyone may send", () => {
     const body = PLAYBOOKS["testing-and-scheduling"].body;
     expect(body).toMatch(/On a routine with no trigger yet, leaving it out means anyone who knows the address may send/);
