@@ -1015,6 +1015,8 @@ CREATE TABLE IF NOT EXISTS connectors (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
+-- pending_hosts came after the table: a database that already has the table gets it here.
+ALTER TABLE connectors ADD COLUMN IF NOT EXISTS pending_hosts jsonb NOT NULL DEFAULT '[]'::jsonb;
 `;
 }
 
