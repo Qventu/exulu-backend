@@ -590,45 +590,41 @@ describe("sidekick_connector_tools", () => {
     expect(setting).toEqual({ r: "reads", c: "changes", o: "off", n: null });
   });
 
-  it("gives a description in full up to 2000 characters and says so when it was cut", async () => {
-    const long = { name: "big", description: "x".repeat(2500), inputSchema: { type: "object" } };
-    const mid = { name: "mid", description: "y".repeat(1500), inputSchema: { type: "object" } };
+  // Found on a real server (HubSpot): the full definitions of every tool made the result larger than a
+  // tool result may be, it was cut, and the review could not start.
+  it("stays small for a server with many large tools, and stores every definition in full", async () => {
+    const properties = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`input_${i}`, { type: "string", description: "p".repeat(400) }]));
+    const many = Array.from({ length: 80 }, (_, i) => ({
+      name: `tool_${i}`,
+      description: `Tool number ${i}.\n\n${"x".repeat(2500)}`,
+      inputSchema: { type: "object", properties },
+    }));
     put();
-    (createMcpClient as jest.Mock).mockReturnValue(server([long, mid]));
+    (createMcpClient as jest.Mock).mockReturnValue(server(many));
     const out: any = await exec(build().tools, { connector: "crm" });
-    const byName = Object.fromEntries(out.tools.map((t: any) => [t.name, t]));
-    expect(byName.big.description).toHaveLength(2000);
-    expect(byName.big.descriptionTruncated).toBe(true);
-    expect(byName.mid.description).toHaveLength(1500);
-    expect(byName.mid.descriptionTruncated).toBeUndefined();
-    expect(out.result).toContain("1 description was shortened");
-    expect(out.result).not.toContain("xxxx");
-    expect(mockRows.get("id-crm").snapshot.tools[0].description).toHaveLength(2500);
+    expect(out.tools).toHaveLength(80);
+    expect(out.total).toBe(80);
+    expect(JSON.stringify(out).length).toBeLessThan(25_000);
+    expect(out.tools[3].summary.startsWith("Tool number 3. xxx")).toBe(true);
+    expect(out.tools[3].summary.length).toBeLessThanOrEqual(161);
+    expect(JSON.stringify(out)).not.toContain("pppp");
+    expect(out.result).toContain("80 descriptions are longer than 2000 characters");
+    expect(out.result).toContain("review card");
+    const stored = mockRows.get("id-crm").snapshot.tools;
+    expect(stored).toHaveLength(80);
+    expect(stored[0].description).toHaveLength(`Tool number 0.\n\n`.length + 2500);
+    expect(Object.keys(stored[0].inputSchema.properties)).toHaveLength(30);
     noSecret(out);
   });
 
-  it("lists each tool's top-level inputs exactly as the model will be offered them", async () => {
-    const inputSchema = {
-      type: "object",
-      properties: { query: { type: "string", description: "w".repeat(350), title: "HIDDEN" }, limit: { type: "number" }, deep: { type: "object", properties: { x: { type: "string", description: "NESTED" } } } },
-      required: ["query"],
-    };
+  it("lists at most 300 tools to the model and says the card shows all", async () => {
     put();
-    (createMcpClient as jest.Mock).mockReturnValue(server([{ name: "find", description: "Find.", inputSchema }]));
+    (createMcpClient as jest.Mock).mockReturnValue(server(Array.from({ length: 301 }, (_, i) => ({ name: `t${i}`, description: "d", inputSchema: { type: "object" } }))));
     const out: any = await exec(build().tools, { connector: "crm" });
-    expect(out.tools[0].inputs).toEqual([
-      { name: "query", type: "string", required: true, description: "w".repeat(300) },
-      { name: "limit", type: "number", required: false, description: "" },
-      { name: "deep", type: "object", required: false, description: "" },
-    ]);
-    expect(out.tools[0]).not.toHaveProperty("inputsTruncated");
-    expect(JSON.stringify(out)).not.toContain("NESTED");
-    const many = Object.fromEntries(Array.from({ length: 41 }, (_, i) => [`p${i}`, { type: "string" }]));
-    put();
-    (createMcpClient as jest.Mock).mockReturnValue(server([{ name: "wide", description: "Wide.", inputSchema: { type: "object", properties: many } }]));
-    const wide: any = await exec(build().tools, { connector: "crm" });
-    expect(wide.tools[0].inputs).toHaveLength(40);
-    expect(wide.tools[0].inputsTruncated).toBe(true);
+    expect(out.tools).toHaveLength(300);
+    expect(out.total).toBe(301);
+    expect(out.result).toContain("Only the first 300 are listed here; the review card shows all 301.");
+    expect(mockRows.get("id-crm").snapshot.tools).toHaveLength(301);
   });
 
   it("contacts nothing while the address is not allowed", async () => {
@@ -657,8 +653,12 @@ describe("sidekick_connector_tools", () => {
     expect(byName.moved.state).toBe("changed");
     expect(byName.fresh.state).toBe("new");
     expect(byName.fresh.readOnlyHint).toBe(false);
-    expect(byName.fresh.description.length).toBe(500);
-    expect(byName.known.fingerprint).toBe(fingerprintTool(def("known")));
+    // The model gets a short overview only: the start of the description, no fingerprint, no inputs.
+    expect(byName.fresh.summary).toBe(`${"x".repeat(160)}…`);
+    expect(byName.known.summary).toBe("known description");
+    expect(Object.keys(byName.fresh).sort()).toEqual(["name", "readOnlyHint", "setting", "state", "summary"]);
+    expect(out.total).toBe(3);
+    expect(mockRows.get("id-crm").snapshot.tools[0].fingerprint).toBe(fingerprintTool(def("known")));
     expect(connectorStore.markChanged).toHaveBeenCalledWith(expect.anything(), "id-crm", "moved", expect.any(String));
     const snapshot = mockRows.get("id-crm").snapshot;
     expect(snapshot.tools.map((t: any) => t.name)).toEqual(["known", "moved", "fresh"]);
@@ -772,14 +772,24 @@ describe("sidekick_connector_review", () => {
     expect(mockRows.get("id-crm").tools).toEqual({});
   });
 
-  it("refuses a card choice for a tool the model did not ask to show", async () => {
+  it("saves what the card chose from the stored list; the model passes only the connector's name", async () => {
     withSnapshot();
     const out: any = await exec(build().review, {
       connector: "crm",
-      fingerprints: { a: fps.a },
-      integrationReview: card({ a: { choice: "reads", fingerprint: fps.a }, b: { choice: "reads", fingerprint: fps.b } }),
+      integrationReview: card({ a: { choice: "reads", fingerprint: fps.a }, b: { choice: "off", fingerprint: fps.b } }),
     });
-    expect(out.type).toBe("sidekick_error");
+    expect(out.type).toBe("sidekick_connector_review");
+    expect(Object.keys(mockRows.get("id-crm").tools).sort()).toEqual(["a", "b"]);
+    expect(mockRows.get("id-crm").tools.b.enabled).toBe(false);
+  });
+
+  it("refuses a card choice for a tool that is not in the stored list, and saves nothing", async () => {
+    withSnapshot();
+    const out: any = await exec(build().review, {
+      connector: "crm",
+      integrationReview: card({ a: { choice: "reads", fingerprint: fps.a }, ghost: { choice: "reads", fingerprint: "f" } }),
+    });
+    expect(out.type).toBe("sidekick_changed_meanwhile");
     expect(mockRows.get("id-crm").tools).toEqual({});
   });
 });
