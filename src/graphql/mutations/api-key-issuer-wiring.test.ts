@@ -508,6 +508,85 @@ describe("usersCopyOneById never writes a super-admin key", () => {
   });
 });
 
+// A Platform key always acts with a role, whoever writes it (super admins
+// included); keys stored without one stay editable while the edit leaves
+// `role` alone.
+const ROLE_REQUIRED = "An API key with role scope needs a role.";
+const storedRolelessKey = { id: 12, type: "api", super_admin: false, scope_mode: "admin", role: null };
+
+describe("usersCreateOne never writes a Platform key without a role", () => {
+  it("refuses a super admin creating one, and writes nothing", async () => {
+    const { db, writes } = makeDb();
+    expect(await run("usersCreateOne", { input: { ...newKey, scope_mode: "admin" } }, db, superAdmin)).toBe(
+      ROLE_REQUIRED,
+    );
+    expect(await run("usersCreateOne", { input: { ...newKey, scope_mode: "admin", role: "" } }, db, superAdmin)).toBe(
+      ROLE_REQUIRED,
+    );
+    expect(writes).toEqual([]);
+  });
+
+  it("lets a super admin create an Agents key without a role", async () => {
+    const { db, writes } = makeDb();
+    await run("usersCreateOne", { input: { ...newKey, scope_mode: "agents", agent_ids: ["a1"] } }, db, superAdmin);
+    expect(writes.find((w) => w.op === "insert" && w.table === "users")?.values).toMatchObject({ scope_mode: "agents" });
+  });
+
+  it("still lets a non-super-admin issuer create one with their own role filled in", async () => {
+    const { db, writes } = makeDb();
+    await run("usersCreateOne", { input: { ...newKey, scope_mode: "admin" } }, db, keyIssuer);
+    expect(writes.find((w) => w.op === "insert" && w.table === "users")?.values).toMatchObject({ role: OWN });
+  });
+});
+
+describe.each([
+  ["usersUpdateOneById", (id: number, input: any) => ({ id, input })],
+  ["usersUpdateOne", (id: number, input: any) => ({ where: [{ id: { eq: id } }], input })],
+])("%s never clears a Platform key's role", (key, args) => {
+  it("refuses a super admin clearing it, and writes nothing", async () => {
+    for (const role of [null, ""]) {
+      const { db, writes } = makeDb({ user: storedKey });
+      expect(await run(key, args(10, { role }), db, superAdmin)).toBe(ROLE_REQUIRED);
+      expect(writes).toEqual([]);
+    }
+  });
+
+  it("refuses an explicit null role on a stored role-less key too", async () => {
+    const { db, writes } = makeDb({ user: storedRolelessKey });
+    expect(await run(key, args(12, { role: null }), db, superAdmin)).toBe(ROLE_REQUIRED);
+    expect(writes).toEqual([]);
+  });
+
+  it("renames a stored role-less key", async () => {
+    const { db, writes } = makeDb({ user: storedRolelessKey });
+    await run(key, args(12, { firstname: "renamed" }), db, superAdmin);
+    expect(writes.find((w) => w.op === "update" && w.table === "users")?.values).toMatchObject({ firstname: "renamed" });
+  });
+
+  it("moves a stored role-less key to a team and project, and assigns it a role", async () => {
+    const moved = makeDb({ user: storedRolelessKey });
+    await run(key, args(12, { team: "t1", project: "p1" }), moved.db, superAdmin);
+    expect(moved.writes.find((w) => w.op === "update" && w.table === "users")?.values).toMatchObject({
+      team: "t1",
+      project: "p1",
+    });
+
+    const assigned = makeDb({ user: storedRolelessKey });
+    await run(key, args(12, { role: OTHER }), assigned.db, superAdmin);
+    expect(assigned.writes.find((w) => w.op === "update" && w.table === "users")?.values).toMatchObject({
+      role: OTHER,
+    });
+  });
+});
+
+describe("usersCopyOneById never writes a Platform key without a role", () => {
+  it("refuses a super admin copying a role-less key", async () => {
+    const { db, writes } = makeDb({ user: storedRolelessKey });
+    expect(await run("usersCopyOneById", { id: 12 }, db, superAdmin)).toBe(ROLE_REQUIRED);
+    expect(writes).toEqual([]);
+  });
+});
+
 /**
  * Source check that no users write path in mutations/index.ts escapes the
  * guard. Every `.insert(` / `.update(` call is mapped to the mutation it sits
@@ -515,7 +594,7 @@ describe("usersCopyOneById never writes a super-admin key", () => {
  * their write; any write in a mutation this test does not know fails it, so
  * a new write path has to be looked at.
  */
-describe("every users write in mutations/index.ts calls assertNoSuperAdminKey", () => {
+describe("every users write in mutations/index.ts calls assertNoSuperAdminKey and assertPlatformKeyHasRole", () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { readFileSync } = require("node:fs");
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -529,17 +608,25 @@ describe("every users write in mutations/index.ts calls assertNoSuperAdminKey", 
 
   /** Write call sites with the mutation each sits in. */
   const sites: { mutation: string; line: number; guardedBefore: boolean }[] = [];
+  /** Same, for the role guard (assertPlatformKeyHasRole). */
+  const roleSites: { mutation: string; line: number; guardedBefore: boolean }[] = [];
   let current = "(module)";
   let guardSeen = false;
+  let roleGuardSeen = false;
   lines.forEach((line, i) => {
     const start = line.match(MUTATION_START);
     if (start) {
       current = start[1] ?? start[2] ?? start[3];
       guardSeen = false;
+      roleGuardSeen = false;
     }
     if (isComment(line)) return;
     if (line.includes("assertNoSuperAdminKey(")) guardSeen = true;
-    if (WRITE.test(line)) sites.push({ mutation: current, line: i + 1, guardedBefore: guardSeen });
+    if (line.includes("assertPlatformKeyHasRole(")) roleGuardSeen = true;
+    if (WRITE.test(line)) {
+      sites.push({ mutation: current, line: i + 1, guardedBefore: guardSeen });
+      roleSites.push({ mutation: current, line: i + 1, guardedBefore: roleGuardSeen });
+    }
   });
 
   // The users table reaches these; each must be guarded.
@@ -559,6 +646,12 @@ describe("every users write in mutations/index.ts calls assertNoSuperAdminKey", 
     const own = sites.filter((s) => s.mutation === mutation);
     expect(own.length).toBeGreaterThan(0);
     // Each site is printed with its line on failure.
+    for (const site of own) expect(site).toEqual({ ...site, guardedBefore: true });
+  });
+
+  it.each(USERS_WRITES)("%s calls assertPlatformKeyHasRole before writing", (mutation) => {
+    const own = roleSites.filter((s) => s.mutation === mutation);
+    expect(own.length).toBeGreaterThan(0);
     for (const site of own) expect(site).toEqual({ ...site, guardedBefore: true });
   });
 

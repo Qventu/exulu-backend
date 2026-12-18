@@ -191,6 +191,31 @@ export function assertNoSuperAdminKey(existing: Row | undefined, input: Row): vo
   }
 }
 
+/**
+ * A Platform key (type "api", scope_mode anything but "agents"; a stored key
+ * without scope_mode acts as role scope) always acts with a role, since no
+ * key is a super admin. Binds every caller, super admins included, and runs
+ * after `prepareApiKeyCreate` has filled in an issuer's own role.
+ *
+ * Judged on the write, not on the stored row alone, so keys stored without a
+ * role before this rule (former super-admin keys) stay editable: a write that
+ * does not touch `role` passes. Refused are: creating a Platform key without
+ * a role, explicitly clearing a Platform key's role, and turning a row into a
+ * Platform key (a person into a key, an Agents key into a Platform key)
+ * without a role. `existing` is the stored row, undefined for a create.
+ */
+export function assertPlatformKeyHasRole(existing: Row | undefined, input: Row): void {
+  const result = { ...existing, ...input };
+  const isPlatformKey = (row: Row | undefined): boolean => row?.type === "api" && row.scope_mode !== "agents";
+  if (!isPlatformKey(result)) return;
+  const noRole = (value: unknown): boolean => value == null || value === "";
+  const setsRole = Object.prototype.hasOwnProperty.call(input, "role") && input.role !== undefined;
+  const becomesPlatformKey = !existing || !isPlatformKey(existing);
+  if ((setsRole && noRole(input.role)) || (becomesPlatformKey && noRole(result.role))) {
+    throw new Error("An API key with role scope needs a role.");
+  }
+}
+
 /** Returns the row to insert (super_admin: false, role resolved). Throws on any violation. */
 export async function prepareApiKeyCreate(issuer: User, input: Row, deps: IssuerDeps): Promise<Row> {
   // Creating a person stays reserved for super admins; same message as before

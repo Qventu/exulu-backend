@@ -70,6 +70,7 @@ import { isOwnUserSelfServiceWrite } from "../utilities/user-self-service";
 import {
   assertApiKeyRemovable,
   assertNoSuperAdminKey,
+  assertPlatformKeyHasRole,
   prepareApiKeyCreate,
   prepareApiKeyUpdate,
   type IssuerDeps,
@@ -613,6 +614,7 @@ export function createMutations(
       // The copy is the source row under a new id: never a super-admin key.
       if (table.name.singular === "user") {
         assertNoSuperAdminKey(undefined, item);
+        assertPlatformKeyHasRole(undefined, item);
       }
       // A session naming the Sidekick needs someone who may use it (ee/sidekick/gates.ts).
       const sidekickRefusal = sidekickSessionWriteRefusal({ table: tableNamePlural, agent: item.agent, user: context.user });
@@ -740,6 +742,8 @@ export function createMutations(
       if (table.name.singular === "user") {
         const stored = args.upsert && input.id != null ? await db.from("users").where({ id: input.id }).first() : undefined;
         assertNoSuperAdminKey(stored, input);
+        // A Platform key acts with a role (after prepareApiKeyCreate filled one in).
+        assertPlatformKeyHasRole(stored, input);
       }
 
       if (table.type === "items") {
@@ -984,7 +988,10 @@ export function createMutations(
       // Never a super-admin key, for every caller: judged on the stored row
       // (in full; `item` holds only the requested columns) plus this input.
       if (table.name.singular === "user") {
-        assertNoSuperAdminKey(await db.from("users").where({ id: item.id }).first(), input);
+        const stored = await db.from("users").where({ id: item.id }).first();
+        assertNoSuperAdminKey(stored, input);
+        // A Platform key keeps a role; edits that leave `role` alone still pass.
+        assertPlatformKeyHasRole(stored, input);
       }
 
       // Update item. Knex `.update().returning(cols)` resolves to an ARRAY
@@ -1169,7 +1176,10 @@ export function createMutations(
       //
       // Never a super-admin key, for every caller: judged on the stored row plus this input.
       if (table.name.singular === "user") {
-        assertNoSuperAdminKey(await db.from("users").where({ id }).first(), input);
+        const stored = await db.from("users").where({ id }).first();
+        assertNoSuperAdminKey(stored, input);
+        // A Platform key keeps a role; edits that leave `role` alone still pass.
+        assertPlatformKeyHasRole(stored, input);
       }
       await db(tableNamePlural)
         .where({ id })
