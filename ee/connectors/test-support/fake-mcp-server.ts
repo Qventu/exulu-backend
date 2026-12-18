@@ -32,6 +32,10 @@ export const createFakeProvider = (
     expiresIn: 3600,
     /** The token endpoint refuses refresh_token requests, echoing the request the way some providers do. */
     rejectRefresh: false,
+    /** The token endpoint refuses authorization_code requests with this status, echoing the request. */
+    rejectCode: null as null | 400 | 401,
+    /** The registration endpoint refuses with 400, echoing the request. */
+    rejectRegistration: false,
     /** The MCP endpoint answers this status to every call, whatever the token. */
     mcpStatus: null as null | 401 | 403,
     /** find_contact puts the request's Authorization header into its answer. */
@@ -52,6 +56,7 @@ export const createFakeProvider = (
   const tokenRequests: Array<{ params: Record<string, string>; authorization?: string }> = [];
   const registrations: Array<Record<string, any>> = [];
   let counter = 0;
+  const sessions = new Set<string>();
 
   const json = (status: number, body: unknown, headers: Record<string, string> = {}) => ({
     status,
@@ -102,6 +107,14 @@ export const createFakeProvider = (
     const client = clients.get(clientId ?? "");
     if (!client) return json(401, { error: "invalid_client" });
     if (client.secret !== undefined && client.secret !== secret) return json(401, { error: "invalid_client" });
+    if (params.grant_type === "authorization_code" && state.rejectCode) {
+      secrets.push(...[params.code, params.code_verifier].filter((v): v is string => !!v));
+      return json(state.rejectCode, {
+        error: state.rejectCode === 401 ? "invalid_client" : "invalid_grant",
+        error_description: `code=${params.code} code_verifier=${params.code_verifier} client_secret=${secret ?? ""} was refused`,
+        request: req.body,
+      });
+    }
     if (params.grant_type === "authorization_code") {
       const entry = codes.get(params.code ?? "");
       codes.delete(params.code ?? "");
@@ -129,6 +142,9 @@ export const createFakeProvider = (
   const registerEndpoint = (req: { body: string }) => {
     const body = JSON.parse(req.body);
     registrations.push(body);
+    if (state.rejectRegistration) {
+      return json(400, { error: "invalid_client_metadata", error_description: `refused ${req.body}`, request: req.body });
+    }
     counter += 1;
     const clientId = `reg-client-${counter}`;
     if (state.registrationIssuesSecret) {
@@ -146,9 +162,17 @@ export const createFakeProvider = (
     const bearer = req.headers["authorization"]?.match(/^Bearer (.+)$/)?.[1];
     if (!bearer || !accessTokens.has(bearer)) return json(401, { error: "invalid_token" });
     const message = JSON.parse(req.body);
+    const reply = (result: unknown, headers: Record<string, string> = {}) => json(200, { jsonrpc: "2.0", id: message.id, result }, headers);
+    if (message.method === "initialize") {
+      counter += 1;
+      const id = `fake-session-${counter}`;
+      sessions.add(id);
+      return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1" } }, { "mcp-session-id": id });
+    }
+    // Everything after initialize must carry the session id the server issued.
+    const sid = req.headers["mcp-session-id"];
+    if (!sid || !sessions.has(sid)) return json(400, { error: "missing or unknown session: initialize first" });
     if (message.method === "notifications/initialized") return empty(202);
-    const reply = (result: unknown) => json(200, { jsonrpc: "2.0", id: message.id, result }, { "mcp-session-id": "fake-session" });
-    if (message.method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1" } });
     if (message.method === "tools/list") {
       return reply({
         tools: Object.entries(state.tools).map(([name, t]) => ({
