@@ -76,7 +76,7 @@ import { connectorStore } from "@EE/connectors/store";
 import { addApprovedHosts, loadApprovedHosts } from "@EE/invoke-skills/skill-actions/approvals";
 import { collectIntegrationReviews } from "@SRC/exulu/skills/decisions";
 
-import { createSidekickConnectorTools } from "./connector-tools";
+import { createSidekickConnectorTools, whoCanApprove } from "./connector-tools";
 import { storeVariableSecret } from "./secret-store";
 
 const CLIENT_SECRET = "cs-SECRET-VALUE-999";
@@ -691,6 +691,48 @@ describe("sidekick_connector_tools", () => {
     expect(forgetToken).not.toHaveBeenCalled();
     expect(out.type).toBe("sidekick_error");
     expect(out.result).toContain("may not");
+  });
+});
+
+describe("who can take the next step", () => {
+  const all: any = ["address", "app_details", "first_sign_in", "review"];
+
+  // Found on a live instance: a super admin was told "a super admin has to review the tools" and asked where to do that.
+  it("tells a super admin they can review now, and which tool shows the card", () => {
+    const text = whoCanApprove(["review"], { hosts: true, keys: true });
+    expect(text).toContain("The person in this chat is a super admin");
+    expect(text).toContain("sidekick_connector_review");
+    expect(text).not.toContain("needs a super admin");
+  });
+
+  it("tells everyone else that they cannot, and that there is no screen for it", () => {
+    const text = whoCanApprove(["review"], { hosts: false, keys: true });
+    expect(text).toContain("the person in this chat is not one");
+    expect(text).toContain("There is no screen for it");
+  });
+
+  it("says for each step whether this person can take it", () => {
+    const keysOnly = whoCanApprove(all, { hosts: false, keys: true });
+    expect(keysOnly).toContain("Allowing the address needs a super admin; the person in this chat is not one.");
+    expect(keysOnly).toContain("may manage keys and can give the app details now");
+    expect(keysOnly).toContain("The first sign-in can be done by anyone");
+    const neither = whoCanApprove(["app_details"], { hosts: false, keys: false });
+    expect(neither).toContain("the person in this chat may not");
+  });
+
+  it("without a person it stays general, and nothing waiting says so", () => {
+    expect(whoCanApprove(["review"])).toBe("Reviewing the tools needs a super admin.");
+    expect(whoCanApprove([], { hosts: true, keys: true })).toBe("Nothing is waiting.");
+  });
+
+  it("the tool list of a connector waiting for review tells a super admin to open the card", async () => {
+    put({ snapshot: { tools: [snap("a")], by: "7", at: "x" } });
+    (accessTokenFor as jest.Mock).mockResolvedValue(null);
+    const asAdmin: any = await exec(build(superAdmin).tools, { connector: "crm" });
+    expect(asAdmin.waitsFor).toContain("review");
+    expect(asAdmin.whoCanApprove).toContain("can review the tools right now");
+    const asOther: any = await exec(build(keyManager).tools, { connector: "crm" });
+    expect(asOther.whoCanApprove).toContain("the person in this chat is not one");
   });
 });
 
