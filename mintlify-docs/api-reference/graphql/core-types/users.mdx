@@ -44,7 +44,7 @@ type user {
 | Field | Notes |
 | --- | --- |
 | `type` | Account type: `"user"` for human accounts, `"api"` for service accounts, `"external"` for self-registered guest-mode users (redirected out of the internal app). |
-| `super_admin` | When `true`, bypasses all role-based permission checks. |
+| `super_admin` | When `true`, bypasses all role-based permission checks. Never applies to `type: "api"`: an API key is never a super admin, and writes that would set it on a key are refused. |
 | `scope_mode` | Restricts which agents the user can open; `"all"` or `"assigned"` (limits to `agent_ids`). |
 | `agent_ids` | JSON array of agent IDs; only effective when `scope_mode` is `"assigned"`. |
 | `role` | ID string of the assigned `role` record. |
