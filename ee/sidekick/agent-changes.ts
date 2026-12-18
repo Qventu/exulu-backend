@@ -27,6 +27,8 @@ export type AgentChanges = {
   welcomemessage?: string;
   model?: string;
   sandbox_enabled?: boolean;
+  /** Thumbs up / down under the agent's answers ("Feedback collection"). */
+  feedback?: boolean;
   max_tool_steps?: number;
   tools?: { enable?: string[]; disable?: string[]; web_search?: { provider?: WebSearchProviderId; variable: string } };
   skills?: { attach?: string[]; detach?: string[] };
@@ -83,6 +85,7 @@ export const agentChangesObject = z.object({
   welcomemessage: z.string().optional(),
   model: z.string().min(1).optional(),
   sandbox_enabled: z.boolean().optional(),
+  feedback: z.boolean().optional(),
   max_tool_steps: z.number().int().min(0).max(50).optional(),
   tools: z
     .object({
@@ -229,6 +232,7 @@ const SCALAR_KEYS = [
   "welcomemessage",
   "model",
   "sandbox_enabled",
+  "feedback",
   "max_tool_steps",
 ] as const;
 

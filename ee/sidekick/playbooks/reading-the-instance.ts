@@ -40,7 +40,7 @@ export const READ_QUERIES: ReadQuery[] = [
     instructions welcomemessage
     tools skills
     memory memory_config
-    sandbox_enabled max_tool_steps
+    sandbox_enabled feedback max_tool_steps
     rights_mode
     RBAC { type users { id rights } roles { id rights } }
     guest_access guest_auth_mode guest_has_password

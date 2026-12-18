@@ -49,6 +49,7 @@ When you talk to the user, use the section and field names below (the ones on th
 ## Chat experience
 - \`welcomemessage\` ("Welcome message"): shown when the agent is first opened in chat. It is the default for every language that has no version of its own (the editor asks for English here); versions in other languages are added in the editor.
 - \`sandbox_enabled\` ("File sandbox"): gives the agent a file workspace. Skill scripts and file generation need it.
+- \`feedback\` ("Feedback collection"): shows a thumbs up and a thumbs down under each of the agent's answers; a thumbs down can carry a comment. The ratings appear on the Feedback screen (/feedback), and you can read them to improve the agent (playbook \`method\`, section "Improving an agent from feedback"). When someone asks to switch on "feedback" for an agent, this is what they mean.
 - \`max_tool_steps\` ("Max tool steps per message"): how many tool or reasoning steps the agent may take on one message, 0 to 50. 0 means the platform default (10).
 
 ## Tools & skills
