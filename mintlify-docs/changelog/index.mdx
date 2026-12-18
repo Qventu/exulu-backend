@@ -18,6 +18,16 @@ mode: "wide"
 
 </Update>
 
+<Update label="December 18, 2026" description="Personal tokens expire after 90 days">
+
+- **Breaking.** Personal tokens now expire 90 days after they were issued. This includes tokens you already copied into IDE or script configurations: they stop working 90 days after they were issued, even if they were issued with a longer expiry. Requests then fail with `401` "This token has expired. Get a new one from the token page." Get a new token from the `/token` page and update those configurations. For CI, servers and other unattended scripts, use an API key instead.
+- **Renew token.** The `/token` page has a **Renew token** button. After you confirm, every token issued to you before that moment stops working immediately and the page shows a new token. Signed-in browsers keep working and receive a fresh token automatically. Renewing does not sign you out. See [Renewing a token](/administration/api-keys#renewing-a-token).
+- **Admins.** In a user's detail panel under Users & access, **Invalidate tokens** does the same for another user. It is available to super admins and to roles with the Users right set to Write. See [Invalidating a user's tokens](/administration/users-access/overview#invalidate-tokens).
+- **API.** `POST /me/tokens/invalidate` renews your own personal token and `POST /users/:id/tokens/invalidate` invalidates another user's tokens. API keys are not affected.
+- **Upgrading.** Run initdb on the backend to add the `users.tokens_valid_after` column, and deploy backend and frontend together. The optional `PERSONAL_TOKEN_MAX_AGE_DAYS` variable changes the 90-day default; see [Environment variables](/self-hosting/environment-variables#core).
+
+</Update>
+
 <Update label="December 14, 2026" description="External accounts and session optimization">
 
 - **External accounts.** The External tab in Users & access now lists everyone with the external role. If you sign in to the internal site with an external account, you can see which account you used and sign out.

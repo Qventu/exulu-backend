@@ -1,6 +1,7 @@
 import type { ContextRegistry } from "./managed-contexts";
 import { companionAllowedOperations, companionOperationGuard } from "./companion/operation-guard";
 import type { User } from "@EXULU_TYPES/models/user";
+import { invalidateOwnTokens, invalidateUserTokens } from "./token-invalidation";
 import { admitCompanionUser, companionRequestState } from "./companion/request";
 import {
   type Express,
@@ -3185,6 +3186,23 @@ export const createExpressRoutes = async (
     res.status(200).json({ settings: await setBudgetSettings(parsed) });
   });
 
+  // Invalidates every personal token issued to the caller before now.
+  app.post("/me/tokens/invalidate", async (req: Request, res: Response) => {
+    const authResult = await requestValidators.authenticate(req);
+    if (!authResult.user?.id) {
+      res.status(authResult.code ?? 401).json({ detail: authResult.message });
+      return;
+    }
+    try {
+      const { db } = await postgresClient();
+      const result = await invalidateOwnTokens(db, authResult.user);
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      console.error("[EXULU] Could not invalidate tokens:", error);
+      res.status(500).json({ detail: "Could not invalidate tokens." });
+    }
+  });
+
   // Self-view: the caller's own budget, for the in-chat indicator. Returns
   // null unless show_user_budget_in_chat is on and the user has a budget.
   app.get("/me/budget", async (req: Request, res: Response) => {
@@ -5599,6 +5617,23 @@ export const createExpressRoutes = async (
 
     return { targetUser, db };
   }
+
+  // Admin: invalidates every personal token issued to another person before now.
+  app.post("/users/:id/tokens/invalidate", async (req: Request, res: Response) => {
+    const authResult = await requestValidators.authenticate(req);
+    if (!authResult.user?.id) {
+      res.status(authResult.code ?? 401).json({ detail: authResult.message });
+      return;
+    }
+    try {
+      const { db } = await postgresClient();
+      const result = await invalidateUserTokens(db, authResult.user, String(req.params.id ?? ""));
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      console.error("[EXULU] Could not invalidate tokens:", error);
+      res.status(500).json({ detail: "Could not invalidate tokens." });
+    }
+  });
 
   /**
    * GET /users/:id/data-export

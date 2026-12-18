@@ -2,6 +2,7 @@ import { type User } from "@EXULU_TYPES/models/user";
 import bcrypt from "bcryptjs";
 import type { Knex } from "knex";
 import { asKeyIdentity, asStoredIdentity } from "./key-identity";
+import { checkTokenFreshness, personalTokenMaxAgeDays } from "./token-freshness";
 
 export const authentication = async ({
   apikey,
@@ -103,6 +104,22 @@ export const authentication = async ({
           code: 401,
         };
       }
+
+      const freshness = checkTokenFreshness(
+        authtoken,
+        user,
+        new Date(),
+        personalTokenMaxAgeDays(),
+      );
+      if (!freshness.ok) {
+        const messages = {
+          invalidated: "This token was invalidated. Get a new one from the token page.",
+          expired: "This token has expired. Get a new one from the token page.",
+          "no-iat": "Invalid token.",
+        } as const;
+        return { error: true, message: messages[freshness.reason], code: 401 };
+      }
+
       return {
         error: false,
         code: 200,
