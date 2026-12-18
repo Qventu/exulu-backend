@@ -210,14 +210,12 @@ export class ExuluApp {
     evals,
     queues
   }: {
-    // mcps
     contexts?: Record<string, ExuluContext>;
     config: ExuluConfig;
     agents?: ExuluAgent[];
     evals?: ExuluEval[];
     tools?: ExuluTool[];
     queues?: Promise<ExuluQueueConfig>[]
-    // mcps?: ExuluMcpToolsClient[]
   }): Promise<ExuluApp> => {
     this._evals =
       redisServer.host?.length && redisServer.port?.length
@@ -242,18 +240,6 @@ export class ExuluApp {
     }
 
     this._config = config;
-
-    /* let mcpTools: ExuluTool[] = [];
-        if (mcps) {
-            const promises = mcps.map(async (mcp) => {
-                console.log('[EXULU] Loading MCP tools from: ' + mcp.name);
-                const response = await mcp.tools();
-                console.log('[EXULU] Adding MCP tools from: ' + mcp.name + ' tools: ' + response.map(x => x.name + " (" + x.id + ")").join(', '));
-                return response;
-            });
-            const responses = await Promise.all(promises);
-            mcpTools.push(...responses.flat());
-        } */
 
     // A single image_generation tool — the per-model loop was replaced by
     // one unified tool that opens an in-chat widget where the user picks
@@ -291,7 +277,6 @@ export class ExuluApp {
       // Because agents are stored in the database, we add those as tools
       // at request time, not during ExuluApp initialization. We add them
       // in the grahql tools resolver.
-      // ...mcpTools
     ];
 
     this._audit = await initAudit(config, {

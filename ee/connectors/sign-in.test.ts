@@ -16,7 +16,7 @@ jest.mock("./store", () => ({ connectorStore: { get: (...a: any[]) => mockConnec
 
 import CryptoJS from "crypto-js";
 import { decryptOauthState } from "@SRC/exulu/auth/flow";
-import { approvedFetchFn, HostNotApprovedError } from "./guarded";
+import { approvedFetch, HostNotApprovedError } from "./guarded";
 import {
   accessTokenFor,
   authorizationUrlFor,
@@ -186,12 +186,13 @@ describe("discoverSignIn", () => {
   });
 });
 
-describe("approvedFetchFn", () => {
-  it("refuses an unapproved host and returns a Response for an approved one", async () => {
+describe("approvedFetch", () => {
+  it("refuses an unapproved host and answers for an approved one", async () => {
     routes["https://mcp.hubspot.com/x"] = { status: 200, json: { a: 1 } };
-    const f = approvedFetchFn(db, net);
-    expect(await (await f("https://mcp.hubspot.com/x")).json()).toEqual({ a: 1 });
-    await expect(f("https://evil.example/x")).rejects.toBeInstanceOf(HostNotApprovedError);
+    const res = await approvedFetch(db, "https://mcp.hubspot.com/x", net);
+    expect(JSON.parse(res.body.toString("utf8"))).toEqual({ a: 1 });
+    await expect(approvedFetch(db, "https://evil.example/x", net)).rejects.toBeInstanceOf(HostNotApprovedError);
+    expect(calls.map((c) => c.url)).toEqual(["https://mcp.hubspot.com/x"]);
   });
 });
 
