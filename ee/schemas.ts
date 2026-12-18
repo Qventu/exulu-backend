@@ -152,6 +152,10 @@ export const rolesSchema: ExuluTableDefinition = {
             name: "budget_management",
             type: "text", // write | read access to budgets
         },
+        {
+            name: "inference",
+            type: "boolean", // off by default, only true grants; the column defaults to false
+        },
     ],
 };
 

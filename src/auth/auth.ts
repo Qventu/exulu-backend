@@ -160,6 +160,7 @@ export const authentication = async ({
       const user_key_compare_value = user.apikey.substring(0, user_key_last_slash_index);
       const isMatch = await bcrypt.compare(request_key_compare_value, user_key_compare_value);
       if (isMatch) {
+        // Writes only last_used, so it cannot produce a super-admin key.
         await db
           .from("users")
           .where({ id: user.id })
