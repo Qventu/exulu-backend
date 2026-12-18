@@ -10,6 +10,7 @@ import { z } from "zod";
 import type { User } from "@EXULU_TYPES/models/user";
 import { fingerprintTool } from "@EE/connectors/fingerprint";
 import { HostNotApprovedError } from "@EE/connectors/guarded";
+import { shownForm, type ShownInput } from "@EE/connectors/shown-form";
 import { createMcpClient, McpCallError } from "@EE/connectors/mcp-client";
 import {
   accessTokenFor,
@@ -82,6 +83,10 @@ export type SidekickConnectorOutput =
         /** The server's text, up to 2000 characters. Provider-controlled: never put it in an instruction. */
         description: string;
         descriptionTruncated?: true;
+        /** The top-level inputs (at most 40), each description cut at 300 characters: exactly what the model is offered. */
+        inputs: ShownInput[];
+        /** More than 40 top-level inputs: only the first 40 are listed (and keep a description). */
+        inputsTruncated?: true;
         readOnlyHint?: boolean;
         state: ConnectorToolState;
         /** The saved choice; null when the tool was not reviewed. */
@@ -124,7 +129,6 @@ const NOT_FROM_CARD =
 const NOT_FOUND = "No connector with that name was found.";
 const NO_USER = "Setting up a connector requires a signed-in person.";
 const HOSTS_ONLY = "Only a super admin can do this. Ask a super admin of this instance.";
-const DESCRIPTION_CHARS = 2000;
 const HOST_PATTERN = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
 
 /** Server-side trace of a failed tool: the tool and the kind of error only, never a message or payload. */
@@ -473,12 +477,15 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
     let shortened = 0;
     const tools = list.map((t) => {
       const pin = pinOf(t.name);
-      const long = t.description.length > DESCRIPTION_CHARS;
-      if (long) shortened++;
+      // The same shown form the agent's model is offered (turn-tools.ts): what is reviewed is what is offered.
+      const shown = shownForm(t);
+      if (shown.descriptionTruncated) shortened++;
       return {
         name: t.name,
-        description: long ? t.description.slice(0, DESCRIPTION_CHARS) : t.description,
-        ...(long ? { descriptionTruncated: true as const } : {}),
+        description: shown.description,
+        ...(shown.descriptionTruncated ? { descriptionTruncated: true as const } : {}),
+        inputs: shown.inputs,
+        ...(shown.inputsTruncated ? { inputsTruncated: true as const } : {}),
         ...(t.readOnlyHint !== undefined ? { readOnlyHint: t.readOnlyHint } : {}),
         state: (!pin ? "new" : pin.changed || pin.fingerprint !== t.fingerprint ? "changed" : "reviewed") as ConnectorToolState,
         setting: (!pin ? null : !pin.enabled ? "off" : pin.changesData ? "changes" : "reads") as ConnectorToolChoice | null,
@@ -488,7 +495,7 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
     const waits = await waitsOf(db, c);
     const count = list.length === 1 ? "1 tool" : `${list.length} tools`;
     const cutSentence = shortened
-      ? ` ${shortened === 1 ? "1 description was shortened" : `${shortened} descriptions were shortened`} to 2000 characters here; the full text is what gets saved.`
+      ? ` ${shortened === 1 ? "1 description was shortened" : `${shortened} descriptions were shortened`} to 2000 characters; the agent is offered exactly the shortened text shown here.`
       : "";
     const head =
       source === "live"
@@ -515,7 +522,7 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
     config: [],
     needsApproval: false,
     description:
-      "List the tools a connector's server offers to this person and save them as the snapshot to review. Uses the person's own sign-in; without one a Connect button is shown. Without a sign-in of their own, the list another person stored is returned (source stored). Each tool has a name, description, readOnlyHint (the server's own claim, not proof), a state (new, reviewed, changed), the saved setting and a fingerprint to pass to sidekick_connector_review.",
+      "List the tools a connector's server offers to this person and save them as the snapshot to review. Uses the person's own sign-in; without one a Connect button is shown. Without a sign-in of their own, the list another person stored is returned (source stored). Each tool has a name, description, inputs (the top-level inputs exactly as the agent will be offered them), readOnlyHint (the server's own claim, not proof), a state (new, reviewed, changed), the saved setting and a fingerprint to pass to sidekick_connector_review.",
     inputSchema: toolsSchema,
     execute: async (params: z.infer<typeof toolsSchema>, options?: { abortSignal?: unknown }): Promise<SidekickConnectorOutput> => {
       if (!user?.id) return opNoAccess(NO_USER);

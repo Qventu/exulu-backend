@@ -4,6 +4,8 @@ import { McpCallError } from "./mcp-client";
 import { __clearLiveToolsCache } from "./live-list";
 import { connectorToolName, createConnectorTools, CONNECTOR_TOOL_CATEGORY } from "./turn-tools";
 import { REQUEST_RESULT_DEFAULT_CHARS } from "@EE/invoke-skills/skill-actions/schema";
+import { z } from "zod";
+import { shownForm } from "./shown-form";
 
 jest.mock("./store", () => ({ connectorStore: { get: jest.fn(), markChanged: jest.fn(async () => undefined) } }));
 jest.mock("./sign-in", () => ({
@@ -115,6 +117,34 @@ describe("tool set", () => {
     const schema: any = byName.crm_search.inputSchema;
     expect(schema.safeParse({ q: "a" }).success).toBe(true);
     expect(schema.safeParse({}).success).toBe(false);
+  });
+
+  test("the model is offered the shown form only: description cut, no provider text but top-level property descriptions", async () => {
+    const schema = {
+      type: "object",
+      title: "ROOT-TITLE",
+      properties: {
+        q: { type: "string", description: "p".repeat(400), title: "Q-TITLE", examples: ["Q-EXAMPLE"] },
+        f: { type: "object", properties: { n: { type: "string", description: "NESTED-TEXT" } } },
+        m: { type: "string", enum: ["a", "b"], $comment: "M-COMMENT" },
+      },
+      required: ["q", "m"],
+    };
+    const long = "d".repeat(2500);
+    connectorStore.get.mockResolvedValue(connector({ tools: { big: pin("big", long, schema) } }));
+    mockClient.listTools.mockResolvedValue([live("big", long, schema)]);
+    const { byName } = await make();
+    expect(byName.crm_big.description).toBe("d".repeat(2000));
+    const offered: any = z.toJSONSchema(byName.crm_big.inputSchema as any);
+    const text = JSON.stringify(offered);
+    for (const gone of ["ROOT-TITLE", "Q-TITLE", "Q-EXAMPLE", "NESTED-TEXT", "M-COMMENT", "p".repeat(301)]) expect([gone, text.includes(gone)]).toEqual([gone, false]);
+    expect(offered.properties.q.description).toBe("p".repeat(300));
+    expect(offered.properties.q.description).toBe(shownForm({ description: long, inputSchema: schema }).inputs[0].description);
+    expect(offered.properties.m.enum).toEqual(["a", "b"]);
+    expect(offered.required).toEqual(["q", "m"]);
+    // The fingerprint is still over the full definition: an unchanged provider definition runs.
+    const out = await run(byName.crm_big, { q: "x", m: "a" });
+    expect(out.type).toBe("connector_result");
   });
 
   test("a schema that cannot be converted falls back to a passthrough object", async () => {

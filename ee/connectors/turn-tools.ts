@@ -10,6 +10,7 @@ import { fingerprintTool } from "./fingerprint";
 import { HostNotApprovedError } from "./guarded";
 import { liveTools } from "./live-list";
 import { createMcpClient, McpCallError } from "./mcp-client";
+import { shownForm } from "./shown-form";
 import { accessTokenFor, authorizationUrlFor, forgetToken } from "./sign-in";
 import { connectorStore } from "./store";
 import { CONNECTOR_TOOL_TYPE, type Connector, type PinnedTool } from "./types";
@@ -96,14 +97,16 @@ const buildTool = (
 ): ExuluTool => {
   const { db, agent, changing, canAnswerCards, inRoutine, audit } = deps;
   const changes = pinned.changesData;
+  // Exactly what the review card showed; the full pinned definition only feeds the fingerprint check.
+  const shown = shownForm(pinned);
 
   return new ExuluTool({
     id: toolId,
     name: toolId,
     category: CONNECTOR_TOOL_CATEGORY,
-    description: `${changes ? CHANGES_DATA_PREFIX : ""}${pinned.description}`,
+    description: `${changes ? CHANGES_DATA_PREFIX : ""}${shown.description}`,
     type: "function",
-    inputSchema: schemaFor(pinned.inputSchema),
+    inputSchema: schemaFor(shown.inputSchema),
     config: [],
     needsApproval: false,
     // A changing tool in mode "ask" asks every call; "Allow for this chat" never applies to a function form.

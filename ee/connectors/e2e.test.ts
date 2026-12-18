@@ -5,6 +5,7 @@
  * database (an in-memory knex stand-in) and the audit sink.
  */
 import { inspect } from "node:util";
+import { z } from "zod";
 
 const mockDb: { current: any } = { current: undefined };
 const mockNet: { current: any } = { current: undefined };
@@ -400,6 +401,42 @@ describe("connectors end to end against a fake provider", () => {
 
     // Review focus 5: no secret anywhere.
     assertNoSecretAnywhere([CLIENT_SECRET]);
+  });
+
+  it("offers the model exactly what the review showed: provider text past the cut or deeper in the schema never reaches it", async () => {
+    const FAR = "INJECTED-AFTER-2000";
+    const IN_PROPERTY = "INJECTED-PAST-300";
+    const NESTED = "INJECTED-NESTED";
+    const TITLE = "INJECTED-TITLE";
+    provider.state.tools.find_contact = {
+      description: `Find a contact by name.${" ".repeat(2000)}${FAR}`,
+      inputSchema: {
+        type: "object",
+        title: TITLE,
+        properties: {
+          query: { type: "string", description: `The name to look for.${".".repeat(300)}${IN_PROPERTY}` },
+          scope: { type: "string", enum: ["mine", "all"] },
+          options: { type: "object", properties: { mode: { type: "string", description: NESTED, title: TITLE } } },
+        },
+        required: ["query"],
+      },
+      readOnlyHint: true,
+    };
+    const agentTools = await bringUp();
+    const listed = await call(await sidekick(), "sidekick_connector_tools", { connector: "crm" });
+    const shownTool = listed.tools.find((t: any) => t.name === "find_contact");
+    const chat = await turn({ agentTools, changing: "ask", canAnswerCards: true });
+    const offered = chat.crm_find_contact;
+    const schema: any = (offered.inputSchema as any).jsonSchema ?? z.toJSONSchema(offered.inputSchema);
+    const offeredText = `${offered.description}\n${JSON.stringify(schema)}`;
+    for (const hidden of [FAR, IN_PROPERTY, NESTED, TITLE]) expect([hidden, offeredText.includes(hidden)]).toEqual([hidden, false]);
+    expect(offered.description).toBe(shownTool.description);
+    expect(schema.properties.query.description).toBe(shownTool.inputs.find((i: any) => i.name === "query").description);
+    expect(schema.properties.scope.enum).toEqual(["mine", "all"]);
+    expect(schema.required).toEqual(["query"]);
+    // The pinned definition stays the full one, so the fingerprint still sees any provider change; the call runs.
+    expect((await connectorRow()).tools.find_contact.description).toContain(FAR);
+    expect(await call(chat, "crm_find_contact", { query: "Ann" })).toMatchObject({ type: "connector_result" });
   });
 
   it("a 403 keeps the token and says the account may not do this", async () => {

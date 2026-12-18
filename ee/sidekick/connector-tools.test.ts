@@ -556,6 +556,30 @@ describe("sidekick_connector_tools", () => {
     noSecret(out);
   });
 
+  it("lists each tool's top-level inputs exactly as the model will be offered them", async () => {
+    const inputSchema = {
+      type: "object",
+      properties: { query: { type: "string", description: "w".repeat(350), title: "HIDDEN" }, limit: { type: "number" }, deep: { type: "object", properties: { x: { type: "string", description: "NESTED" } } } },
+      required: ["query"],
+    };
+    put();
+    (createMcpClient as jest.Mock).mockReturnValue(server([{ name: "find", description: "Find.", inputSchema }]));
+    const out: any = await exec(build().tools, { connector: "crm" });
+    expect(out.tools[0].inputs).toEqual([
+      { name: "query", type: "string", required: true, description: "w".repeat(300) },
+      { name: "limit", type: "number", required: false, description: "" },
+      { name: "deep", type: "object", required: false, description: "" },
+    ]);
+    expect(out.tools[0]).not.toHaveProperty("inputsTruncated");
+    expect(JSON.stringify(out)).not.toContain("NESTED");
+    const many = Object.fromEntries(Array.from({ length: 41 }, (_, i) => [`p${i}`, { type: "string" }]));
+    put();
+    (createMcpClient as jest.Mock).mockReturnValue(server([{ name: "wide", description: "Wide.", inputSchema: { type: "object", properties: many } }]));
+    const wide: any = await exec(build().tools, { connector: "crm" });
+    expect(wide.tools[0].inputs).toHaveLength(40);
+    expect(wide.tools[0].inputsTruncated).toBe(true);
+  });
+
   it("contacts nothing while the address is not allowed", async () => {
     (loadApprovedHosts as jest.Mock).mockResolvedValue([]);
     put();
