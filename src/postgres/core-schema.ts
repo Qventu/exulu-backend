@@ -559,6 +559,10 @@ const usersSchema: ExuluTableDefinition = {
       type: "date",
     },
     {
+      name: "tokens_valid_after",
+      type: "date",
+    },
+    {
       name: "password",
       type: "text",
       hidden: true,
