@@ -104,7 +104,6 @@ function printReport(report: RunbookReport, options: RunbookOptions): void {
     console.log(`\n${title} (${rows.length})`);
     for (const r of rows) console.log(`  - ${r.name} [${r.id}]`);
   };
-  console.log(`Mode: ${options.apply ? "APPLY" : "DRY RUN, nothing is written"}`);
   list(report.applied ? "Roles granted Inference" : "Roles to grant Inference", report.rolesToGrant);
   list("Roles already granted", report.rolesAlreadyGranted);
   list("Roles skipped (external)", report.rolesSkipped);
@@ -132,20 +131,23 @@ function printReport(report: RunbookReport, options: RunbookOptions): void {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
-  // Same variables the backend's postgresClient() reads.
   (await import("dotenv")).config();
+  const { getPostgresConnectionConfig } = await import("../src/postgres/client");
+  const config = getPostgresConnectionConfig();
   const target = {
-    host: process.env.POSTGRES_DB_HOST ?? "",
-    port: process.env.POSTGRES_DB_PORT || "5432",
-    database: process.env.POSTGRES_DB_NAME || "exulu",
+    host: config.host ?? "",
+    port: String(config.port),
+    database: config.database,
   };
-  // Printed before connecting so an operator sees where this points; the report follows.
+  // Printed before any connection is opened.
   console.log(`Target: ${target.host}:${target.port}/${target.database}`);
-  const { postgresClient } = await import("../src/postgres/client");
-  const { db } = await postgresClient();
+  console.log(`Mode: ${options.apply ? "APPLY" : "DRY RUN, nothing is written"}`);
+  // A plain connection: unlike the backend's shared client, this never
+  // creates a database or an extension.
+  const { default: Knex } = await import("knex");
+  const db = Knex({ client: "pg", pool: { min: 0, max: 2 }, connection: config });
   try {
-    const report = await runRunbook(db, target, options);
-    printReport(report, options);
+    printReport(await runRunbook(db, target, options), options);
   } finally {
     await db.destroy();
   }

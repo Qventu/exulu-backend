@@ -1,3 +1,6 @@
+import { readFileSync } from "fs";
+import { join } from "path";
+import { getPostgresConnectionConfig } from "../src/postgres/client";
 import { parseArgs, runRunbook } from "./grant-inference";
 
 const target = { host: "h", port: "5432", database: "d" };
@@ -123,5 +126,28 @@ describe("grant-inference runbook", () => {
     expect(report.rolesToGrant).toEqual([]);
     expect(report.applied).toBe(false);
     expect(calls.filter((c) => c.op === "update")).toHaveLength(0);
+  });
+
+  it("never goes through postgresClient and never creates databases or extensions", () => {
+    const src = readFileSync(join(__dirname, "grant-inference.ts"), "utf8");
+    expect(src).not.toMatch(/postgresClient\s*\(/);
+    expect(src).not.toMatch(/CREATE\s+DATABASE/i);
+    expect(src).not.toMatch(/CREATE\s+EXTENSION/i);
+    expect(src).not.toMatch(/createExtension/);
+  });
+
+  it("derives the connection config from the env like the backend", () => {
+    expect(
+      getPostgresConnectionConfig({
+        POSTGRES_DB_HOST: "db",
+        POSTGRES_DB_PORT: "5433",
+        POSTGRES_DB_USER: "u",
+        POSTGRES_DB_PASSWORD: "p",
+        POSTGRES_DB_NAME: "n",
+        POSTGRES_DB_SSL: "true",
+      } as any),
+    ).toEqual({ host: "db", port: 5433, user: "u", database: "n", password: "p", ssl: { rejectUnauthorized: false } });
+    const d = getPostgresConnectionConfig({} as any);
+    expect(d).toMatchObject({ port: 5432, database: "exulu", ssl: false });
   });
 });
