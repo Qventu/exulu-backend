@@ -22,6 +22,7 @@ import { generateText } from "ai";
 import { exuluApp } from "@SRC/exulu/app/singleton";
 import { postgresClient } from "@SRC/postgres/client";
 import { resolveModel } from "@SRC/exulu/resolve-model";
+import { asStoredIdentity } from "@SRC/auth/key-identity";
 import type { ExuluRightsMode } from "@EXULU_TYPES/rbac-rights-modes";
 import { renderTranscript, type RawSegment, type SpeakerMap } from "../transcription/transcript-text";
 import { recallClient, recordingDurationSeconds } from "./client";
@@ -644,7 +645,7 @@ export const recallService = {
       if (!agent) throw new Error(`agent ${agentId} not found`);
       if (!agent.model) throw new Error(`agent ${agent.name} has no model configured`);
 
-      const user = await db("users").where({ id: job.created_by }).first();
+      const user = asStoredIdentity(await db("users").where({ id: job.created_by }).first());
 
       const resolved = await resolveModel({
         modelId: agent.model,

@@ -1,7 +1,7 @@
 import { type User } from "@EXULU_TYPES/models/user";
 import bcrypt from "bcryptjs";
 import type { Knex } from "knex";
-import { asKeyIdentity } from "./key-identity";
+import { asKeyIdentity, asStoredIdentity } from "./key-identity";
 
 export const authentication = async ({
   apikey,
@@ -106,7 +106,9 @@ export const authentication = async ({
       return {
         error: false,
         code: 200,
-        user,
+        // Looked up by email whatever its type: a key row found here is
+        // still never a super admin.
+        user: asStoredIdentity(user),
       };
     } catch (error: any) {
       console.error("Invalid token error in authentication", error);

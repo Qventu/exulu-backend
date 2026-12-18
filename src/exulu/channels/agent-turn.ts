@@ -16,6 +16,7 @@ import { resolveContextWindow } from "../resolve-context-window";
 import { markSessionAnswered, markSessionGenerating, markSessionIdle } from "../session-activity";
 import { PUBLIC_SURFACE_HEADER } from "../public-surface";
 import { stripCitations } from "./plain-text";
+import { asStoredIdentity } from "@SRC/auth/key-identity";
 
 /**
  * A channel turn has no browser request. This header is what the public agent page's
@@ -36,7 +37,8 @@ export interface AgentTurnContext {
 
 /** The user as sign-in builds it (src/auth/auth.ts): row with role, team and project resolved. */
 export const loadTurnUser = async (db: Knex, userId: number): Promise<User | undefined> => {
-  const user = await db("users").where({ id: userId }).first();
+  // A key row is never a super admin here either (src/auth/key-identity.ts).
+  const user = asStoredIdentity(await db("users").where({ id: userId }).first());
   if (!user) return undefined;
   if (user.role) {
     const role = await db("roles").where({ id: user.role }).first();

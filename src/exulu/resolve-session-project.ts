@@ -2,6 +2,7 @@ import { postgresClient } from "@SRC/postgres/client";
 import { RBACResolver } from "@EE/rbac-resolver.ts";
 import { resolveSandboxProjectId } from "@EE/invoke-skills/project-sync";
 import { hasProjectAccess } from "./project-access";
+import { asStoredIdentity } from "@SRC/auth/key-identity";
 
 export type ResolvedSessionProject = {
   id: string;
@@ -47,7 +48,8 @@ export async function resolveSessionProject(args: {
       },
       getUser: async (uid) => {
         const { db } = await postgresClient();
-        return db.from("users").where({ id: uid }).first();
+        // The owner's access is judged on this row: a key row is never a super admin.
+        return asStoredIdentity(await db.from("users").where({ id: uid }).first());
       },
     },
   );
