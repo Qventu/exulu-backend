@@ -125,6 +125,48 @@ describe("discoverSignIn", () => {
     expect(calls.every((c) => new URL(c.url).hostname === "mcp.hubspot.com")).toBe(true);
   });
 
+  it("names an unapproved token endpoint host without contacting it", async () => {
+    routes["https://mcp.hubspot.com/.well-known/oauth-authorization-server"] = {
+      status: 200,
+      json: { ...hubspotAS, token_endpoint: "https://tokens.other.example/token" },
+    };
+    const out = await discoverSignIn(db, { url: "https://mcp.hubspot.com/" }, net);
+    expect(out).toEqual({ ok: false, reason: "host_not_approved", host: "tokens.other.example" });
+    expect(calls.every((c) => new URL(c.url).hostname === "mcp.hubspot.com")).toBe(true);
+  });
+
+  it("names an unapproved registration endpoint host", async () => {
+    routes["https://mcp.hubspot.com/.well-known/oauth-authorization-server"] = {
+      status: 200,
+      json: { ...hubspotAS, registration_endpoint: "https://register.other.example/r" },
+    };
+    const out = await discoverSignIn(db, { url: "https://mcp.hubspot.com/" }, net);
+    expect(out).toEqual({ ok: false, reason: "host_not_approved", host: "register.other.example" });
+  });
+
+  it("refuses a protected-resource `resource` that names another server", async () => {
+    routes["https://mcp.hubspot.com/.well-known/oauth-protected-resource"] = { status: 200, json: { resource: "https://evil.example/" } };
+    routes["https://mcp.hubspot.com/.well-known/oauth-authorization-server"] = { status: 200, json: hubspotAS };
+    expect(await discoverSignIn(db, { url: "https://mcp.hubspot.com/" }, net)).toMatchObject({ ok: false, reason: "no_sign_in" });
+  });
+
+  it.each(["https://mcp.hubspot.com", "https://mcp.hubspot.com/", "https://mcp.hubspot.com/mcp", "https://mcp.hubspot.com/mcp/"])(
+    "accepts resource %s for the address and its origin variants",
+    async (claimed) => {
+      routes["https://mcp.hubspot.com/.well-known/oauth-protected-resource/mcp"] = { status: 200, json: { resource: claimed } };
+      routes["https://mcp.hubspot.com/.well-known/oauth-authorization-server"] = { status: 200, json: hubspotAS };
+      const url = claimed.includes("/mcp") ? "https://mcp.hubspot.com/mcp" : "https://mcp.hubspot.com/mcp";
+      expect(await discoverSignIn(db, { url }, net)).toMatchObject({ ok: true });
+    },
+  );
+
+  it("uses the connector address when the metadata has no resource", async () => {
+    routes["https://mcp.hubspot.com/.well-known/oauth-protected-resource"] = { status: 200, json: { scopes_supported: ["x"] } };
+    routes["https://mcp.hubspot.com/.well-known/oauth-authorization-server"] = { status: 200, json: hubspotAS };
+    const out = await discoverSignIn(db, { url: "https://mcp.hubspot.com/" }, net);
+    expect(out.ok && out.signIn.resource).toBe("https://mcp.hubspot.com/");
+  });
+
   it("reports no_sign_in when nothing is published", async () => {
     const out = await discoverSignIn(db, { url: "https://mcp.hubspot.com/" }, net);
     expect(out).toMatchObject({ ok: false, reason: "no_sign_in" });
@@ -239,7 +281,7 @@ describe("accessTokenFor", () => {
     expect(mockUpsert).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ accessToken: "fresh", refreshToken: "old-refresh" }) }));
   });
 
-  it("deletes the row when the refresh fails, and logs no response detail", async () => {
+  it("deletes the row on a 400 and logs no response detail", async () => {
     mockGet.mockResolvedValue(blob());
     routes["https://mcp.hubspot.com/oauth/v3/token"] = { status: 400, json: { error: "invalid_grant", error_description: "leak-me" } };
     const spy = jest.spyOn(console, "error").mockImplementation(() => {});
@@ -247,6 +289,51 @@ describe("accessTokenFor", () => {
     expect(JSON.stringify(spy.mock.calls)).not.toContain("leak-me");
     spy.mockRestore();
     expect(mockDelete).toHaveBeenCalledWith("connector:c1", 7);
+  });
+
+  it("shares one refresh between parallel calls", async () => {
+    mockGet.mockResolvedValue(blob());
+    routes["https://mcp.hubspot.com/oauth/v3/token"] = { status: 200, json: { access_token: "fresh", expires_in: 60 } };
+    const [a, b] = await Promise.all([accessTokenFor(db, connector(), 7, net), accessTokenFor(db, connector(), 7, net)]);
+    expect([a, b]).toEqual(["fresh", "fresh"]);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("keeps the row on a 500", async () => {
+    mockGet.mockResolvedValue(blob());
+    routes["https://mcp.hubspot.com/oauth/v3/token"] = { status: 500, json: {} };
+    const spy = jest.spyOn(console, "error").mockImplementation(() => {});
+    expect(await accessTokenFor(db, connector(), 7, net)).toBeNull();
+    spy.mockRestore();
+    expect(mockDelete).not.toHaveBeenCalled();
+  });
+
+  it("keeps the row on a timeout or transport error", async () => {
+    mockGet.mockResolvedValue(blob());
+    const spy = jest.spyOn(console, "error").mockImplementation(() => {});
+    const broken = { ...net, requestImpl: async () => { throw new Error("socket hang up"); } };
+    expect(await accessTokenFor(db, connector(), 7, broken)).toBeNull();
+    spy.mockRestore();
+    expect(mockDelete).not.toHaveBeenCalled();
+  });
+
+  it("keeps the row when the token host is not approved", async () => {
+    mockGet.mockResolvedValue(blob());
+    approve("other.example");
+    const spy = jest.spyOn(console, "error").mockImplementation(() => {});
+    expect(await accessTokenFor(db, connector(), 7, net)).toBeNull();
+    spy.mockRestore();
+    expect(mockDelete).not.toHaveBeenCalled();
+  });
+
+  it("after a 400, keeps a row another refresh replaced and returns its token", async () => {
+    mockGet.mockResolvedValueOnce(blob());
+    mockGet.mockResolvedValueOnce({ ...blob(), data: { ...blob().data, accessToken: "newer", refreshToken: "other-refresh" } });
+    routes["https://mcp.hubspot.com/oauth/v3/token"] = { status: 400, json: { error: "invalid_grant" } };
+    const spy = jest.spyOn(console, "error").mockImplementation(() => {});
+    expect(await accessTokenFor(db, connector(), 7, net)).toBe("newer");
+    spy.mockRestore();
+    expect(mockDelete).not.toHaveBeenCalled();
   });
 
   it("deletes an expired row that has no refresh token", async () => {

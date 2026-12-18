@@ -12,6 +12,7 @@ import {
   type OauthTokenRecord,
 } from "@SRC/exulu/auth/flow";
 import type { guardedFetch } from "@SRC/exulu/net/guarded-fetch";
+import { loadApprovedHosts } from "@EE/invoke-skills/skill-actions/approvals";
 import { approvedFetch, HostNotApprovedError } from "./guarded";
 import { connectorStore } from "./store";
 import { providerKeyOf, type ClientAuth, type Connector, type ConnectorSignIn } from "./types";
@@ -26,9 +27,12 @@ export type Discovery =
 
 /** Thrown for a failed sign-in request; the text carries the HTTP status and the OAuth `error` code only. */
 export class SignInRequestError extends Error {
-  constructor(message: string) {
+  /** The HTTP status the endpoint answered, when it answered. */
+  status?: number;
+  constructor(message: string, status?: number) {
     super(message);
     this.name = "SignInRequestError";
+    this.status = status;
   }
 }
 
@@ -43,7 +47,7 @@ const failure = (what: string, res: { status: number; body: Buffer }): SignInReq
   } catch {
     // no readable error code
   }
-  return new SignInRequestError(`${what} failed: HTTP ${res.status}${code}.`);
+  return new SignInRequestError(`${what} failed: HTTP ${res.status}${code}.`, res.status);
 };
 
 const readJson = (body: Buffer): any => {
@@ -96,6 +100,14 @@ export const discoverSignIn = async (db: any, connector: Pick<Connector, "url">,
     const issuerText: unknown = Array.isArray(resource?.authorization_servers) ? resource.authorization_servers[0] : undefined;
     const issuer = isHttps(issuerText) ? new URL(issuerText) : new URL(server.origin);
 
+    const trim = (v: string) => v.replace(/\/+$/, "");
+    if (resource && resource.resource !== undefined) {
+      const claimed = typeof resource.resource === "string" ? trim(resource.resource) : "";
+      if (!claimed || (claimed !== trim(connector.url) && claimed !== server.origin)) {
+        return { ok: false, reason: "no_sign_in", message: "The sign-in details name a different server than this address." };
+      }
+    }
+
     let meta: any;
     const candidates = [
       wellKnown(issuer, "oauth-authorization-server"),
@@ -125,6 +137,13 @@ export const discoverSignIn = async (db: any, connector: Pick<Connector, "url">,
       ? resource.scopes_supported.filter((s: unknown): s is string => typeof s === "string")
       : [];
     const registrationEndpoint = isHttps(meta.registration_endpoint) ? meta.registration_endpoint : undefined;
+    // Hosts this platform will call later must be approved now, so the super admin is asked.
+    const approved = new Set((await loadApprovedHosts(db)).map((h) => h.host.toLowerCase()));
+    for (const endpoint of [meta.token_endpoint, registrationEndpoint]) {
+      if (!endpoint) continue;
+      const host = new URL(endpoint).hostname.toLowerCase();
+      if (!approved.has(host)) return { ok: false, reason: "host_not_approved", host };
+    }
     const signIn: ConnectorSignIn = {
       authorizationEndpoint: meta.authorization_endpoint,
       tokenEndpoint: meta.token_endpoint,
@@ -284,10 +303,32 @@ export const forgetToken = async (connectorId: string, userId: number): Promise<
   await credentialStore.delete(providerKeyOf(connectorId), userId);
 };
 
-/** A usable access token, refreshed when needed; null = the person must connect. A failed refresh deletes the row. */
-export const accessTokenFor = async (db: any, connector: Connector, userId: number, net: Net = {}): Promise<string | null> => {
+const refreshing = new Map<string, Promise<string | null>>();
+
+const refreshOnce = async (db: any, connector: Connector, userId: number, sent: string, net: Net): Promise<string | null> => {
   const provider = providerKeyOf(connector.id);
-  const row = await credentialStore.get(provider, userId);
+  try {
+    const refreshed = await postToken(db, connector, { grant_type: "refresh_token", refresh_token: sent }, net);
+    if (!refreshed.refreshToken) refreshed.refreshToken = sent;
+    await credentialStore.upsert({ provider, userId, authType: "oauth", data: { ...oauthRecordToBlob(refreshed) } });
+    return refreshed.accessToken;
+  } catch (error) {
+    // The kind of the failure only: the text never holds a token or a response body.
+    console.error(`[EXULU] Connector token refresh failed for "${connector.name}": ${error instanceof Error ? error.name : "error"}`);
+    const rejected = error instanceof SignInRequestError && (error.status === 400 || error.status === 401);
+    if (!rejected) return null; // transport error, timeout, 5xx, unapproved host: the row stays
+    const current = await credentialStore.get(provider, userId);
+    if (!current) return null;
+    const now = oauthBlobToRecord(current.data as unknown as OauthBlob);
+    if (now.refreshToken !== sent) return now.accessToken; // another refresh replaced it meanwhile
+    await forgetToken(connector.id, userId);
+    return null;
+  }
+};
+
+/** A usable access token, refreshed when needed (one refresh at a time per connector and person); null = the person must connect. */
+export const accessTokenFor = async (db: any, connector: Connector, userId: number, net: Net = {}): Promise<string | null> => {
+  const row = await credentialStore.get(providerKeyOf(connector.id), userId);
   if (!row) return null;
   const stored = oauthBlobToRecord(row.data as unknown as OauthBlob);
   const expired = stored.expiresAt ? stored.expiresAt.getTime() <= Date.now() + EXPIRY_SKEW_MS : false;
@@ -296,15 +337,10 @@ export const accessTokenFor = async (db: any, connector: Connector, userId: numb
     await forgetToken(connector.id, userId);
     return null;
   }
-  try {
-    const refreshed = await postToken(db, connector, { grant_type: "refresh_token", refresh_token: stored.refreshToken }, net);
-    if (!refreshed.refreshToken) refreshed.refreshToken = stored.refreshToken;
-    await credentialStore.upsert({ provider, userId, authType: "oauth", data: { ...oauthRecordToBlob(refreshed) } });
-    return refreshed.accessToken;
-  } catch (error) {
-    // The kind of the failure only: the text never holds a token or a response body.
-    console.error(`[EXULU] Connector token refresh failed for "${connector.name}": ${error instanceof Error ? error.name : "error"}`);
-    await forgetToken(connector.id, userId);
-    return null;
-  }
+  const key = `${connector.id}:${userId}`;
+  const running = refreshing.get(key);
+  if (running) return running;
+  const work = refreshOnce(db, connector, userId, stored.refreshToken, net).finally(() => refreshing.delete(key));
+  refreshing.set(key, work);
+  return work;
 };
