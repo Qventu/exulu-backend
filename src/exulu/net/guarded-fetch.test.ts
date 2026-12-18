@@ -35,6 +35,17 @@ describe("guardedFetch", () => {
     expect(res.body.toString()).toBe("hello");
   });
 
+  it("returns the final response headers with lower-cased names", async () => {
+    const requestImpl: RequestImpl = async () => ({
+      status: 401,
+      headers: { "WWW-Authenticate": 'Bearer resource_metadata="https://example.com/m"', "content-type": "text/plain" },
+      body: body("no"),
+    });
+    const res = await guardedFetch("https://example.com/", { lookup: lookupFor({ "example.com": PUBLIC }), requestImpl });
+    expect(res.headers["www-authenticate"]).toBe('Bearer resource_metadata="https://example.com/m"');
+    expect(res.headers["WWW-Authenticate"]).toBeUndefined();
+  });
+
   it("a redirect to http://169.254.169.254/ is refused", async () => {
     const requestImpl = jest.fn<ReturnType<RequestImpl>, Parameters<RequestImpl>>().mockResolvedValue(redirect("http://169.254.169.254/"));
     await expect(

@@ -997,6 +997,26 @@ CREATE TABLE IF NOT EXISTS user_credentials (
 `;
 }
 
+/** Remote MCP servers each person signs in to with their own account (tokens live in user_credentials as `connector:<id>`). */
+export function connectorsSchema(): string {
+    return `
+CREATE TABLE IF NOT EXISTS connectors (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    name text NOT NULL UNIQUE,
+    description text,
+    url text NOT NULL,
+    sign_in jsonb,
+    client_id text,
+    client_secret_variable text,
+    tools jsonb NOT NULL DEFAULT '{}'::jsonb,
+    snapshot jsonb,
+    created_by text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+`;
+}
+
 const sharedArtifactsSchema: ExuluTableDefinition = {
   type: "shared_artifacts",
   name: {

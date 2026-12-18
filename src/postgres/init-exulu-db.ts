@@ -1,6 +1,6 @@
 import type { Knex } from "knex";
 import { postgresClient } from "./client";
-import { coreSchemas, userCredentialsSchema } from "./core-schema";
+import { coreSchemas, connectorsSchema, userCredentialsSchema } from "./core-schema";
 import { mapType } from "@SRC/utils/map-types";
 import { sanitizeName } from "@SRC/utils/sanitize-name";
 import { addMissingFields, syncContextTables } from "./context-tables";
@@ -187,6 +187,7 @@ const up = async function (knex: Knex) {
   // would take whatever depends on the table with it.
   await knex.raw(userCredentialsSchema());
   await migrateUserCredentialsDataColumn(knex);
+  await knex.raw(connectorsSchema());
 
   // Email-trigger dedup (spec §4.4.5): Message-ID lookups per routine are
   // DB-backed so webhook retries, intake-job retries, and Redis restarts can

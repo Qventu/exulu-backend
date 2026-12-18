@@ -10,6 +10,8 @@ export type GuardedResponse = {
   contentType: string;
   body: Buffer;
   truncated: boolean;
+  /** Headers of the final response, names lower-cased. */
+  headers: Record<string, string>;
   /** Set when a redirect was answered and not followed; `status` is then the 3xx status. */
   redirectedTo?: string;
 };
@@ -95,6 +97,9 @@ export const defaultRequestImpl: RequestImpl = ({ url, address, family, signal, 
     if (requestBody !== undefined) req.write(requestBody);
     req.end();
   });
+
+const lowerHeaders = (headers: Record<string, string>): Record<string, string> =>
+  Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
 
 const discard = async (body: AsyncIterable<Buffer>) => {
   try {
@@ -219,6 +224,7 @@ export const guardedFetch = async (
           contentType: response.headers["content-type"] ?? "",
           body,
           truncated,
+          headers: lowerHeaders(response.headers),
           redirectedTo,
         };
       }
@@ -240,6 +246,7 @@ export const guardedFetch = async (
         contentType: response.headers["content-type"] ?? "",
         body,
         truncated,
+        headers: lowerHeaders(response.headers),
       };
     }
   } catch (error) {
