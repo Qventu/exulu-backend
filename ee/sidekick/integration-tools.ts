@@ -159,7 +159,7 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
       return (await connectorStore.list(db))
         .map((c) => ({ c, waits: waitsFor(c, approved) }))
         .filter(({ waits }) => waits.length > 0)
-        .map(({ c, waits }) => ({ id: c.id, name: c.name, url: c.url, waitsFor: waits, whoCanApprove: whoCanApprove(waits) }));
+        .map(({ c, waits }) => ({ id: c.id, name: c.name, url: c.url, waitsFor: waits, whoCanApprove: whoCanApprove(waits, approverRights(user)) }));
     } catch (e) {
       logFailure("sidekick_integration_requests", e);
       return [];

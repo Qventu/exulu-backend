@@ -235,6 +235,50 @@ export const READ_QUERIES: ReadQuery[] = [
 }`,
     variables: { id: "<routine id>" },
   },
+  {
+    title: "Feedback on one agent (counts)",
+    when: "First step when the user asks how an agent is doing or wants it improved: how many thumbs down (score 0) and thumbs up (score 1) it got. Ask twice, once per score, with limit 1: `itemCount` is the number.",
+    source: "queries/queries.ts GET_FEEDBACK (the summary probes in feedback/components/use-feedback-query.ts)",
+    query: `query SidekickFeedbackCount($filters: [FilterFeedback]) {
+  feedbackPagination(page: 1, limit: 1, filters: $filters) {
+    pageInfo { itemCount }
+  }
+}`,
+    variables: { filters: [{ agent: { eq: "<agent id>" } }, { score: { eq: 0 } }] },
+  },
+  {
+    title: "Feedback on one agent (the entries)",
+    when: "To read what people said. `description` is the person's own comment (often empty), `score` is 0 for thumbs down and 1 for thumbs up, `status` is open or solved, `session` is the conversation it was given in. Read the thumbs down first, newest first, 20 at a time.",
+    source: "queries/queries.ts GET_FEEDBACK",
+    query: `query SidekickFeedback($page: Int!, $limit: Int!, $filters: [FilterFeedback]) {
+  feedbackPagination(page: $page, limit: $limit, filters: $filters, sort: { field: "createdAt", direction: DESC }) {
+    pageInfo { pageCount itemCount currentPage hasNextPage }
+    items { id description status score agent session createdAt }
+  }
+}`,
+    variables: { page: 1, limit: 20, filters: [{ agent: { eq: "<agent id>" } }, { score: { eq: 0 } }] },
+  },
+  {
+    title: "The conversation a feedback entry was given in (may this person read it?)",
+    when: "Always before the next query. It answers only when the current user may read that conversation; an access error or an empty answer means they may not, and then you do not read its messages.",
+    source: "app/(application)/memory/queries.ts GET_SOURCE_SESSION",
+    query: `query SidekickFeedbackSession($id: ID!) {
+  agent_sessionById(id: $id) { id title agent createdAt }
+}`,
+    variables: { id: "<session id from the feedback entry>" },
+  },
+  {
+    title: "Messages of that conversation",
+    when: "Only after the query above answered for this session. `content` is the stored message with its parts (text, tool calls, results) and can be long: read a few conversations, not all of them.",
+    source: "app/(application)/memory/queries.ts GET_SOURCE_MESSAGES",
+    query: `query SidekickFeedbackMessages($session: String!, $limit: Int!) {
+  agent_messagesPagination(page: 1, limit: $limit, sort: { field: "createdAt", direction: ASC }, filters: [{ session: { eq: $session } }]) {
+    pageInfo { itemCount hasNextPage }
+    items { id content createdAt }
+  }
+}`,
+    variables: { session: "<session id>", limit: 12 },
+  },
 ];
 
 const renderQuery = (q: ReadQuery): string =>
