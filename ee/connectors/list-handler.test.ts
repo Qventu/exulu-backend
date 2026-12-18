@@ -2,6 +2,7 @@ const mockAuthenticate = jest.fn();
 const mockListByUser = jest.fn();
 const mockList = jest.fn();
 const mockHosts = jest.fn();
+const mockGet = jest.fn();
 
 jest.mock("@SRC/postgres/client", () => ({ postgresClient: async () => ({ db: {} }) }));
 jest.mock("@SRC/validators/requests", () => ({
@@ -12,13 +13,13 @@ jest.mock("@SRC/exulu/auth/credential-store", () => ({
 }));
 jest.mock("./store", () => ({
   ...jest.requireActual("./store"),
-  connectorStore: { list: (...a: any[]) => mockList(...a) },
+  connectorStore: { list: (...a: any[]) => mockList(...a), get: (...a: any[]) => mockGet(...a) },
 }));
 jest.mock("@EE/invoke-skills/skill-actions/approvals", () => ({
   loadApprovedHosts: (...a: any[]) => mockHosts(...a),
 }));
 
-import { handleConnectorList } from "./list-handler";
+import { handleConnectorList, handleConnectorReviewList } from "./list-handler";
 
 const mockRes = () => {
   const res: any = { statusCode: 0, body: null };
@@ -136,5 +137,102 @@ describe("handleConnectorList", () => {
     await handleConnectorList(req(), res);
     expect(res.body.connectors[0].connected).toBe(true);
     expect(mockListByUser).toHaveBeenCalledWith(7);
+  });
+});
+
+describe("handleConnectorReviewList", () => {
+  const superAdmin = { error: false, user: { id: 7, super_admin: true } };
+  const reviewReq = (connector?: unknown) => ({ headers: {}, params: {}, body: {}, query: connector === undefined ? {} : { connector } }) as any;
+  const snapshotOf = (tools: any[], by = "7") => ({ tools, by, at: "2026-12-18T10:00:00.000Z" });
+  const tool = (name: string, over: any = {}) => ({ name, description: `About ${name}`, inputSchema: { type: "object" }, fingerprint: `fp-${name}`, ...over });
+
+  it("401s without a session and for a guest on the public surface", async () => {
+    mockAuthenticate.mockResolvedValue({ error: true, code: 401, message: "no" });
+    const res = mockRes();
+    await handleConnectorReviewList(reviewReq("tracker"), res);
+    expect(res.statusCode).toBe(401);
+    expect(mockGet).not.toHaveBeenCalled();
+  });
+
+  it("403s for a person who is not a super admin, whatever their role is called", async () => {
+    for (const user of [{ id: 7 }, { id: 7, super_admin: false, role: { name: "admin" } }]) {
+      mockAuthenticate.mockResolvedValue({ error: false, user });
+      const res = mockRes();
+      await handleConnectorReviewList(reviewReq("tracker"), res);
+      expect(res.statusCode).toBe(403);
+    }
+    expect(mockGet).not.toHaveBeenCalled();
+  });
+
+  it("400s without a connector name and 404s for an unknown one", async () => {
+    mockAuthenticate.mockResolvedValue(superAdmin);
+    for (const bad of [undefined, "", ["a", "b"], "x".repeat(201)]) {
+      const res = mockRes();
+      await handleConnectorReviewList(reviewReq(bad), res);
+      expect(res.statusCode).toBe(400);
+    }
+    mockGet.mockResolvedValue(undefined);
+    const res = mockRes();
+    await handleConnectorReviewList(reviewReq("nope"), res);
+    expect(res.statusCode).toBe(404);
+  });
+
+  it("returns every tool of the stored list in the shown form, with state, saved setting and fingerprint", async () => {
+    mockAuthenticate.mockResolvedValue(superAdmin);
+    const properties = {
+      query: { type: "string", description: "q".repeat(350), title: "HIDDEN" },
+      deep: { type: "object", properties: { x: { type: "string", description: "NESTED" } } },
+    };
+    mockGet.mockResolvedValue(
+      connector({
+        tools: {
+          kept: pinned({ fingerprint: "fp-kept" }),
+          moved: pinned({ fingerprint: "old", changesData: true }),
+          off: pinned({ fingerprint: "fp-off", enabled: false }),
+        },
+        snapshot: snapshotOf([
+          tool("kept", { readOnlyHint: true }),
+          tool("moved"),
+          tool("off"),
+          tool("fresh", { description: "x".repeat(2500), inputSchema: { type: "object", properties, required: ["query"] } }),
+        ]),
+      }),
+    );
+    const res = mockRes();
+    await handleConnectorReviewList(reviewReq(" tracker "), res);
+    expect(mockGet).toHaveBeenCalledWith(expect.anything(), "tracker");
+    expect(res.statusCode).toBe(200);
+    expect(res.body.connector).toEqual({ id: "11111111-1111-4111-8111-111111111111", name: "tracker" });
+    expect(res.body.storedAt).toBe("2026-12-18T10:00:00.000Z");
+    expect(res.body.own).toBe(true);
+    const by = Object.fromEntries(res.body.tools.map((t: any) => [t.name, t]));
+    expect(res.body.tools.map((t: any) => t.name)).toEqual(["kept", "moved", "off", "fresh"]);
+    expect([by.kept.state, by.kept.setting, by.kept.readOnlyHint, by.kept.fingerprint]).toEqual(["reviewed", "reads", true, "fp-kept"]);
+    expect([by.moved.state, by.moved.setting]).toEqual(["changed", "changes"]);
+    expect([by.off.state, by.off.setting]).toEqual(["reviewed", "off"]);
+    expect([by.fresh.state, by.fresh.setting]).toEqual(["new", null]);
+    expect(by.fresh.description).toHaveLength(2000);
+    expect(by.fresh.descriptionTruncated).toBe(true);
+    expect(by.fresh.inputs).toEqual([
+      { name: "query", type: "string", required: true, description: "q".repeat(300) },
+      { name: "deep", type: "object", required: false, description: "" },
+    ]);
+    const text = JSON.stringify(res.body);
+    for (const hidden of ["NESTED", "HIDDEN", "client-123", "TRACKER_SECRET", "auth.tracker.example", "mcp.tracker.example"]) {
+      expect(text).not.toContain(hidden);
+    }
+  });
+
+  it("says when the list was stored by someone else, never by whom, and is empty before any list was stored", async () => {
+    mockAuthenticate.mockResolvedValue(superAdmin);
+    mockGet.mockResolvedValue(connector({ snapshot: snapshotOf([tool("a")], "99") }));
+    const other = mockRes();
+    await handleConnectorReviewList(reviewReq("tracker"), other);
+    expect(other.body.own).toBe(false);
+    expect(JSON.stringify(other.body)).not.toContain("99");
+    mockGet.mockResolvedValue(connector({ snapshot: null }));
+    const none = mockRes();
+    await handleConnectorReviewList(reviewReq("tracker"), none);
+    expect(none.body).toMatchObject({ ok: true, storedAt: null, own: false, tools: [] });
   });
 });
