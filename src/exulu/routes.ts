@@ -1092,6 +1092,8 @@ export const createExpressRoutes = async (
             // A signed-in person on the app can approve a skill action that changes data;
             // a guest or a public-surface request cannot, so it is refused there.
             changingActions: changingActionsForChat(req, user),
+            // A person is looking at this chat and can press a Connect button.
+            canAnswerCards: true,
             // A Claude model behind a neutral name gets cache markers too (cache-markers.ts).
             modelProvider: catalogEntry?.provider ?? undefined,
             modelUpstream: catalogEntry?.upstream_model ?? undefined,

@@ -465,6 +465,11 @@ describe("connectors end to end against a fake provider", () => {
     const inChannel = await call(await turn({ user: colleague, agentTools, changing: "refuse", canAnswerCards: false }), "crm_find_contact", request);
     expect(inChannel.type).toBe("connector_refused");
     expect(inChannel.oauth).toBeUndefined();
+    // A worker run that is not a routine (an eval run): generateStream passes no flag, so nobody is shown a card.
+    const inEval = await call(await turn({ user: colleague, agentTools, changing: "refuse" }), "crm_find_contact", request);
+    expect(inEval.type).toBe("connector_refused");
+    expect(inEval.oauth).toBeUndefined();
+    expect(inEval.result).not.toContain("Connect button");
     // A guest gets no connector tools at all.
     const asGuest = await turn({ user: colleague, agentTools, guest: true });
     expect(Object.keys(asGuest).filter((n) => n.startsWith("crm_"))).toEqual([]);

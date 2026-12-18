@@ -810,6 +810,7 @@ export const generateStream = async ({
     optimization = OPTIMIZATION_OFF,
     sidekickContext,
     changingActions,
+    canAnswerCards = false,
 }: {
     user?: User;
     session?: string;
@@ -850,6 +851,12 @@ export const generateStream = async ({
      * tools automatically passes "auto"; anything not passed is "refuse".
      */
     changingActions?: ChangingActions;
+    /**
+     * A person is looking at this turn and can press a Connect button: set by the interactive
+     * chat route only. Worker runs (evals, routines) leave it unset (false), so a connector tool
+     * without a connection refuses in words instead of pointing at a card nobody sees.
+     */
+    canAnswerCards?: boolean;
 }): Promise<{
     stream: ReturnType<typeof streamText>;
     originalMessages: UIMessage[];
@@ -1083,8 +1090,8 @@ export const generateStream = async ({
         changingActions,
         turnRequestActions.actions,
         integrationReviews,
-        // The streaming chat shows a Connect button; generateSync above passes nothing (false).
-        true,
+        // Only the interactive chat route shows a Connect button; worker runs and generateSync pass false.
+        canAnswerCards === true,
     )
     console.log("[EXULU] Converted tools", Object.keys(tools));
 
