@@ -1,4 +1,5 @@
 import type { FetchFunction } from "@ai-sdk/provider-utils";
+import { relaxNonStrictResponseFormat } from "./strict-json-schema";
 
 const MAX_LEN = 63;
 
@@ -180,6 +181,11 @@ export function createTaggedFetch(tags: string[]): FetchFunction {
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         return globalThis.fetch(input, init);
       }
+
+      // Every chat request to LiteLLM passes here, so this is also where a
+      // structured-output schema that OpenAI's strict mode would refuse (400
+      // on Azure for any optional field) is sent non-strict instead.
+      relaxNonStrictResponseFormat(parsed);
 
       const existing = (parsed.metadata as Record<string, string> | undefined) ?? {};
       parsed.metadata = { ...existing, tags: tags };
