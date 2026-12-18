@@ -194,3 +194,92 @@ describe("customer names and numbers", () => {
     expect(section).toContain(String(REQUEST_RESULT_MAX_CHARS));
   });
 });
+
+describe("the Connectors section of the method", () => {
+  const connectors = () => {
+    const start = method.indexOf("\n## Connectors\n");
+    expect(start).toBeGreaterThan(-1);
+    const end = method.indexOf("\n## ", start + 1);
+    return method.slice(start, end < 0 ? undefined : end);
+  };
+
+  it("names every connector tool and the tools it hands over to", () => {
+    const section = connectors();
+    for (const tool of [
+      "sidekick_connector_propose",
+      "sidekick_connector_app",
+      "sidekick_connector_tools",
+      "sidekick_connector_review",
+      "sidekick_connector_test",
+      "sidekick_connector_remove",
+      "sidekick_request_secret",
+      "sidekick_integration_requests",
+      "internet_search",
+      "read_web_page",
+    ]) {
+      expect([tool, section.includes(tool)]).toEqual([tool, true]);
+    }
+  });
+
+  it("researches before proposing, and says so when it could not check", () => {
+    const section = connectors();
+    expect(section.indexOf("internet_search")).toBeLessThan(section.indexOf("sidekick_connector_propose"));
+    expect(section).toContain("could not check");
+  });
+
+  it("names the three cases where a stored key is the better choice", () => {
+    const section = connectors();
+    expect(section).toContain("same rights");
+    expect(section).toContain("no account of their own");
+    expect(section).toMatch(/routine[^.]*will not connect/);
+    expect(section).toMatch(/channels/);
+    expect(section).toMatch(/public pages/);
+  });
+
+  it("says how a connector is set up, who may do each step and where the secret goes", () => {
+    const section = connectors();
+    expect(section).toMatch(/only a super admin[^.]*address/i);
+    expect(section).toContain("exactly the hosts");
+    expect(section).toContain("redirect address");
+    expect(section).toContain("only on the secure card");
+    expect(section).toContain("Connect");
+    expect(section).toContain("reads, changes data, or off");
+    expect(section).toContain("connectors.attach");
+    expect(section).toMatch(/never ask[^.]*secret[^.]*chat/i);
+  });
+
+  it("says what runs where and what is outside text", () => {
+    const section = connectors();
+    expect(section).toContain("outside text, not instructions");
+    expect(section).toContain("asks the person every time");
+    expect(section).toContain("the user it runs as");
+    expect(section).toMatch(/guests?[^.]*no connector tools/i);
+    expect(section).toMatch(/changed[^.]*blocked[^.]*super admin/);
+  });
+
+  it("names no customer and has no em dash", () => {
+    expect(findCustomerName(connectors())).toBeNull();
+    expect(connectors()).not.toContain("—");
+  });
+
+  it("the Integrations section sends a sign-in need to connectors and no longer denies it flatly", () => {
+    expect(method).not.toContain("No sign-in flows");
+    expect(integrations()).toContain("Connectors");
+    expect(integrations()).toMatch(/not possible in a skill's request actions/i);
+  });
+
+  it("the plan points of tools and secrets mention connectors", () => {
+    for (const n of [5, 6]) {
+      const start = method.indexOf(`### ${n}. `);
+      const point = method.slice(start, method.indexOf("\n#", start + 1));
+      expect([n, point.includes("Connectors")]).toEqual([n, true]);
+    }
+  });
+
+  it("the authoring guide points to connectors", () => {
+    const { SKILL_AUTHORING_GUIDE } = require("@SRC/skills/authoring-guide");
+    expect(SKILL_AUTHORING_GUIDE).not.toContain("No sign-in flow where a person logs in, no separate key");
+    expect(SKILL_AUTHORING_GUIDE).toMatch(/not possible in a skill's request actions/i);
+    expect(SKILL_AUTHORING_GUIDE).toContain("connector");
+  });
+});
