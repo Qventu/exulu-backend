@@ -172,6 +172,51 @@ describe("skills.request_approvals is server-owned", () => {
   });
 });
 
+describe("users.tokens_valid_after is server-owned", () => {
+  const usersTable: any = {
+    name: { singular: "user", plural: "users" },
+    type: "users",
+    RBAC: false,
+    fields: [
+      { name: "email", type: "text" },
+      { name: "tokens_valid_after", type: "date" },
+    ],
+  };
+  const mutations: any = createMutations(usersTable, [], [], [], {} as any);
+  const future = "2999-01-01T00:00:00.000Z";
+
+  it("is readable but absent from the generated input type", () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { createExuluContextsTypeDefs } = require("@SRC/graphql/schemas/index");
+    const sdl: string = createExuluContextsTypeDefs(usersTable);
+    const input = sdl.slice(sdl.indexOf("input userInput"));
+    expect(input.slice(0, input.indexOf("}"))).not.toContain("tokens_valid_after");
+    expect(input.slice(0, input.indexOf("}"))).toContain("email");
+    expect(sdl.slice(0, sdl.indexOf("input userInput"))).toContain("tokens_valid_after");
+  });
+
+  it("usersCreateOne drops it", async () => {
+    const { db, captured } = makeDb({});
+    await mutations.usersCreateOne(null, { upsert: false, input: { email: "a@b.c", tokens_valid_after: future } }, ctx(db, superAdmin), {});
+    expect(captured.inserted[0].email).toBe("a@b.c");
+    expect(captured.inserted[0].tokens_valid_after).toBeUndefined();
+  });
+
+  it.each(["usersUpdateOne", "usersUpdateOneById"])("%s drops it", async (key) => {
+    const { db, captured } = makeDb({ users: [{ id: 5, email: "a@b.c" }] });
+    await mutations[key](null, { id: 5, where: [], input: { email: "x@b.c", tokens_valid_after: future } }, ctx(db, superAdmin), {});
+    expect(captured.updated.length).toBeGreaterThan(0);
+    for (const patch of captured.updated) expect(patch.tokens_valid_after).toBeUndefined();
+  });
+
+  it("usersCopyOneById does not carry the cutoff over", async () => {
+    const { db, captured } = makeDb({ users: [{ id: 5, email: "a@b.c", tokens_valid_after: future }] });
+    await mutations.usersCopyOneById(null, { id: 5 }, ctx(db, superAdmin), {});
+    expect(captured.inserted.length).toBeGreaterThan(0);
+    expect(captured.inserted[0].tokens_valid_after).toBeUndefined();
+  });
+});
+
 describe("protected platform_configurations rows are super-admin only", () => {
   const mutations: any = createMutations(configTable, [], [], [], {} as any);
   const PROTECTED = ["skill_request_hosts", "sidekick_settings"];
