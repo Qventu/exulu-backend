@@ -1,5 +1,6 @@
 import type { ExuluSkill } from "@EXULU_TYPES/skill";
-import { changingActionPhrase, type LoadedRequestActions } from "@EE/invoke-skills/skill-actions/load";
+import { changingActionPhrase } from "@EE/invoke-skills/skill-actions/phrases";
+import type { LoadedRequestActions } from "@EE/invoke-skills/skill-actions/load";
 
 /**
  * The chat system prompt, built only from content that is stable across the turns of a

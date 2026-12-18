@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { getS3ObjectBytesWithInfo, headS3ObjectExact } from "@SRC/uppy";
 import type { ExuluConfig } from "@SRC/exulu/app";
+import { changingActionPhrase } from "./phrases";
 import { ACTIONS_FILE, ACTIONS_MAX_BYTES, parseActionsYaml, type SkillAction } from "./schema";
 
 export type LoadedSkillActions = {
@@ -91,18 +92,7 @@ export const loadSkillActions = (
   return result;
 };
 
-/**
- * What an action that changes data in another system does this turn, as the end of a
- * sentence ("… changes data and <phrase>"). The mode is the turn's ChangingActions
- * (tool.ts): "ask" asks the person first, "auto" (a routine set to approve its tools)
- * runs without asking, "refuse" (nobody can approve) cannot run.
- */
-export const changingActionPhrase = (mode: "ask" | "auto" | "refuse"): string =>
-  mode === "ask"
-    ? "asks the person first"
-    : mode === "auto"
-      ? "runs without asking in this routine"
-      : "cannot run here because nobody can approve it";
+export { changingActionPhrase } from "./phrases";
 
 /** The actions as the run_skill_action description lists them; `mode` is the turn's ChangingActions. */
 export const describeActions = (loaded: LoadedSkillActions, mode: "ask" | "auto" | "refuse" = "refuse"): string => {
