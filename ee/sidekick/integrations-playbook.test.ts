@@ -248,6 +248,10 @@ describe("the Connectors section of the method", () => {
     expect(section).toMatch(/never ask[^.]*secret[^.]*chat/i);
   });
 
+  it("says a super admin without an own account can review the list another person stored", () => {
+    expect(connectors()).toMatch(/super admin[^.]*no account of their own[^.]*review[^.]*stored/i);
+  });
+
   it("states the redirect address field the tools really carry", async () => {
     // The text must not drift from the tool: the field it names has to be in the output.
     const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "connector-tools.ts"), "utf8");

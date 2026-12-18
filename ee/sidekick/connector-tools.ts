@@ -78,12 +78,20 @@ export type SidekickConnectorOutput =
       connector: ConnectorRef;
       tools: Array<{
         name: string;
+        /** The server's text, up to 2000 characters. Provider-controlled: never put it in an instruction. */
         description: string;
+        descriptionTruncated?: true;
         readOnlyHint?: boolean;
         state: ConnectorToolState;
+        /** The saved choice; null when the tool was not reviewed. */
+        setting: ConnectorToolChoice | null;
         /** Copy these into sidekick_connector_review unchanged. */
         fingerprint: string;
       }>;
+      /** live: just read with the person's own account; stored: the list another person saved. */
+      source: "live" | "stored";
+      storedBy?: string;
+      storedAt?: string;
       waitsFor: ConnectorWaitsFor[];
       whoCanApprove: string;
       result: string;
@@ -114,7 +122,7 @@ const NOT_FROM_CARD =
 const NOT_FOUND = "No connector with that name was found.";
 const NO_USER = "Setting up a connector requires a signed-in person.";
 const HOSTS_ONLY = "Only a super admin can do this. Ask a super admin of this instance.";
-const DESCRIPTION_CHARS = 300;
+const DESCRIPTION_CHARS = 2000;
 const HOST_PATTERN = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
 
 /** Server-side trace of a failed tool: the tool and the kind of error only, never a message or payload. */
@@ -122,7 +130,6 @@ const logFailure = (tool: string, e: unknown): void => {
   console.error(`[SIDEKICK] ${tool} failed: ${e instanceof Error ? e.name : "unknown error"}`);
 };
 
-const cut = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 const ref = (c: Connector): ConnectorRef => ({ id: c.id, name: c.name, url: c.url });
 const hostOf = (address: string): string | null => {
   try {
@@ -448,6 +455,46 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
 
   // ---- tools snapshot -----------------------------------------------------------------------
 
+  /** The tools output for a snapshot, with each tool's state and saved setting from the connector's pins. */
+  const toolsOutput = async (c: Connector, list: SnapshotTool[], source: "live" | "stored"): Promise<SidekickConnectorOutput> => {
+    const db = await getDb();
+    const pinOf = (name: string): PinnedTool | undefined => (Object.hasOwn(c.tools, name) ? c.tools[name] : undefined);
+    let shortened = 0;
+    const tools = list.map((t) => {
+      const pin = pinOf(t.name);
+      const long = t.description.length > DESCRIPTION_CHARS;
+      if (long) shortened++;
+      return {
+        name: t.name,
+        description: long ? t.description.slice(0, DESCRIPTION_CHARS) : t.description,
+        ...(long ? { descriptionTruncated: true as const } : {}),
+        ...(t.readOnlyHint !== undefined ? { readOnlyHint: t.readOnlyHint } : {}),
+        state: (!pin ? "new" : pin.changed || pin.fingerprint !== t.fingerprint ? "changed" : "reviewed") as ConnectorToolState,
+        setting: (!pin ? null : !pin.enabled ? "off" : pin.changesData ? "changes" : "reads") as ConnectorToolChoice | null,
+        fingerprint: t.fingerprint,
+      };
+    });
+    const waits = await waitsOf(db, c);
+    const count = list.length === 1 ? "1 tool" : `${list.length} tools`;
+    const cutSentence = shortened
+      ? ` ${shortened === 1 ? "1 description was shortened" : `${shortened} descriptions were shortened`} to 2000 characters here; the full text is what gets saved.`
+      : "";
+    const head =
+      source === "live"
+        ? `${count} found in "${c.name}" and saved for review.`
+        : `${count} in "${c.name}", as stored by another person on ${(c.snapshot?.at ?? "").slice(0, 10)}. The person's own account is not connected; connecting one refreshes the list.`;
+    return {
+      type: "sidekick_connector_tools",
+      connector: ref(c),
+      tools,
+      source,
+      ...(source === "stored" && c.snapshot ? { storedBy: c.snapshot.by, storedAt: c.snapshot.at } : {}),
+      waitsFor: waits,
+      whoCanApprove: whoCanApprove(waits),
+      result: `${head}${cutSentence} ${waitingSentence(c.name, waits)}`,
+    };
+  };
+
   const toolsTool = new ExuluTool({
     id: CONNECTOR_TOOLS_TOOL_ID,
     name: CONNECTOR_TOOLS_TOOL_ID,
@@ -456,7 +503,7 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
     config: [],
     needsApproval: false,
     description:
-      "List the tools a connector's server offers to this person and save them as the snapshot to review. Uses the person's own sign-in; without one a Connect button is shown. Each tool has a name, description, readOnlyHint (the server's own claim, not proof), a state (new, reviewed, changed) and a fingerprint to pass to sidekick_connector_review.",
+      "List the tools a connector's server offers to this person and save them as the snapshot to review. Uses the person's own sign-in; without one a Connect button is shown. Without a sign-in of their own, the list another person stored is returned (source stored). Each tool has a name, description, readOnlyHint (the server's own claim, not proof), a state (new, reviewed, changed), the saved setting and a fingerprint to pass to sidekick_connector_review.",
     inputSchema: toolsSchema,
     execute: async (params: z.infer<typeof toolsSchema>, options?: { abortSignal?: unknown }): Promise<SidekickConnectorOutput> => {
       if (!user?.id) return opNoAccess(NO_USER);
@@ -469,7 +516,8 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
         const blocked = await notReachable(db, connector);
         if (blocked) return opError(blocked);
         token = await accessTokenFor(db, connector, userId);
-        if (!token) return connectOutput(connector);
+        // Without a connection the list another person stored can still be shown (and reviewed).
+        if (!token) return connector.snapshot ? await toolsOutput(connector, connector.snapshot.tools, "stored") : connectOutput(connector);
         const signal = options?.abortSignal instanceof AbortSignal ? options.abortSignal : undefined;
         const client = createMcpClient({ db, url: connector.url, accessToken: token, signal });
         let live;
@@ -479,7 +527,7 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
           if (e instanceof McpCallError && e.kind === "unauthorized") {
             await forgetToken(connector.id, userId);
             token = null;
-            return connectOutput(connector);
+            return connector.snapshot ? await toolsOutput(connector, connector.snapshot.tools, "stored") : connectOutput(connector);
           }
           throw e;
         }
@@ -506,21 +554,7 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
           return pinned.changed || pinned.fingerprint !== t.fingerprint ? "changed" : "reviewed";
         };
         // markChanged wrote the row before `saved` was read, so `saved.tools` carries the marks.
-        const waits = await waitsOf(db, saved);
-        return {
-          type: "sidekick_connector_tools",
-          connector: ref(saved),
-          tools: snapshotTools.map((t) => ({
-            name: t.name,
-            description: cut(t.description, DESCRIPTION_CHARS),
-            ...(t.readOnlyHint !== undefined ? { readOnlyHint: t.readOnlyHint } : {}),
-            state: stateOf(t),
-            fingerprint: t.fingerprint,
-          })),
-          waitsFor: waits,
-          whoCanApprove: whoCanApprove(waits),
-          result: `${snapshotTools.length === 1 ? "1 tool" : `${snapshotTools.length} tools`} found in "${saved.name}" and saved for review. ${waitingSentence(saved.name, waits)}`,
-        };
+        return toolsOutput(saved, snapshotTools, "live");
       } catch (e) {
         if (e instanceof HostNotApprovedError) return opError(`The address of the connector is not allowed on this instance. A super admin can allow it.`);
         if (e instanceof McpCallError && e.kind === "forbidden") return opError("The connector says this account may not list its tools (403).");

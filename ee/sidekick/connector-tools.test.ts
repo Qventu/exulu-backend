@@ -452,6 +452,76 @@ describe("sidekick_connector_tools", () => {
     expect(createMcpClient).not.toHaveBeenCalled();
   });
 
+  const stored = (tools: any[]) => ({ tools, by: "3", at: "2026-12-01T10:00:00.000Z" });
+
+  it("returns the stored snapshot, not the Connect output, when the person has no connection but a snapshot exists", async () => {
+    put({
+      snapshot: stored([snap("a", { readOnlyHint: true }), snap("b")]),
+      tools: { a: pinned("a"), b: pinned("b", { changesData: true }) },
+    });
+    (accessTokenFor as jest.Mock).mockResolvedValue(null);
+    const out: any = await exec(build(superAdmin).tools, { connector: "crm" });
+    expect(out.type).toBe("sidekick_connector_tools");
+    expect(out.source).toBe("stored");
+    expect(out.storedBy).toBe("3");
+    expect(out.storedAt).toBe("2026-12-01T10:00:00.000Z");
+    expect(out).not.toHaveProperty("oauth");
+    expect(out.tools.map((t: any) => t.name)).toEqual(["a", "b"]);
+    expect(out.result).toContain("another person");
+    expect(out.result).toContain("2026-12-01");
+    expect(out.result).toContain("connect");
+    expect(createMcpClient).not.toHaveBeenCalled();
+    noSecret(out);
+  });
+
+  it("returns the stored snapshot when the saved token is rejected and a snapshot exists", async () => {
+    put({ snapshot: stored([snap("a")]) });
+    (createMcpClient as jest.Mock).mockReturnValue({
+      listTools: jest.fn(async () => {
+        throw new McpCallError("unauthorized", "401", 401);
+      }),
+    });
+    const out: any = await exec(build().tools, { connector: "crm" });
+    expect(forgetToken).toHaveBeenCalledWith("id-crm", 7);
+    expect(out.source).toBe("stored");
+  });
+
+  it("marks a live list with source live", async () => {
+    put();
+    (createMcpClient as jest.Mock).mockReturnValue(server([{ name: "a", description: "a description", inputSchema: { type: "object" } }]));
+    const out: any = await exec(build().tools, { connector: "crm" });
+    expect(out.source).toBe("live");
+    expect(out).not.toHaveProperty("storedBy");
+  });
+
+  it("gives the saved setting per tool: reads, changes, off and null for an unreviewed tool", async () => {
+    put({
+      snapshot: stored([snap("r"), snap("c"), snap("o"), snap("n")]),
+      tools: { r: pinned("r"), c: pinned("c", { changesData: true }), o: pinned("o", { enabled: false, changesData: true }) },
+    });
+    (accessTokenFor as jest.Mock).mockResolvedValue(null);
+    const out: any = await exec(build().tools, { connector: "crm" });
+    const setting = Object.fromEntries(out.tools.map((t: any) => [t.name, t.setting]));
+    expect(setting).toEqual({ r: "reads", c: "changes", o: "off", n: null });
+  });
+
+  it("gives a description in full up to 2000 characters and says so when it was cut", async () => {
+    const long = { name: "big", description: "x".repeat(2500), inputSchema: { type: "object" } };
+    const mid = { name: "mid", description: "y".repeat(1500), inputSchema: { type: "object" } };
+    put();
+    (createMcpClient as jest.Mock).mockReturnValue(server([long, mid]));
+    const out: any = await exec(build().tools, { connector: "crm" });
+    const byName = Object.fromEntries(out.tools.map((t: any) => [t.name, t]));
+    expect(byName.big.description).toHaveLength(2000);
+    expect(byName.big.descriptionTruncated).toBe(true);
+    expect(byName.mid.description).toHaveLength(1500);
+    expect(byName.mid.descriptionTruncated).toBeUndefined();
+    expect(out.result).toContain("1 description was shortened");
+    expect(out.result).not.toContain("xxxx");
+    expect(mockRows.get("id-crm").snapshot.tools[0].description).toHaveLength(2500);
+    noSecret(out);
+  });
+
   it("contacts nothing while the address is not allowed", async () => {
     (loadApprovedHosts as jest.Mock).mockResolvedValue([]);
     put();
@@ -478,7 +548,7 @@ describe("sidekick_connector_tools", () => {
     expect(byName.moved.state).toBe("changed");
     expect(byName.fresh.state).toBe("new");
     expect(byName.fresh.readOnlyHint).toBe(false);
-    expect(byName.fresh.description.length).toBeLessThanOrEqual(300);
+    expect(byName.fresh.description.length).toBe(500);
     expect(byName.known.fingerprint).toBe(fingerprintTool(def("known")));
     expect(connectorStore.markChanged).toHaveBeenCalledWith(expect.anything(), "id-crm", "moved", expect.any(String));
     const snapshot = mockRows.get("id-crm").snapshot;
