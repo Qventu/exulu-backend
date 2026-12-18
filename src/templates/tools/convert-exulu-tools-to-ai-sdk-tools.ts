@@ -53,7 +53,7 @@ import {
   effectiveChangingActions,
   RUN_SKILL_ACTION_TOOL_ID,
 } from "@EE/invoke-skills/skill-actions/tool";
-import type { IntegrationReview, SkillDecision } from "@SRC/exulu/skills/decisions";
+import type { CardDecision, SkillDecision } from "@SRC/exulu/skills/decisions";
 import type { VectorSearchChunkResult } from "@SRC/graphql/resolvers/vector-search";
 import type { ExuluSkill } from "@EXULU_TYPES/skill";
 import { createSessionSandbox } from "@EE/invoke-skills/create-sandbox";
@@ -287,7 +287,7 @@ export const convertExuluToolsToAiSdkTools = async (
    */
   requestActions?: LoadedRequestActions,
   /** Approved Sidekick decide cards → what each card showed of a skill's request actions, keyed by toolCallId. */
-  integrationReviews?: Map<string, IntegrationReview>,
+  integrationReviews?: Map<string, CardDecision>,
   /**
    * A person is looking at this turn and can press a Connect button: the streaming chat only,
    * outside routine runs. Absent = false: a connector tool without a connection then refuses in

@@ -1,0 +1,642 @@
+const mockRows = new Map<string, any>();
+let mockCreateError: any = null;
+let mockCreateCalls = 0;
+
+jest.mock("@SRC/postgres/client", () => ({ postgresClient: jest.fn(async () => ({ db: {} })) }));
+jest.mock("@EE/connectors/store", () => {
+  const actual = jest.requireActual("@EE/connectors/store");
+  return {
+    ...actual,
+    connectorStore: {
+      get: jest.fn(async (_db: any, idOrName: string) => {
+        for (const row of mockRows.values()) if (row.id === idOrName || row.name === idOrName) return structuredClone(row);
+        return null;
+      }),
+      list: jest.fn(async () => [...mockRows.values()].map((r) => structuredClone(r))),
+      create: jest.fn(async (_db: any, input: any) => {
+        mockCreateCalls++;
+        if (mockCreateError) throw mockCreateError;
+        const row = {
+          id: `id-${input.name}`,
+          name: input.name,
+          description: input.description,
+          url: new URL(input.url).toString(),
+          signIn: null,
+          clientId: null,
+          clientSecretVariable: null,
+          tools: {},
+          snapshot: null,
+          createdBy: input.createdBy,
+          createdAt: "",
+          updatedAt: "",
+        };
+        mockRows.set(row.id, row);
+        return structuredClone(row);
+      }),
+      update: jest.fn(async (_db: any, id: string, patch: any) => {
+        const row = { ...mockRows.get(id), ...patch };
+        mockRows.set(id, row);
+        return structuredClone(row);
+      }),
+      remove: jest.fn(async (_db: any, id: string) => {
+        mockRows.delete(id);
+      }),
+      markChanged: jest.fn(async (_db: any, id: string, tool: string, fingerprint: string) => {
+        const row = mockRows.get(id);
+        row.tools[tool] = { ...row.tools[tool], changed: { fingerprint, at: "now" } };
+      }),
+    },
+  };
+});
+jest.mock("@EE/connectors/sign-in", () => ({
+  ...jest.requireActual("@EE/connectors/sign-in"),
+  discoverSignIn: jest.fn(),
+  registerAutomatically: jest.fn(),
+  authorizationUrlFor: jest.fn(() => "https://auth.example.com/authorize?state=abc"),
+  accessTokenFor: jest.fn(),
+  forgetToken: jest.fn(async () => undefined),
+}));
+jest.mock("@EE/connectors/mcp-client", () => ({
+  ...jest.requireActual("@EE/connectors/mcp-client"),
+  createMcpClient: jest.fn(),
+}));
+jest.mock("@EE/invoke-skills/skill-actions/approvals", () => ({
+  ...jest.requireActual("@EE/invoke-skills/skill-actions/approvals"),
+  loadApprovedHosts: jest.fn(),
+  addApprovedHosts: jest.fn(),
+}));
+jest.mock("./secret-store", () => ({ ...jest.requireActual("./secret-store"), storeVariableSecret: jest.fn(async () => undefined) }));
+
+import type { User } from "@EXULU_TYPES/models/user";
+import { fingerprintTool } from "@EE/connectors/fingerprint";
+import { createMcpClient, McpCallError } from "@EE/connectors/mcp-client";
+import { accessTokenFor, authorizationUrlFor, discoverSignIn, forgetToken, registerAutomatically } from "@EE/connectors/sign-in";
+import { connectorStore } from "@EE/connectors/store";
+import { addApprovedHosts, loadApprovedHosts } from "@EE/invoke-skills/skill-actions/approvals";
+import { collectIntegrationReviews } from "@SRC/exulu/skills/decisions";
+
+import { createSidekickConnectorTools } from "./connector-tools";
+import { storeVariableSecret } from "./secret-store";
+
+const CLIENT_SECRET = "cs-SECRET-VALUE-999";
+const TOKEN = "tok-ACCESS-123";
+const makeUser = (extra: Partial<User> = {}, variables?: "read" | "write"): User =>
+  ({ id: 7, email: "a@example.com", role: { id: "r", name: "editor", ...(variables ? { variables } : {}) }, ...extra }) as User;
+const superAdmin = makeUser({ super_admin: true });
+const keyManager = makeUser({}, "write");
+const nobody = makeUser();
+const opts = { toolCallId: "call-1", messages: [] };
+const exec = (tool: any, input: unknown = {}) => tool.tool.execute(input, opts);
+
+const variables: Record<string, any> = { CRM_SECRET: { encrypted: true }, PLAIN: { encrypted: false } };
+const makeDb = () =>
+  ({
+    from: (_t: string) => ({
+      where: (c: any) => ({ select: () => ({ first: async () => variables[c.name] }) }),
+    }),
+  }) as any;
+
+const build = (user: User | undefined = superAdmin) => {
+  const [propose, app, tools, review, test, remove] = createSidekickConnectorTools({ user, getDb: async () => makeDb() });
+  return { propose, app, tools, review, test, remove };
+};
+
+const signIn = (over: any = {}) => ({
+  authorizationEndpoint: "https://auth.example.com/authorize",
+  tokenEndpoint: "https://auth.example.com/token",
+  registrationEndpoint: "https://auth.example.com/register",
+  clientAuth: "client_secret_post",
+  scopes: [],
+  resource: "https://mcp.example.com/mcp",
+  ...over,
+});
+const row = (over: any = {}) => ({
+  id: "id-crm",
+  name: "crm",
+  description: "d",
+  url: "https://mcp.example.com/mcp",
+  signIn: signIn(),
+  clientId: "client-1",
+  clientSecretVariable: null,
+  tools: {},
+  snapshot: null,
+  createdBy: "7",
+  createdAt: "",
+  updatedAt: "",
+  ...over,
+});
+const put = (over: any = {}) => {
+  const r = row(over);
+  mockRows.set(r.id, r);
+  return r;
+};
+const def = (name: string, description = `${name} description`, inputSchema: unknown = { type: "object" }) => ({ name, description, inputSchema });
+const snap = (name: string, extra: any = {}) => ({ ...def(name), fingerprint: fingerprintTool(def(name)), ...extra });
+const pinned = (name: string, extra: any = {}) => ({
+  description: `${name} description`,
+  inputSchema: { type: "object" },
+  fingerprint: fingerprintTool(def(name)),
+  changesData: false,
+  enabled: true,
+  reviewed: { by: "7", at: "x" },
+  ...extra,
+});
+
+let logged: string[] = [];
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockRows.clear();
+  mockCreateError = null;
+  mockCreateCalls = 0;
+  logged = [];
+  jest.spyOn(console, "error").mockImplementation((...a: unknown[]) => void logged.push(a.map(String).join(" ")));
+  (loadApprovedHosts as jest.Mock).mockResolvedValue([
+    { host: "mcp.example.com", by: "1", at: "x" },
+    { host: "auth.example.com", by: "1", at: "x" },
+  ]);
+  (addApprovedHosts as jest.Mock).mockResolvedValue([]);
+  (accessTokenFor as jest.Mock).mockResolvedValue(TOKEN);
+});
+afterEach(() => jest.restoreAllMocks());
+
+const noSecret = (out: unknown) => {
+  const text = JSON.stringify(out) + logged.join("\n");
+  expect(text).not.toContain(CLIENT_SECRET);
+  expect(text).not.toContain(TOKEN);
+};
+
+const cardFor = (hosts: string[]) => ({ v: 1 as const, kind: "connector_propose" as const, hosts });
+
+describe("sidekick_connector_propose", () => {
+  it("shows a card only to a person who may allow addresses", async () => {
+    const f = (u: User) => build(u).propose.needsApprovalFn?.({ name: "crm" } as any, opts as any);
+    await expect(f(superAdmin)).resolves.toBe(true);
+    await expect(f(keyManager)).resolves.toBe(false);
+    await expect(f(nobody)).resolves.toBe(false);
+  });
+
+  it("saves the connector as waiting for a person without the right and contacts nothing", async () => {
+    (loadApprovedHosts as jest.Mock).mockResolvedValue([]);
+    const out: any = await exec(build(keyManager).propose, { name: "crm", description: "d", url: "https://mcp.example.com/mcp" });
+    expect(out.type).toBe("sidekick_connector_propose");
+    expect(out.state).toBe("saved_waiting");
+    expect(out.waitsFor).toContain("address");
+    expect(out.whoCanApprove).toContain("super admin");
+    expect(out.result).toContain("super admin");
+    expect(mockRows.size).toBe(1);
+    expect(discoverSignIn).not.toHaveBeenCalled();
+    expect(addApprovedHosts).not.toHaveBeenCalled();
+  });
+
+  it("refuses a super admin's call that did not come from the card", async () => {
+    const out: any = await exec(build().propose, { name: "crm", description: "d", url: "https://mcp.example.com/mcp" });
+    expect(out.type).toBe("sidekick_error");
+    expect(discoverSignIn).not.toHaveBeenCalled();
+    expect(addApprovedHosts).not.toHaveBeenCalled();
+  });
+
+  it("ignores a model-supplied decision shape of another card", async () => {
+    const out: any = await exec(build().propose, {
+      name: "crm",
+      description: "d",
+      url: "https://mcp.example.com/mcp",
+      integrationReview: { v: 1, kind: "integration_review", reviewed: {} },
+    });
+    expect(out.type).toBe("sidekick_error");
+    expect(addApprovedHosts).not.toHaveBeenCalled();
+  });
+
+  it("approves the shown hosts, discovers, registers and stores a returned secret as an encrypted variable", async () => {
+    (discoverSignIn as jest.Mock).mockResolvedValue({ ok: true, signIn: signIn(), registration: "automatic" });
+    (registerAutomatically as jest.Mock).mockResolvedValue({ clientId: "cid", clientSecret: CLIENT_SECRET });
+    const out: any = await exec(build().propose, {
+      name: "crm",
+      description: "d",
+      url: "https://mcp.example.com/mcp",
+      integrationReview: cardFor(["mcp.example.com", "evil.example.org"]),
+    });
+    expect(addApprovedHosts).toHaveBeenCalledWith(expect.anything(), ["mcp.example.com"], superAdmin);
+    expect(storeVariableSecret).toHaveBeenCalledWith(expect.anything(), "CONNECTOR_CRM_CLIENT_SECRET", CLIENT_SECRET);
+    const saved = mockRows.get("id-crm");
+    expect(saved.clientId).toBe("cid");
+    expect(saved.clientSecretVariable).toBe("CONNECTOR_CRM_CLIENT_SECRET");
+    expect(out.state).toBe("set_up");
+    expect(out.registration).toBe("automatic");
+    noSecret(out);
+  });
+
+  it("stores clientAuth none when the server registers the client without a secret", async () => {
+    (discoverSignIn as jest.Mock).mockResolvedValue({ ok: true, signIn: signIn(), registration: "automatic" });
+    (registerAutomatically as jest.Mock).mockResolvedValue({ clientId: "cid" });
+    await exec(build().propose, { name: "crm", description: "d", url: "https://mcp.example.com/mcp", integrationReview: cardFor(["mcp.example.com"]) });
+    const saved = mockRows.get("id-crm");
+    expect(saved.signIn.clientAuth).toBe("none");
+    expect(saved.clientSecretVariable).toBeNull();
+    expect(storeVariableSecret).not.toHaveBeenCalled();
+  });
+
+  it("keeps the sign-in details when registration fails and says so without the server's answer", async () => {
+    (discoverSignIn as jest.Mock).mockResolvedValue({ ok: true, signIn: signIn(), registration: "automatic" });
+    (registerAutomatically as jest.Mock).mockRejectedValue(new Error(`HTTP 400 echo ${CLIENT_SECRET}`));
+    const out: any = await exec(build().propose, { name: "crm", description: "d", url: "https://mcp.example.com/mcp", integrationReview: cardFor(["mcp.example.com"]) });
+    expect(out.registration).toBe("failed");
+    expect(mockRows.get("id-crm").signIn).not.toBeNull();
+    noSecret(out);
+  });
+
+  it("names a newly found host and approves nothing for it", async () => {
+    (discoverSignIn as jest.Mock).mockResolvedValue({ ok: false, reason: "host_not_approved", host: "login.other.com" });
+    const out: any = await exec(build().propose, { name: "crm", description: "d", url: "https://mcp.example.com/mcp", integrationReview: cardFor(["mcp.example.com"]) });
+    expect(out.state).toBe("needs_address");
+    expect(out.host).toBe("login.other.com");
+    expect(out.result).toContain("login.other.com");
+    expect(mockRows.get("id-crm").signIn).toBeNull();
+  });
+
+  it("approves a second host only when the input named it and the card showed it", async () => {
+    (discoverSignIn as jest.Mock).mockResolvedValue({ ok: true, signIn: signIn(), registration: "manual" });
+    await exec(build().propose, {
+      name: "crm",
+      description: "d",
+      url: "https://mcp.example.com/mcp",
+      hosts: ["login.other.com"],
+      integrationReview: cardFor(["mcp.example.com", "login.other.com"]),
+    });
+    expect(addApprovedHosts).toHaveBeenCalledWith(expect.anything(), ["mcp.example.com", "login.other.com"], superAdmin);
+  });
+
+  it("proposing the same name and address again creates no second row", async () => {
+    (discoverSignIn as jest.Mock).mockResolvedValue({ ok: true, signIn: signIn(), registration: "manual" });
+    const input = { name: "crm", description: "d", url: "https://mcp.example.com/mcp", integrationReview: cardFor(["mcp.example.com"]) };
+    await exec(build().propose, input);
+    await exec(build().propose, input);
+    expect(mockCreateCalls).toBe(1);
+    expect(mockRows.size).toBe(1);
+  });
+
+  it("refuses an existing name with another address in plain words", async () => {
+    put();
+    const out: any = await exec(build().propose, { name: "crm", description: "d", url: "https://other.example.com/mcp", integrationReview: cardFor(["other.example.com"]) });
+    expect(out.type).toBe("sidekick_error");
+    expect(out.result).toContain("already exists with another address");
+    expect(addApprovedHosts).not.toHaveBeenCalled();
+  });
+
+  it("never lets a database unique violation text reach the output", async () => {
+    mockCreateError = Object.assign(new Error('duplicate key value violates unique constraint "connectors_name_key"'), { code: "23505" });
+    const out: any = await exec(build(keyManager).propose, { name: "crm", description: "d", url: "https://mcp.example.com/mcp" });
+    expect(out.type).toBe("sidekick_error");
+    expect(JSON.stringify(out)).not.toMatch(/duplicate key|constraint|connectors_name_key/);
+    expect(logged.join("\n")).not.toMatch(/duplicate key|constraint/);
+  });
+});
+
+describe("sidekick_connector_app", () => {
+  const call = { connector: "crm", clientId: "client-9", clientSecretVariable: "CRM_SECRET", scopes: ["read"] };
+
+  it("is refused for a person who may not manage keys", async () => {
+    put({ clientId: null });
+    const out: any = await exec(build(nobody).app, call);
+    expect(out.type).toBe("sidekick_no_access");
+    expect(mockRows.get("id-crm").clientId).toBeNull();
+  });
+
+  it("needs the address to be allowed first", async () => {
+    (loadApprovedHosts as jest.Mock).mockResolvedValue([]);
+    put({ clientId: null });
+    const out: any = await exec(build(keyManager).app, call);
+    expect(out.type).toBe("sidekick_error");
+    expect(out.result).toContain("super admin");
+    expect(mockRows.get("id-crm").clientId).toBeNull();
+  });
+
+  it("refuses a variable that does not exist or is not encrypted", async () => {
+    put({ clientId: null });
+    expect(((await exec(build(keyManager).app, { ...call, clientSecretVariable: "NOPE" })) as any).type).toBe("sidekick_error");
+    expect(((await exec(build(keyManager).app, { ...call, clientSecretVariable: "PLAIN" })) as any).result).toContain("not encrypted");
+    expect(mockRows.get("id-crm").clientId).toBeNull();
+  });
+
+  it("stores the client id, the variable name and the scopes", async () => {
+    put({ clientId: null });
+    const out: any = await exec(build(keyManager).app, call);
+    expect(out.type).toBe("sidekick_connector_app");
+    const saved = mockRows.get("id-crm");
+    expect(saved.clientId).toBe("client-9");
+    expect(saved.clientSecretVariable).toBe("CRM_SECRET");
+    expect(saved.signIn.scopes).toEqual(["read"]);
+    expect(out.waitsFor).toContain("first_sign_in");
+  });
+});
+
+describe("sidekick_connector_tools", () => {
+  const server = (tools: any[]) => ({ listTools: jest.fn(async () => tools), callTool: jest.fn() });
+
+  it("returns exactly the Connect output when the person has no connection", async () => {
+    put();
+    (accessTokenFor as jest.Mock).mockResolvedValue(null);
+    const out: any = await exec(build(nobody).tools, { connector: "crm" });
+    expect(Object.keys(out).sort()).toEqual(["oauth", "result"]);
+    expect(out.oauth).toEqual({ authorizationUrl: "https://auth.example.com/authorize?state=abc" });
+    expect(authorizationUrlFor).toHaveBeenCalledWith(expect.objectContaining({ name: "crm" }), 7);
+    expect(createMcpClient).not.toHaveBeenCalled();
+  });
+
+  it("contacts nothing while the address is not allowed", async () => {
+    (loadApprovedHosts as jest.Mock).mockResolvedValue([]);
+    put();
+    const out: any = await exec(build().tools, { connector: "crm" });
+    expect(out.type).toBe("sidekick_error");
+    expect(accessTokenFor).not.toHaveBeenCalled();
+    expect(createMcpClient).not.toHaveBeenCalled();
+  });
+
+  it("stores the snapshot with fingerprints and the read-only hint and lists the states", async () => {
+    put({ tools: { known: pinned("known"), moved: pinned("moved") } });
+    (createMcpClient as jest.Mock).mockReturnValue(
+      server([
+        { name: "known", description: "known description", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
+        { name: "moved", description: "a different description", inputSchema: { type: "object" } },
+        { name: "fresh", description: "x".repeat(500), inputSchema: { type: "object" }, annotations: { readOnlyHint: false } },
+      ]),
+    );
+    const out: any = await exec(build(nobody).tools, { connector: "crm" });
+    expect(out.type).toBe("sidekick_connector_tools");
+    const byName = Object.fromEntries(out.tools.map((t: any) => [t.name, t]));
+    expect(byName.known.state).toBe("reviewed");
+    expect(byName.known.readOnlyHint).toBe(true);
+    expect(byName.moved.state).toBe("changed");
+    expect(byName.fresh.state).toBe("new");
+    expect(byName.fresh.readOnlyHint).toBe(false);
+    expect(byName.fresh.description.length).toBeLessThanOrEqual(300);
+    expect(byName.known.fingerprint).toBe(fingerprintTool(def("known")));
+    expect(connectorStore.markChanged).toHaveBeenCalledWith(expect.anything(), "id-crm", "moved", expect.any(String));
+    const snapshot = mockRows.get("id-crm").snapshot;
+    expect(snapshot.tools.map((t: any) => t.name)).toEqual(["known", "moved", "fresh"]);
+    expect(snapshot.tools[0].readOnlyHint).toBe(true);
+    expect(snapshot.tools[1].readOnlyHint).toBeUndefined();
+    expect(out.waitsFor).toContain("review");
+    noSecret(out);
+  });
+
+  it("forgets a rejected token and returns the Connect output", async () => {
+    put();
+    (createMcpClient as jest.Mock).mockReturnValue({
+      listTools: jest.fn(async () => {
+        throw new McpCallError("unauthorized", "401", 401);
+      }),
+    });
+    const out: any = await exec(build().tools, { connector: "crm" });
+    expect(forgetToken).toHaveBeenCalledWith("id-crm", 7);
+    expect(Object.keys(out).sort()).toEqual(["oauth", "result"]);
+  });
+
+  it("keeps the token on 403 and says the account may not do this", async () => {
+    put();
+    (createMcpClient as jest.Mock).mockReturnValue({
+      listTools: jest.fn(async () => {
+        throw new McpCallError("forbidden", "403", 403);
+      }),
+    });
+    const out: any = await exec(build().tools, { connector: "crm" });
+    expect(forgetToken).not.toHaveBeenCalled();
+    expect(out.type).toBe("sidekick_error");
+    expect(out.result).toContain("may not");
+  });
+});
+
+describe("sidekick_connector_review", () => {
+  const card = (tools: Record<string, { choice: string; fingerprint: string }>) => ({ v: 1, kind: "connector_review", tools });
+  const withSnapshot = (extra: any = {}) =>
+    put({
+      snapshot: { tools: [snap("a", { readOnlyHint: true }), snap("b"), snap("c")], by: "7", at: "x" },
+      ...extra,
+    });
+  const fps = { a: snap("a").fingerprint, b: snap("b").fingerprint, c: snap("c").fingerprint };
+
+  it("shows a card only to a super admin and refuses anyone else", async () => {
+    withSnapshot();
+    await expect(build(superAdmin).review.needsApprovalFn?.({} as any, opts as any)).resolves.toBe(true);
+    await expect(build(keyManager).review.needsApprovalFn?.({} as any, opts as any)).resolves.toBe(false);
+    const out: any = await exec(build(keyManager).review, {
+      connector: "crm",
+      fingerprints: fps,
+      integrationReview: card({ a: { choice: "reads", fingerprint: fps.a } }),
+    });
+    expect(out.type).toBe("sidekick_no_access");
+    expect(mockRows.get("id-crm").tools).toEqual({});
+  });
+
+  it("pins nothing without a card decision", async () => {
+    withSnapshot();
+    const out: any = await exec(build().review, { connector: "crm", fingerprints: fps });
+    expect(out.type).toBe("sidekick_error");
+    expect(mockRows.get("id-crm").tools).toEqual({});
+  });
+
+  it("pins exactly the card's choices, leaves other tools as they were and clears a changed mark", async () => {
+    withSnapshot({ tools: { c: pinned("c", { changesData: true, changed: { fingerprint: "zzz", at: "t" } }), other: pinned("other") } });
+    const out: any = await exec(build().review, {
+      connector: "crm",
+      fingerprints: fps,
+      integrationReview: card({
+        a: { choice: "reads", fingerprint: fps.a },
+        b: { choice: "off", fingerprint: fps.b },
+        c: { choice: "changes", fingerprint: fps.c },
+      }),
+    });
+    expect(out.type).toBe("sidekick_connector_review");
+    const tools = mockRows.get("id-crm").tools;
+    expect(tools.a).toMatchObject({ changesData: false, enabled: true, fingerprint: fps.a, description: "a description", reviewed: { by: "7" } });
+    expect(tools.b).toMatchObject({ changesData: true, enabled: false });
+    expect(tools.c).toMatchObject({ changesData: true, enabled: true, fingerprint: fps.c });
+    expect(tools.c.changed).toBeUndefined();
+    expect(tools.other).toEqual(pinned("other"));
+    expect(out.pinned).toEqual([
+      { name: "a", choice: "reads" },
+      { name: "b", choice: "off" },
+      { name: "c", choice: "changes" },
+    ]);
+  });
+
+  it("does not take a choice from the model's input", async () => {
+    withSnapshot();
+    const out: any = await exec(build().review, {
+      connector: "crm",
+      fingerprints: fps,
+      choices: { a: "reads" },
+      integrationReview: { v: 1, kind: "integration_review", reviewed: {} },
+    });
+    expect(out.type).toBe("sidekick_error");
+    expect(mockRows.get("id-crm").tools).toEqual({});
+  });
+
+  it("refuses fingerprints that no longer match the snapshot as changed and saves nothing", async () => {
+    withSnapshot();
+    const stale = { ...fps, b: "old-fingerprint" };
+    const out: any = await exec(build().review, {
+      connector: "crm",
+      fingerprints: stale,
+      integrationReview: card({ a: { choice: "reads", fingerprint: fps.a }, b: { choice: "reads", fingerprint: "old-fingerprint" } }),
+    });
+    expect(out.type).toBe("sidekick_changed_meanwhile");
+    expect(mockRows.get("id-crm").tools).toEqual({});
+  });
+
+  it("refuses a card choice for a tool the model did not ask to show", async () => {
+    withSnapshot();
+    const out: any = await exec(build().review, {
+      connector: "crm",
+      fingerprints: { a: fps.a },
+      integrationReview: card({ a: { choice: "reads", fingerprint: fps.a }, b: { choice: "reads", fingerprint: fps.b } }),
+    });
+    expect(out.type).toBe("sidekick_error");
+    expect(mockRows.get("id-crm").tools).toEqual({});
+  });
+});
+
+describe("sidekick_connector_test", () => {
+  const live = (over: any = {}) => ({
+    listTools: jest.fn(async () => [def("lookup")]),
+    callTool: jest.fn(async () => ({ text: `found 3 rows ${TOKEN}`, isError: false, droppedParts: 0 })),
+    ...over,
+  });
+  const reviewed = (extra: any = {}) => put({ tools: { lookup: pinned("lookup", extra) } });
+
+  it("calls a reviewed reading tool with one fresh client, sends the model's input and redacts the token", async () => {
+    reviewed();
+    const client = live();
+    (createMcpClient as jest.Mock).mockReturnValue(client);
+    const out: any = await exec(build(nobody).test, { connector: "crm", tool: "lookup", input: { q: "x" } });
+    expect(createMcpClient).toHaveBeenCalledTimes(1);
+    expect(client.callTool).toHaveBeenCalledWith("lookup", { q: "x" });
+    expect(out.type).toBe("sidekick_connector_test");
+    expect(out.result).toContain("found 3 rows");
+    noSecret(out);
+  });
+
+  it.each([
+    ["not reviewed", () => put(), "has not been reviewed"],
+    ["off", () => put({ tools: { lookup: pinned("lookup", { enabled: false }) } }), "switched off"],
+    ["marked changed", () => put({ tools: { lookup: pinned("lookup", { changed: { fingerprint: "z", at: "t" } }) } }), "changed by the provider"],
+    ["changing data", () => put({ tools: { lookup: pinned("lookup", { changesData: true }) } }), "changes data"],
+  ])("refuses a tool that is %s without contacting the server", async (_n, setup, words) => {
+    setup();
+    const out: any = await exec(build().test, { connector: "crm", tool: "lookup" });
+    expect(out.type).toBe("sidekick_error");
+    expect(out.result).toContain(words);
+    expect(createMcpClient).not.toHaveBeenCalled();
+  });
+
+  it("refuses to call a tool the provider changed after review and marks it", async () => {
+    reviewed();
+    const client = live({ listTools: jest.fn(async () => [def("lookup", "now it does something else")]) });
+    (createMcpClient as jest.Mock).mockReturnValue(client);
+    const out: any = await exec(build().test, { connector: "crm", tool: "lookup" });
+    expect(out.type).toBe("sidekick_error");
+    expect(client.callTool).not.toHaveBeenCalled();
+    expect(connectorStore.markChanged).toHaveBeenCalled();
+  });
+
+  it("cuts a long answer", async () => {
+    reviewed();
+    (createMcpClient as jest.Mock).mockReturnValue(live({ callTool: jest.fn(async () => ({ text: "y".repeat(20000), isError: false, droppedParts: 0 })) }));
+    const out: any = await exec(build().test, { connector: "crm", tool: "lookup" });
+    expect(out.truncated).toBe(true);
+    expect(out.result.length).toBeLessThan(8300);
+  });
+
+  it("forgets a rejected token and returns the Connect output", async () => {
+    reviewed();
+    (createMcpClient as jest.Mock).mockReturnValue(
+      live({
+        listTools: jest.fn(async () => {
+          throw new McpCallError("unauthorized", "401", 401);
+        }),
+      }),
+    );
+    const out: any = await exec(build().test, { connector: "crm", tool: "lookup" });
+    expect(forgetToken).toHaveBeenCalledWith("id-crm", 7);
+    expect(Object.keys(out).sort()).toEqual(["oauth", "result"]);
+  });
+
+  it("keeps the token on 403", async () => {
+    reviewed();
+    (createMcpClient as jest.Mock).mockReturnValue(
+      live({
+        listTools: jest.fn(async () => {
+          throw new McpCallError("forbidden", "403", 403);
+        }),
+      }),
+    );
+    const out: any = await exec(build().test, { connector: "crm", tool: "lookup" });
+    expect(forgetToken).not.toHaveBeenCalled();
+    expect(out.result).toContain("may not");
+  });
+
+  it("returns the Connect output without a connection", async () => {
+    reviewed();
+    (accessTokenFor as jest.Mock).mockResolvedValue(null);
+    const out: any = await exec(build().test, { connector: "crm", tool: "lookup" });
+    expect(Object.keys(out).sort()).toEqual(["oauth", "result"]);
+    expect(createMcpClient).not.toHaveBeenCalled();
+  });
+});
+
+describe("sidekick_connector_remove", () => {
+  it("removes the connector after a super admin's card", async () => {
+    put();
+    await expect(build(superAdmin).remove.needsApprovalFn?.({} as any, opts as any)).resolves.toBe(true);
+    const out: any = await exec(build(superAdmin).remove, { connector: "crm" });
+    expect(out.type).toBe("sidekick_connector_remove");
+    expect(connectorStore.remove).toHaveBeenCalledWith(expect.anything(), "id-crm");
+    expect(mockRows.size).toBe(0);
+  });
+
+  it("refuses everyone else without a card", async () => {
+    put();
+    await expect(build(keyManager).remove.needsApprovalFn?.({} as any, opts as any)).resolves.toBe(false);
+    const out: any = await exec(build(keyManager).remove, { connector: "crm" });
+    expect(out.type).toBe("sidekick_no_access");
+    expect(connectorStore.remove).not.toHaveBeenCalled();
+  });
+});
+
+describe("every tool", () => {
+  it("is refused without a signed-in person", async () => {
+    const t = build(null as unknown as User);
+    for (const tool of [t.propose, t.app, t.tools, t.review, t.test, t.remove]) {
+      const out: any = await exec(tool, { name: "crm", description: "d", url: "https://mcp.example.com/mcp", connector: "crm", clientId: "x", fingerprints: {}, tool: "t" });
+      expect(out.type).toBe("sidekick_no_access");
+    }
+  });
+});
+
+describe("the card decisions are read from the answered cards only", () => {
+  const part = (tool: string, approved: boolean, reason: unknown, id = "c1") => ({
+    type: `tool-${tool}`,
+    toolCallId: id,
+    state: "approval-responded",
+    approval: { id: "a", approved, reason: typeof reason === "string" ? reason : JSON.stringify(reason) },
+  });
+  const messages = (parts: any[]) => [{ id: "m", role: "assistant", parts }] as any;
+
+  it("reads propose and review decisions and ignores denied or malformed ones", () => {
+    const m = messages([
+      part("sidekick_connector_propose", true, { v: 1, kind: "connector_propose", hosts: ["A.Example.com", 5] }, "p"),
+      part("sidekick_connector_review", true, { v: 1, kind: "connector_review", tools: { a: { choice: "reads", fingerprint: "f" }, b: { choice: "bogus", fingerprint: "f" } } }, "r"),
+      part("sidekick_connector_review", false, { v: 1, kind: "connector_review", tools: {} }, "denied"),
+      part("sidekick_connector_propose", true, "not json", "bad"),
+    ]);
+    const map = collectIntegrationReviews(m);
+    expect(map.get("p")).toEqual({ v: 1, kind: "connector_propose", hosts: ["a.example.com"] });
+    expect(map.get("r")).toEqual({ v: 1, kind: "connector_review", tools: { a: { choice: "reads", fingerprint: "f" } } });
+    expect(map.has("denied")).toBe(false);
+    expect(map.has("bad")).toBe(false);
+  });
+
+  it("does not take a card's decision for another tool's part", () => {
+    const m = messages([part("sidekick_connector_remove", true, { v: 1, kind: "connector_propose", hosts: ["x.com"] }, "x")]);
+    expect(collectIntegrationReviews(m).size).toBe(0);
+  });
+});

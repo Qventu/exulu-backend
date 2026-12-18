@@ -10,6 +10,8 @@ import type { User } from "@EXULU_TYPES/models/user";
 import { ExuluTool } from "@SRC/exulu/tool";
 import { runGraphqlAs } from "@SRC/graphql/in-process";
 import { postgresClient } from "@SRC/postgres/client";
+import { connectorStore, waitsFor } from "@EE/connectors/store";
+import { loadApprovedHosts } from "@EE/invoke-skills/skill-actions/approvals";
 import { KB_EDITOR_TOOL_ID } from "@SRC/templates/tools/kb-editor-config";
 
 import {
@@ -419,6 +421,25 @@ const resolveRefs = async (
     }
   }
 
+  const connectorRefs = [...(c.connectors?.attach ?? []).map((a) => a.id), ...(c.connectors?.detach ?? [])];
+  if (connectorRefs.length) {
+    const { db } = await postgresClient();
+    const approved = (await loadApprovedHosts(db)).map((h) => h.host);
+    refs.connectors = {};
+    for (const ref of new Set(connectorRefs)) {
+      const connector = await connectorStore.get(db, ref);
+      if (!connector) continue; // applyAgentChanges reports an unknown one to attach
+      refs.connectors[ref] = {
+        id: connector.id,
+        name: connector.name,
+        waitsFor: waitsFor(connector, approved),
+        tools: Object.entries(connector.tools)
+          .filter(([, t]) => t.enabled && !t.changed)
+          .map(([name]) => name),
+      };
+    }
+  }
+
   if (c.knowledge?.contexts || c.knowledge_editor) {
     const contexts = await run(user, GET_CONTEXT_IDS);
     if (contexts.errors?.length) return { output: fromErrors(contexts.errors, "Could not read the knowledge bases.") };
@@ -474,7 +495,7 @@ export const HIDDEN_PARTS_MESSAGE =
   "This agent uses parts you cannot see, so its tools and knowledge cannot be changed here; nothing was changed. Ask an owner of the agent to make this change.";
 
 const CHANGES_DESCRIPTION =
-  "Only the fields to change. tools.enable/disable take shipped tool ids and agent ids (sub-agents). skills.attach/detach take skill ids. knowledge writes the agent's knowledge search: contexts (the knowledge bases to search), glossary (replaces it), settings (by row name). knowledge_editor sets which knowledge bases the agent may create or update items in. tools.web_search ({ provider, variable }) names the stored variable that holds the search key; it is required when internet_search is switched on, and never switches on automatic web search.";
+  "Only the fields to change. tools.enable/disable take shipped tool ids and agent ids (sub-agents). skills.attach/detach take skill ids. connectors.attach ({ id, tools? }) and connectors.detach take connector names; only a ready connector can be attached. knowledge writes the agent's knowledge search: contexts (the knowledge bases to search), glossary (replaces it), settings (by row name). knowledge_editor sets which knowledge bases the agent may create or update items in. tools.web_search ({ provider, variable }) names the stored variable that holds the search key; it is required when internet_search is switched on, and never switches on automatic web search.";
 
 export const createSidekickAgentTools = (
   deps: {

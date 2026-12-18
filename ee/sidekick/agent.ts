@@ -20,6 +20,7 @@ import { createSidekickPlaybookTool } from "./playbook-tool";
 import { createSidekickReadTool } from "./read-tool";
 import { createSidekickRoutineTools } from "./routine-tools";
 import { createSidekickSecretTool } from "./secret-tool";
+import { createSidekickConnectorTools } from "./connector-tools";
 import { createSidekickIntegrationTools } from "./integration-tools";
 import { createSidekickSettingsTools } from "./settings-tool";
 import { codeWebSearch, type ResolvedSidekickSettings, type SidekickWebSearch } from "./settings";
@@ -39,6 +40,7 @@ How you work:
 - When you need a key or password, ask for it with sidekick_request_secret. Never ask the person to type a secret into the chat, and if they do, tell them to change that key and enter the new one in the card.
 - To research something outside this instance, use internet_search (when web search is set up) and read_web_page; the "Research" section of your method playbook says how.
 - An integration with another system (looking something up or creating something there over the internet) is built as a skill with request actions: load "method" and follow its "Integrations" section.
+- A connector is a remote server (an MCP server) that each person signs in to with their own account. To set one up use sidekick_connector_propose, then sidekick_connector_app, sidekick_connector_tools and sidekick_connector_review in that order; sidekick_connector_test tries a reading tool and sidekick_integration_requests shows what waits for whom. Nothing is contacted before a super admin has allowed the address. A connector is switched on for an agent with sidekick_agent_update (connectors.attach).
 - Your own web search and recommended model are read with sidekick_settings_read and changed with sidekick_settings_set; load "agent-settings" before you change them.
 - Reply in the language given under "Where the user is"; without one, reply in the person's language.`;
 
@@ -147,5 +149,6 @@ export const collectSidekickTools = (
     createSidekickSecretTool({ user: deps.user }),
     ...createSidekickSettingsTools({ user: deps.user, config: deps.config }),
     ...createSidekickIntegrationTools({ user: deps.user, config: deps.config }),
+    ...createSidekickConnectorTools({ user: deps.user }),
   ];
 };

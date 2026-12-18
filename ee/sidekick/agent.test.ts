@@ -223,6 +223,12 @@ describe("collectSidekickTools", () => {
     "sidekick_integration_requests",
     "sidekick_integration_decide",
     "sidekick_integration_test",
+    "sidekick_connector_propose",
+    "sidekick_connector_app",
+    "sidekick_connector_tools",
+    "sidekick_connector_review",
+    "sidekick_connector_test",
+    "sidekick_connector_remove",
   ];
 
   it("returns nothing for another agent", () => {
@@ -230,13 +236,13 @@ describe("collectSidekickTools", () => {
     expect(collectSidekickTools(undefined, {})).toEqual([]);
   });
 
-  it("returns the sixteen Sidekick tools when the id comes in upper case", () => {
+  it("returns the twenty-two Sidekick tools when the id comes in upper case", () => {
     expect(collectSidekickTools({ id: SIDEKICK_AGENT_ID.toUpperCase() } as any, {}).map((t) => t.id).sort()).toEqual(
       [...SIDEKICK_TOOL_IDS].sort(),
     );
   });
 
-  it("returns the sixteen Sidekick tools for the Sidekick, each once", () => {
+  it("returns the twenty-two Sidekick tools for the Sidekick, each once", () => {
     const tools = collectSidekickTools(buildSidekickAgent(withoutUploads), { approvedTools: [], context: { route: "/agents" } });
     expect(tools.map((t) => t.id).sort()).toEqual([...SIDEKICK_TOOL_IDS].sort());
     expect(new Set(tools.map((t) => t.id)).size).toBe(SIDEKICK_TOOL_IDS.length);

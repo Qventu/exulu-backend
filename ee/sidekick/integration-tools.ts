@@ -7,8 +7,11 @@
 import { z } from "zod";
 
 import type { User } from "@EXULU_TYPES/models/user";
+import { connectorStore, waitsFor } from "@EE/connectors/store";
+import type { ConnectorWaitsFor } from "@EE/connectors/types";
 import {
   approverRights,
+  loadApprovedHosts,
   parseApprovals,
   ReviewChangedError,
   saveReview,
@@ -41,6 +44,7 @@ import { ExuluTool } from "@SRC/exulu/tool";
 import { postgresClient } from "@SRC/postgres/client";
 import { canAccessSkill, filterReadableSkills, resolveSkillByName } from "@SRC/skills/skill-access";
 
+import { whoCanApprove } from "./connector-tools";
 import { opError, opNoAccess } from "./op-output";
 
 export type SidekickIntegrationOutput =
@@ -54,6 +58,8 @@ export type SidekickIntegrationOutput =
         asked?: Stamp;
         can_decide: { hosts: boolean; keys: boolean };
       }>;
+      /** Connectors that wait for someone, with what they wait for and who can do it. */
+      connectors: Array<{ id: string; name: string; url: string; waitsFor: ConnectorWaitsFor[]; whoCanApprove: string }>;
       result: string;
     }
   | {
@@ -144,6 +150,22 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
     return unreadable.length > 0 ? "unreadable" : (loaded[row.name]?.actions ?? {});
   };
 
+  /** Connectors that are not ready yet. A failure here must not hide the skills. */
+  const waitingConnectors = async (
+    db: any,
+  ): Promise<Array<{ id: string; name: string; url: string; waitsFor: ConnectorWaitsFor[]; whoCanApprove: string }>> => {
+    try {
+      const approved = (await loadApprovedHosts(db)).map((h) => h.host);
+      return (await connectorStore.list(db))
+        .map((c) => ({ c, waits: waitsFor(c, approved) }))
+        .filter(({ waits }) => waits.length > 0)
+        .map(({ c, waits }) => ({ id: c.id, name: c.name, url: c.url, waitsFor: waits, whoCanApprove: whoCanApprove(waits) }));
+    } catch (e) {
+      logFailure("sidekick_integration_requests", e);
+      return [];
+    }
+  };
+
   const listTool = new ExuluTool({
     id: "sidekick_integration_requests",
     name: "sidekick_integration_requests",
@@ -152,7 +174,7 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
     config: [],
     needsApproval: false,
     description:
-      "List the skills you may read whose request actions (calls to another system with a stored key) are not ready to use yet, with what each one waits for and who can approve it. Use it when asked what is waiting for approval, and before sidekick_integration_decide: pass that skill's `fingerprints` on unchanged.",
+      "List the skills you may read whose request actions (calls to another system with a stored key) are not ready to use yet, with what each one waits for and who can approve it. Also lists the connectors (remote servers each person signs in to) that wait for someone, with who can do the next step. Use it when asked what is waiting for approval, and before sidekick_integration_decide: pass that skill's `fingerprints` on unchanged.",
     inputSchema: z.object({}),
     execute: async (): Promise<SidekickIntegrationOutput> => {
       if (!store) return opError(NO_STORAGE);
@@ -182,15 +204,24 @@ export const createSidekickIntegrationTools = (deps: SidekickIntegrationDeps): E
             can_decide: rights,
           });
         }
+        const connectors = await waitingConnectors(db);
         const waiting = skills.length
           ? `${skills.length === 1 ? "1 skill has" : `${skills.length} skills have`} actions that are not ready yet: ${skills
               .map((s) => s.skill.name)
               .join(", ")}.`
-          : "Nothing is waiting: every action of the skills you can read is ready to use, or no skill has actions yet.";
+          : connectors.length
+            ? ""
+            : "Nothing is waiting: every action of the skills you can read is ready to use, or no skill has actions yet.";
+        const connectorSentence = connectors.length
+          ? `${connectors.length === 1 ? "1 connector waits" : `${connectors.length} connectors wait`} for someone: ${connectors
+              .map((c) => `${c.name} (${c.whoCanApprove})`)
+              .join(" ")}`
+          : "";
+        const base = [waiting, connectorSentence].filter(Boolean).join(" ");
         const result = unreadable.length
-          ? `${waiting} The actions of these skills could not be read right now: ${unreadable.join(", ")}.`
-          : waiting;
-        return { type: "sidekick_integration_requests", skills, result };
+          ? `${base} The actions of these skills could not be read right now: ${unreadable.join(", ")}.`
+          : base;
+        return { type: "sidekick_integration_requests", skills, connectors, result };
       } catch (e) {
         logFailure("sidekick_integration_requests", e);
         return opError("The skills could not be checked. Try again in a moment.");

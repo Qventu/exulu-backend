@@ -123,22 +123,78 @@ export function parseIntegrationReview(reason: unknown): IntegrationReview | und
   return reviewed ? { v: 1, kind: "integration_review", reviewed } : undefined;
 }
 
+/** The Sidekick's connector tools that answer from a card (ee/sidekick/connector-tools.ts). */
+export const CONNECTOR_PROPOSE_TOOL_ID = "sidekick_connector_propose";
+export const CONNECTOR_REVIEW_TOOL_ID = "sidekick_connector_review";
+
+export type ConnectorToolChoice = "reads" | "changes" | "off";
+/** The propose card: the host names it showed (the address's own and any other the input named). */
+export type ConnectorProposeDecision = { v: 1; kind: "connector_propose"; hosts: string[] };
+/** The review card: per tool the choice made and the fingerprint of the definition the card showed. */
+export type ConnectorReviewDecision = {
+  v: 1;
+  kind: "connector_review";
+  tools: Record<string, { choice: ConnectorToolChoice; fingerprint: string }>;
+};
+/** Everything a Sidekick card can hand back to its tool after the model's input. */
+export type CardDecision = IntegrationReview | ConnectorProposeDecision | ConnectorReviewDecision;
+
+const CHOICES: readonly string[] = ["reads", "changes", "off"];
+
+const parseJsonObject = (reason: unknown): Record<string, unknown> | undefined => {
+  if (typeof reason !== "string") return undefined;
+  try {
+    const parsed = JSON.parse(reason);
+    return isRecord(parsed) && !Array.isArray(parsed) && parsed.v === 1 ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+export function parseConnectorProposeDecision(reason: unknown): ConnectorProposeDecision | undefined {
+  const parsed = parseJsonObject(reason);
+  if (!parsed || parsed.kind !== "connector_propose" || !Array.isArray(parsed.hosts)) return undefined;
+  const hosts = parsed.hosts.filter((h): h is string => typeof h === "string" && h.trim() !== "").map((h) => h.trim().toLowerCase());
+  return { v: 1, kind: "connector_propose", hosts: [...new Set(hosts)] };
+}
+
+export function parseConnectorReviewDecision(reason: unknown): ConnectorReviewDecision | undefined {
+  const parsed = parseJsonObject(reason);
+  if (!parsed || parsed.kind !== "connector_review" || !isRecord(parsed.tools) || Array.isArray(parsed.tools)) return undefined;
+  const tools: ConnectorReviewDecision["tools"] = {};
+  for (const [name, entry] of Object.entries(parsed.tools)) {
+    if (!isRecord(entry) || typeof entry.choice !== "string" || !CHOICES.includes(entry.choice) || typeof entry.fingerprint !== "string") continue;
+    Object.defineProperty(tools, name, {
+      value: { choice: entry.choice as ConnectorToolChoice, fingerprint: entry.fingerprint },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return { v: 1, kind: "connector_review", tools };
+}
+
 /**
- * Approved decide cards → what each card showed, keyed by toolCallId, read from the
- * assistant's parts (the approval's `reason`). The converter hands it to the tool after
- * the model's input, so the model cannot supply it.
+ * Approved Sidekick cards (decide, connector propose, connector review) → what each card
+ * showed or chose, keyed by toolCallId, read from the assistant's parts (the approval's
+ * `reason`). The converter hands it to the tool after the model's input, so the model
+ * cannot supply it.
  */
-export function collectIntegrationReviews(messages: UIMessage[]): Map<string, IntegrationReview> {
-  const out = new Map<string, IntegrationReview>();
+export function collectIntegrationReviews(messages: UIMessage[]): Map<string, CardDecision> {
+  const out = new Map<string, CardDecision>();
   for (const message of messages) {
     if (message.role !== "assistant") continue;
     for (const part of (message.parts ?? []) as unknown[]) {
-      if (!isRecord(part) || part.type !== `tool-${INTEGRATION_DECIDE_TOOL_ID}`) continue;
+      if (!isRecord(part) || typeof part.type !== "string") continue;
       const approval = isRecord(part.approval) ? part.approval : undefined;
       if (!approval || approval.approved !== true) continue;
       const toolCallId = optString(part.toolCallId);
-      const review = parseIntegrationReview(approval.reason);
-      if (toolCallId && review) out.set(toolCallId, review);
+      if (!toolCallId) continue;
+      let decision: CardDecision | undefined;
+      if (part.type === `tool-${INTEGRATION_DECIDE_TOOL_ID}`) decision = parseIntegrationReview(approval.reason);
+      else if (part.type === `tool-${CONNECTOR_PROPOSE_TOOL_ID}`) decision = parseConnectorProposeDecision(approval.reason);
+      else if (part.type === `tool-${CONNECTOR_REVIEW_TOOL_ID}`) decision = parseConnectorReviewDecision(approval.reason);
+      if (decision) out.set(toolCallId, decision);
     }
   }
   return out;

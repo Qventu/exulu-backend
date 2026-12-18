@@ -1,0 +1,672 @@
+/**
+ * The Sidekick's tools to set up a connector (a remote MCP server each person signs in to
+ * with their own account): propose it, give its app details, take a snapshot of its tools,
+ * review them, test one, remove it. Nothing is contacted before a super admin allowed the
+ * address. A secret (client secret, access token) never appears in an input or output: the
+ * outputs carry names and states only, and errors are logged by kind.
+ */
+import { z } from "zod";
+
+import type { User } from "@EXULU_TYPES/models/user";
+import { fingerprintTool } from "@EE/connectors/fingerprint";
+import { HostNotApprovedError } from "@EE/connectors/guarded";
+import { createMcpClient, McpCallError } from "@EE/connectors/mcp-client";
+import {
+  accessTokenFor,
+  authorizationUrlFor,
+  discoverSignIn,
+  forgetToken,
+  registerAutomatically,
+} from "@EE/connectors/sign-in";
+import { connectorStore, waitsFor } from "@EE/connectors/store";
+import {
+  CONNECTOR_NAME_PATTERN,
+  type Connector,
+  type ConnectorSignIn,
+  type ConnectorWaitsFor,
+  type PinnedTool,
+  type SnapshotTool,
+} from "@EE/connectors/types";
+import { addApprovedHosts, approverRights, loadApprovedHosts } from "@EE/invoke-skills/skill-actions/approvals";
+import { REQUEST_RESULT_DEFAULT_CHARS } from "@EE/invoke-skills/skill-actions/schema";
+import {
+  CONNECTOR_PROPOSE_TOOL_ID,
+  CONNECTOR_REVIEW_TOOL_ID,
+  type CardDecision,
+  type ConnectorToolChoice,
+} from "@SRC/exulu/skills/decisions";
+import { ExuluTool } from "@SRC/exulu/tool";
+import { postgresClient } from "@SRC/postgres/client";
+
+import { opError, opNoAccess } from "./op-output";
+import { storeVariableSecret } from "./secret-store";
+
+export const CONNECTOR_APP_TOOL_ID = "sidekick_connector_app";
+export const CONNECTOR_TOOLS_TOOL_ID = "sidekick_connector_tools";
+export const CONNECTOR_TEST_TOOL_ID = "sidekick_connector_test";
+export const CONNECTOR_REMOVE_TOOL_ID = "sidekick_connector_remove";
+
+type ConnectorRef = { id: string; name: string; url: string };
+export type ConnectorToolState = "new" | "reviewed" | "changed";
+
+export type SidekickConnectorOutput =
+  | {
+      type: "sidekick_connector_propose";
+      connector: ConnectorRef;
+      state: "saved_waiting" | "needs_address" | "set_up" | "no_sign_in";
+      /** needs_address: the address the sign-in details point to. */
+      host?: string;
+      registration?: "automatic" | "manual" | "failed";
+      waitsFor: ConnectorWaitsFor[];
+      whoCanApprove: string;
+      result: string;
+    }
+  | { type: "sidekick_connector_app"; connector: ConnectorRef; waitsFor: ConnectorWaitsFor[]; whoCanApprove: string; result: string }
+  | {
+      type: "sidekick_connector_tools";
+      connector: ConnectorRef;
+      tools: Array<{
+        name: string;
+        description: string;
+        readOnlyHint?: boolean;
+        state: ConnectorToolState;
+        /** Copy these into sidekick_connector_review unchanged. */
+        fingerprint: string;
+      }>;
+      waitsFor: ConnectorWaitsFor[];
+      whoCanApprove: string;
+      result: string;
+    }
+  | {
+      type: "sidekick_connector_review";
+      connector: ConnectorRef;
+      pinned: Array<{ name: string; choice: ConnectorToolChoice }>;
+      waitsFor: ConnectorWaitsFor[];
+      whoCanApprove: string;
+      result: string;
+    }
+  | { type: "sidekick_connector_test"; connector: ConnectorRef; tool: string; isError: boolean; truncated: boolean; result: string }
+  | { type: "sidekick_connector_remove"; connector: { id: string; name: string }; result: string }
+  /** The "Connect" card shape: the person signs in, then the tool is called again. */
+  | { result: string; oauth: { authorizationUrl: string } }
+  | { type: "sidekick_changed_meanwhile"; result: string }
+  | { type: "sidekick_no_access"; result: string }
+  | { type: "sidekick_error"; result: string };
+
+export type SidekickConnectorDeps = {
+  user?: User;
+  getDb?: () => Promise<any>;
+};
+
+const NOT_FROM_CARD =
+  "This approval did not come from the card, so nothing was saved. Ask again and approve on the card.";
+const NOT_FOUND = "No connector with that name was found.";
+const NO_USER = "Setting up a connector requires a signed-in person.";
+const HOSTS_ONLY = "Only a super admin can do this. Ask a super admin of this instance.";
+const DESCRIPTION_CHARS = 300;
+const HOST_PATTERN = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
+
+/** Server-side trace of a failed tool: the tool and the kind of error only, never a message or payload. */
+const logFailure = (tool: string, e: unknown): void => {
+  console.error(`[SIDEKICK] ${tool} failed: ${e instanceof Error ? e.name : "unknown error"}`);
+};
+
+const cut = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+const ref = (c: Connector): ConnectorRef => ({ id: c.id, name: c.name, url: c.url });
+const hostOf = (address: string): string | null => {
+  try {
+    return new URL(address).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+};
+const sameAddress = (a: string, b: string): boolean => {
+  try {
+    return new URL(a).toString() === new URL(b).toString();
+  } catch {
+    return false;
+  }
+};
+
+const WHO: Record<ConnectorWaitsFor, string> = {
+  address: "Allowing the address needs a super admin.",
+  app_details: "The app details need a person who may manage keys.",
+  first_sign_in: "The first sign-in can be done by anyone who may use the Sidekick.",
+  review: "Reviewing the tools needs a super admin.",
+};
+/** Who can take each waiting step, in plain words. */
+export const whoCanApprove = (waits: ConnectorWaitsFor[]): string =>
+  waits.length === 0 ? "Nothing is waiting." : waits.map((w) => WHO[w]).join(" ");
+
+const WAITING_WORDS: Record<ConnectorWaitsFor, string> = {
+  address: "the address to be allowed",
+  app_details: "the app details",
+  first_sign_in: "the first sign-in",
+  review: "a review of its tools",
+};
+const waitingSentence = (name: string, waits: ConnectorWaitsFor[]): string =>
+  waits.length === 0 ? `"${name}" is ready.` : `"${name}" waits for ${waits.map((w) => WAITING_WORDS[w]).join(", then ")}.`;
+
+const proposeSchema = z.object({
+  name: z.string().min(1).max(60).describe("A short lower-case name: letters, digits and underscores, starting with a letter (for example crm)."),
+  description: z.string().max(500).describe("One sentence: what this connector gives access to."),
+  url: z.string().min(1).max(2000).describe("The address of the remote MCP server, starting with https://."),
+  hosts: z
+    .array(z.string().min(1).max(253))
+    .max(5)
+    .optional()
+    .describe("Other addresses the sign-in needs, when an earlier call named them. They are shown on the card; the person decides."),
+});
+type ProposeInput = z.infer<typeof proposeSchema> & { integrationReview?: CardDecision };
+
+const appSchema = z.object({
+  connector: z.string().min(1).describe("The connector's name."),
+  clientId: z.string().min(1).max(500).describe("The app's client id (not a secret)."),
+  clientSecretVariable: z
+    .string()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe("The NAME of the stored variable holding the client secret. Ask for the secret with sidekick_request_secret first; never type it here."),
+  scopes: z.array(z.string().min(1).max(200)).max(50).optional().describe("The scopes to ask for; leave out to keep the ones found."),
+});
+type AppInput = z.infer<typeof appSchema>;
+
+const toolsSchema = z.object({ connector: z.string().min(1).describe("The connector's name.") });
+const reviewSchema = z.object({
+  connector: z.string().min(1).describe("The connector's name."),
+  fingerprints: z
+    .record(z.string(), z.string())
+    .describe("Tool name to fingerprint: copy the `fingerprint` of every tool from sidekick_connector_tools, unchanged. The card shows these tools; the person chooses for each."),
+});
+type ReviewInput = z.infer<typeof reviewSchema> & { integrationReview?: CardDecision };
+const testSchema = z.object({
+  connector: z.string().min(1).describe("The connector's name."),
+  tool: z.string().min(1).describe("The server's own name of a reviewed tool that only reads."),
+  input: z.record(z.string(), z.unknown()).optional().describe("The tool's input, as its description says."),
+});
+type TestInput = z.infer<typeof testSchema>;
+const removeSchema = z.object({ connector: z.string().min(1).describe("The connector's name.") });
+
+export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): ExuluTool[] => {
+  const user = deps.user;
+  const getDb = deps.getDb ?? (async () => (await postgresClient()).db);
+  const rights = approverRights(user);
+
+  const waitsOf = async (db: any, c: Connector): Promise<ConnectorWaitsFor[]> =>
+    waitsFor(c, (await loadApprovedHosts(db)).map((h) => h.host));
+
+  const connectOutput = (c: Connector): SidekickConnectorOutput => {
+    const authorizationUrl = authorizationUrlFor(c, user!.id as number);
+    return {
+      result: `${c.name} is not connected for you yet. A Connect button was shown; ask the person to connect and then call this tool again.`,
+      oauth: { authorizationUrl },
+    };
+  };
+
+  /** The reasons a connector cannot be contacted yet, in words; null when it can. */
+  const notReachable = async (db: any, c: Connector): Promise<string | null> => {
+    const waits = await waitsOf(db, c);
+    if (waits.includes("address")) return `Nothing was contacted: the address of "${c.name}" is not allowed yet. A super admin must allow it first.`;
+    if (!c.signIn || !c.clientId) return `"${c.name}" has no app details yet, so nobody can sign in. A person who may manage keys can add them with sidekick_connector_app.`;
+    return null;
+  };
+
+  // ---- propose ------------------------------------------------------------------------------
+
+  const proposeTool = new ExuluTool({
+    id: CONNECTOR_PROPOSE_TOOL_ID,
+    name: CONNECTOR_PROPOSE_TOOL_ID,
+    category: "sidekick",
+    type: "function",
+    config: [],
+    needsApproval: true,
+    // From the person's rights alone: a person who cannot allow an address gets no card, and the
+    // connector is saved as waiting. The same answer when the answered call is re-validated.
+    needsApprovalFn: async () => rights.hosts,
+    description:
+      "Propose a connector: a remote MCP server that each person signs in to with their own account. A super admin confirms the server's address on a card, and only then is anything contacted. Someone else can still propose: the connector is saved and waits for a super admin. Proposing a name that exists again approves a newly found address. When the output names a `host`, call this again with it in `hosts`.",
+    inputSchema: proposeSchema,
+    execute: async (params: ProposeInput): Promise<SidekickConnectorOutput> => {
+      if (!user?.id) return opNoAccess(NO_USER);
+      try {
+        const db = await getDb();
+        const name = String(params.name ?? "").trim();
+        if (!CONNECTOR_NAME_PATTERN.test(name)) {
+          return opError("A connector name starts with a lower-case letter and has 2 to 31 lower-case letters, digits or underscores.");
+        }
+        let connector = await connectorStore.get(db, name);
+        if (connector) {
+          if (!sameAddress(connector.url, params.url)) {
+            return opError(
+              `A connector named "${name}" already exists with another address. Use another name, or ask a super admin to remove the old one first. Nothing was changed.`,
+            );
+          }
+        } else {
+          try {
+            connector = await connectorStore.create(db, { name, description: params.description ?? "", url: params.url, createdBy: String(user.id) });
+          } catch (e) {
+            // A database error carries a string `code`; the store's own refusals are plain words.
+            if (typeof (e as { code?: unknown })?.code === "string") {
+              connector = await connectorStore.get(db, name);
+              if (!connector || !sameAddress(connector.url, params.url)) {
+                logFailure(CONNECTOR_PROPOSE_TOOL_ID, e);
+                return opError(`A connector named "${name}" already exists. Use another name. Nothing was changed.`);
+              }
+            } else if (e instanceof Error) {
+              return opError(e.message);
+            } else throw e;
+          }
+        }
+
+        if (!rights.hosts) {
+          const waits = await waitsOf(db, connector);
+          return {
+            type: "sidekick_connector_propose",
+            connector: ref(connector),
+            state: "saved_waiting",
+            waitsFor: waits,
+            whoCanApprove: whoCanApprove(waits),
+            result: `"${connector.name}" was saved. ${waitingSentence(connector.name, waits)} Nothing was contacted. A super admin can allow its address.`,
+          };
+        }
+
+        const decision = params.integrationReview;
+        if (decision?.kind !== "connector_propose") return opError(NOT_FROM_CARD);
+        const urlHost = hostOf(connector.url);
+        const shown = new Set([...(urlHost ? [urlHost] : []), ...(params.hosts ?? []).map((h) => h.trim().toLowerCase())]);
+        const allowed = decision.hosts.filter((h) => shown.has(h) && HOST_PATTERN.test(h));
+        await addApprovedHosts(db, allowed, user);
+
+        let registration: "automatic" | "manual" | "failed" | undefined;
+        if (!connector.signIn) {
+          const found = await discoverSignIn(db, connector);
+          if (!found.ok) {
+            const waits = await waitsOf(db, connector);
+            if (found.reason === "host_not_approved") {
+              return {
+                type: "sidekick_connector_propose",
+                connector: ref(connector),
+                state: "needs_address",
+                host: found.host,
+                waitsFor: waits,
+                whoCanApprove: whoCanApprove(waits),
+                result: `The sign-in of "${connector.name}" uses the address ${found.host}, which nobody has allowed yet, so it was not contacted. Call this tool again with hosts: ["${found.host}"] to show it on the card.`,
+              };
+            }
+            return {
+              type: "sidekick_connector_propose",
+              connector: ref(connector),
+              state: "no_sign_in",
+              waitsFor: waits,
+              whoCanApprove: whoCanApprove(waits),
+              result: `${found.message} Nothing more was changed.`,
+            };
+          }
+          let signIn: ConnectorSignIn = found.signIn;
+          let patch: Parameters<typeof connectorStore.update>[2] = {};
+          registration = found.registration;
+          if (found.registration === "automatic") {
+            try {
+              const registered = await registerAutomatically(db, signIn, connector.name);
+              if (registered.clientSecret) {
+                const variable = `CONNECTOR_${connector.name.toUpperCase()}_CLIENT_SECRET`;
+                await storeVariableSecret(db, variable, registered.clientSecret);
+                patch = { clientId: registered.clientId, clientSecretVariable: variable };
+              } else {
+                signIn = { ...signIn, clientAuth: "none" };
+                patch = { clientId: registered.clientId };
+              }
+            } catch (e) {
+              registration = "failed";
+              // The kind and the HTTP status only: never the answer of the server.
+              logFailure(CONNECTOR_PROPOSE_TOOL_ID, e);
+            }
+          }
+          connector = await connectorStore.update(db, connector.id, { signIn, ...patch });
+        }
+
+        const waits = await waitsOf(db, connector);
+        const registrationSentence =
+          registration === "automatic"
+            ? "The app was registered automatically."
+            : registration === "failed"
+              ? "The server did not register the app automatically; a person who may manage keys can add the app details."
+              : registration === "manual"
+                ? "The server needs the app details to be created by hand; a person who may manage keys can add them."
+                : "";
+        return {
+          type: "sidekick_connector_propose",
+          connector: ref(connector),
+          state: "set_up",
+          ...(registration ? { registration } : {}),
+          waitsFor: waits,
+          whoCanApprove: whoCanApprove(waits),
+          result: [`The address of "${connector.name}" was allowed and its sign-in details were saved.`, registrationSentence, waitingSentence(connector.name, waits)]
+            .filter(Boolean)
+            .join(" "),
+        };
+      } catch (e) {
+        logFailure(CONNECTOR_PROPOSE_TOOL_ID, e);
+        return opError("The connector could not be set up. Nothing more was changed; try again in a moment.");
+      }
+    },
+  });
+
+  // ---- app details --------------------------------------------------------------------------
+
+  const appTool = new ExuluTool({
+    id: CONNECTOR_APP_TOOL_ID,
+    name: CONNECTOR_APP_TOOL_ID,
+    category: "sidekick",
+    type: "function",
+    config: [],
+    needsApproval: false,
+    description:
+      "Save the app details of a connector once its address is allowed: the client id, the NAME of the stored variable that holds the client secret (ask for the secret with sidekick_request_secret first), and optional scopes. Needs a person who may manage keys.",
+    inputSchema: appSchema,
+    execute: async (params: AppInput): Promise<SidekickConnectorOutput> => {
+      if (!user?.id) return opNoAccess(NO_USER);
+      if (!rights.keys) return opNoAccess("Only a person who may manage keys can save app details. Ask an administrator.");
+      try {
+        const db = await getDb();
+        const connector = await connectorStore.get(db, params.connector);
+        if (!connector) return opError(NOT_FOUND);
+        const before = await waitsOf(db, connector);
+        if (before.includes("address")) return opError(`The address of "${connector.name}" is not allowed yet. A super admin must allow it first; nothing was saved.`);
+        if (!connector.signIn) return opError(`The sign-in details of "${connector.name}" are not known yet. A super admin proposes the connector again to find them; nothing was saved.`);
+        const clientId = params.clientId.trim();
+        if (!clientId) return opError("The client id is empty. Nothing was saved.");
+        if (params.clientSecretVariable) {
+          const variable = await db.from("variables").where({ name: params.clientSecretVariable }).select("encrypted").first();
+          if (!variable) return opError(`There is no variable named "${params.clientSecretVariable}". Ask for the secret with sidekick_request_secret first. Nothing was saved.`);
+          if (variable.encrypted !== true) return opError(`The variable "${params.clientSecretVariable}" is not encrypted, so it cannot hold a client secret. Nothing was saved.`);
+        }
+        const updated = await connectorStore.update(db, connector.id, {
+          clientId,
+          ...(params.clientSecretVariable ? { clientSecretVariable: params.clientSecretVariable } : {}),
+          ...(params.scopes ? { signIn: { ...connector.signIn, scopes: params.scopes } } : {}),
+        });
+        const waits = await waitsOf(db, updated);
+        return {
+          type: "sidekick_connector_app",
+          connector: ref(updated),
+          waitsFor: waits,
+          whoCanApprove: whoCanApprove(waits),
+          result: `The app details of "${updated.name}" were saved. ${waitingSentence(updated.name, waits)}`,
+        };
+      } catch (e) {
+        logFailure(CONNECTOR_APP_TOOL_ID, e);
+        return opError("The app details could not be saved. Nothing was changed; try again in a moment.");
+      }
+    },
+  });
+
+  // ---- tools snapshot -----------------------------------------------------------------------
+
+  const toolsTool = new ExuluTool({
+    id: CONNECTOR_TOOLS_TOOL_ID,
+    name: CONNECTOR_TOOLS_TOOL_ID,
+    category: "sidekick",
+    type: "function",
+    config: [],
+    needsApproval: false,
+    description:
+      "List the tools a connector's server offers to this person and save them as the snapshot to review. Uses the person's own sign-in; without one a Connect button is shown. Each tool has a name, description, readOnlyHint (the server's own claim, not proof), a state (new, reviewed, changed) and a fingerprint to pass to sidekick_connector_review.",
+    inputSchema: toolsSchema,
+    execute: async (params: z.infer<typeof toolsSchema>, options?: { abortSignal?: unknown }): Promise<SidekickConnectorOutput> => {
+      if (!user?.id) return opNoAccess(NO_USER);
+      const userId = user.id as number;
+      let token: string | null = null;
+      try {
+        const db = await getDb();
+        const connector = await connectorStore.get(db, params.connector);
+        if (!connector) return opError(NOT_FOUND);
+        const blocked = await notReachable(db, connector);
+        if (blocked) return opError(blocked);
+        token = await accessTokenFor(db, connector, userId);
+        if (!token) return connectOutput(connector);
+        const signal = options?.abortSignal instanceof AbortSignal ? options.abortSignal : undefined;
+        const client = createMcpClient({ db, url: connector.url, accessToken: token, signal });
+        let live;
+        try {
+          live = await client.listTools();
+        } catch (e) {
+          if (e instanceof McpCallError && e.kind === "unauthorized") {
+            await forgetToken(connector.id, userId);
+            token = null;
+            return connectOutput(connector);
+          }
+          throw e;
+        }
+        const snapshotTools: SnapshotTool[] = live.map((t) => ({
+          name: t.name,
+          description: t.description ?? "",
+          inputSchema: t.inputSchema ?? { type: "object" },
+          ...(typeof t.annotations?.readOnlyHint === "boolean" ? { readOnlyHint: t.annotations.readOnlyHint } : {}),
+          fingerprint: fingerprintTool({ name: t.name, description: t.description, inputSchema: t.inputSchema }),
+        }));
+        // A reviewed tool whose definition now differs is refused until reviewed again.
+        for (const t of snapshotTools) {
+          const pinned = Object.hasOwn(connector.tools, t.name) ? connector.tools[t.name] : undefined;
+          if (pinned && pinned.fingerprint !== t.fingerprint && pinned.changed?.fingerprint !== t.fingerprint) {
+            await connectorStore.markChanged(db, connector.id, t.name, t.fingerprint);
+          }
+        }
+        const saved = await connectorStore.update(db, connector.id, {
+          snapshot: { tools: snapshotTools, by: String(userId), at: new Date().toISOString() },
+        });
+        const stateOf = (t: SnapshotTool): ConnectorToolState => {
+          const pinned = Object.hasOwn(saved.tools, t.name) ? saved.tools[t.name] : undefined;
+          if (!pinned) return "new";
+          return pinned.changed || pinned.fingerprint !== t.fingerprint ? "changed" : "reviewed";
+        };
+        // markChanged wrote the row before `saved` was read, so `saved.tools` carries the marks.
+        const waits = await waitsOf(db, saved);
+        return {
+          type: "sidekick_connector_tools",
+          connector: ref(saved),
+          tools: snapshotTools.map((t) => ({
+            name: t.name,
+            description: cut(t.description, DESCRIPTION_CHARS),
+            ...(t.readOnlyHint !== undefined ? { readOnlyHint: t.readOnlyHint } : {}),
+            state: stateOf(t),
+            fingerprint: t.fingerprint,
+          })),
+          waitsFor: waits,
+          whoCanApprove: whoCanApprove(waits),
+          result: `${snapshotTools.length === 1 ? "1 tool" : `${snapshotTools.length} tools`} found in "${saved.name}" and saved for review. ${waitingSentence(saved.name, waits)}`,
+        };
+      } catch (e) {
+        if (e instanceof HostNotApprovedError) return opError(`The address of the connector is not allowed on this instance. A super admin can allow it.`);
+        if (e instanceof McpCallError && e.kind === "forbidden") return opError("The connector says this account may not list its tools (403).");
+        logFailure(CONNECTOR_TOOLS_TOOL_ID, e);
+        return opError("The connector's tools could not be read. Try again in a moment.");
+      }
+    },
+  });
+
+  // ---- review -------------------------------------------------------------------------------
+
+  const reviewTool = new ExuluTool({
+    id: CONNECTOR_REVIEW_TOOL_ID,
+    name: CONNECTOR_REVIEW_TOOL_ID,
+    category: "sidekick",
+    type: "function",
+    config: [],
+    needsApproval: true,
+    needsApprovalFn: async () => rights.hosts,
+    description:
+      "Show a super admin the tools of a connector's snapshot on a card, to choose for each one: only reads, changes data, or off. Pass the `fingerprints` (tool name to fingerprint) from sidekick_connector_tools unchanged. The card's choices are what gets saved; if a tool changed since, nothing is saved.",
+    inputSchema: reviewSchema,
+    execute: async (params: ReviewInput): Promise<SidekickConnectorOutput> => {
+      if (!user?.id) return opNoAccess(NO_USER);
+      if (!rights.hosts) return opNoAccess(HOSTS_ONLY);
+      try {
+        const db = await getDb();
+        const decision = params.integrationReview;
+        if (decision?.kind !== "connector_review") return opError(NOT_FROM_CARD);
+        const connector = await connectorStore.get(db, params.connector);
+        if (!connector) return opError(NOT_FOUND);
+        if (!connector.snapshot) return opError(`"${connector.name}" has no tool snapshot yet. Run sidekick_connector_tools first. Nothing was changed.`);
+        const snapshot = new Map(connector.snapshot.tools.map((t) => [t.name, t]));
+        const chosen = Object.entries(decision.tools);
+        if (chosen.length === 0) return opError("The card chose nothing, so nothing was changed.");
+        const staleReply: SidekickConnectorOutput = {
+          type: "sidekick_changed_meanwhile",
+          result: `The tools of "${connector.name}" changed after they were shown. Run sidekick_connector_tools again and review them again; nothing was saved.`,
+        };
+        const shownByModel = params.fingerprints ?? {};
+        for (const [name, entry] of chosen) {
+          // The card may only choose among tools the model asked it to show.
+          if (!Object.hasOwn(shownByModel, name)) return opError(NOT_FROM_CARD);
+          const current = snapshot.get(name);
+          if (!current || current.fingerprint !== entry.fingerprint || shownByModel[name] !== entry.fingerprint) return staleReply;
+        }
+        const by = String(user.id);
+        const at = new Date().toISOString();
+        // Read again right before writing, so tools pinned meanwhile are kept.
+        const fresh = (await connectorStore.get(db, connector.id)) ?? connector;
+        const tools: Record<string, PinnedTool> = { ...fresh.tools };
+        for (const [name, entry] of chosen) {
+          const tool = snapshot.get(name)!;
+          Object.defineProperty(tools, name, {
+            value: {
+              description: tool.description,
+              inputSchema: tool.inputSchema,
+              fingerprint: tool.fingerprint,
+              changesData: entry.choice !== "reads",
+              enabled: entry.choice !== "off",
+              reviewed: { by, at },
+            } satisfies PinnedTool,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
+        const saved = await connectorStore.update(db, connector.id, { tools });
+        const waits = await waitsOf(db, saved);
+        const pinned = chosen.map(([name, entry]) => ({ name, choice: entry.choice }));
+        const count = (c: ConnectorToolChoice) => pinned.filter((p) => p.choice === c).length;
+        return {
+          type: "sidekick_connector_review",
+          connector: ref(saved),
+          pinned,
+          waitsFor: waits,
+          whoCanApprove: whoCanApprove(waits),
+          result: `Reviewed ${pinned.length === 1 ? "1 tool" : `${pinned.length} tools`} of "${saved.name}": ${count("reads")} only read, ${count("changes")} change data, ${count("off")} switched off. ${waitingSentence(saved.name, waits)}`,
+        };
+      } catch (e) {
+        logFailure(CONNECTOR_REVIEW_TOOL_ID, e);
+        return opError("The review could not be saved. Nothing was changed; try again in a moment.");
+      }
+    },
+  });
+
+  // ---- test ---------------------------------------------------------------------------------
+
+  const testTool = new ExuluTool({
+    id: CONNECTOR_TEST_TOOL_ID,
+    name: CONNECTOR_TEST_TOOL_ID,
+    category: "sidekick",
+    type: "function",
+    config: [],
+    needsApproval: false,
+    description:
+      "Call one reviewed tool of a connector that only reads, with this person's own sign-in, and show what came back. A tool that changes data, is off, was not reviewed or changed since its review is refused.",
+    inputSchema: testSchema,
+    execute: async (params: TestInput, options?: { abortSignal?: unknown }): Promise<SidekickConnectorOutput> => {
+      if (!user?.id) return opNoAccess(NO_USER);
+      const userId = user.id as number;
+      let token: string | null = null;
+      let connector: Connector | null = null;
+      try {
+        const db = await getDb();
+        connector = await connectorStore.get(db, params.connector);
+        if (!connector) return opError(NOT_FOUND);
+        const pinned = Object.hasOwn(connector.tools, params.tool) ? connector.tools[params.tool] : undefined;
+        if (!pinned) return opError(`"${params.tool}" has not been reviewed in "${connector.name}", so it cannot be tested.`);
+        if (!pinned.enabled) return opError(`"${params.tool}" is switched off in "${connector.name}".`);
+        if (pinned.changed) return opError(`"${params.tool}" was changed by the provider and waits for a new review.`);
+        if (pinned.changesData) return opError(`"${params.tool}" changes data, so it cannot be tested this way. Only tools that read can.`);
+        const blocked = await notReachable(db, connector);
+        if (blocked) return opError(blocked);
+        token = await accessTokenFor(db, connector, userId);
+        if (!token) return connectOutput(connector);
+        const signal = options?.abortSignal instanceof AbortSignal ? options.abortSignal : undefined;
+        const client = createMcpClient({ db, url: connector.url, accessToken: token, signal });
+        const live = (await client.listTools()).find((t) => t.name === params.tool);
+        if (!live) return opError(`"${params.tool}" is not offered to this account in "${connector.name}".`);
+        const liveFingerprint = fingerprintTool({ name: live.name, description: live.description, inputSchema: live.inputSchema });
+        if (liveFingerprint !== pinned.fingerprint) {
+          await connectorStore.markChanged(db, connector.id, params.tool, liveFingerprint);
+          return opError(`"${params.tool}" was changed by the provider and waits for a new review. Nothing was sent.`);
+        }
+        const answer = await client.callTool(params.tool, params.input ?? {});
+        const text = answer.text.split(token).join("[redacted]");
+        const truncated = text.length > REQUEST_RESULT_DEFAULT_CHARS;
+        return {
+          type: "sidekick_connector_test",
+          connector: ref(connector),
+          tool: params.tool,
+          isError: answer.isError,
+          truncated,
+          result: `The test call of "${params.tool}" ${answer.isError ? "ended with an error from the server" : "worked"}${truncated ? " (the answer was cut short)" : ""}.\n\n${truncated ? text.slice(0, REQUEST_RESULT_DEFAULT_CHARS) : text}`,
+        };
+      } catch (e) {
+        if (e instanceof HostNotApprovedError) return opError("The address of the connector is not allowed on this instance. A super admin can allow it.");
+        if (e instanceof McpCallError) {
+          if (e.kind === "unauthorized" && connector) {
+            await forgetToken(connector.id, userId);
+            token = null;
+            try {
+              return connectOutput(connector);
+            } catch {
+              return opError(`"${connector.name}" is not set up for sign-in yet.`);
+            }
+          }
+          if (e.kind === "forbidden") return opError("The connector says this account may not do this (403).");
+          logFailure(CONNECTOR_TEST_TOOL_ID, e);
+          return opError(`The connector did not complete the test call (${e.kind}).`);
+        }
+        logFailure(CONNECTOR_TEST_TOOL_ID, e);
+        return opError("The test call could not be made. Try again in a moment.");
+      }
+    },
+  });
+
+  // ---- remove -------------------------------------------------------------------------------
+
+  const removeTool = new ExuluTool({
+    id: CONNECTOR_REMOVE_TOOL_ID,
+    name: CONNECTOR_REMOVE_TOOL_ID,
+    category: "sidekick",
+    type: "function",
+    config: [],
+    needsApproval: true,
+    needsApprovalFn: async () => rights.hosts,
+    description:
+      "Remove a connector for everyone: its saved sign-ins of every person and its place on every agent go too. A super admin confirms on a card.",
+    inputSchema: removeSchema,
+    execute: async (params: z.infer<typeof removeSchema>): Promise<SidekickConnectorOutput> => {
+      if (!user?.id) return opNoAccess(NO_USER);
+      if (!rights.hosts) return opNoAccess(HOSTS_ONLY);
+      try {
+        const db = await getDb();
+        const connector = await connectorStore.get(db, params.connector);
+        if (!connector) return opError(NOT_FOUND);
+        await connectorStore.remove(db, connector.id);
+        return {
+          type: "sidekick_connector_remove",
+          connector: { id: connector.id, name: connector.name },
+          result: `The connector "${connector.name}" was removed, with every person's sign-in to it and its place on every agent.`,
+        };
+      } catch (e) {
+        logFailure(CONNECTOR_REMOVE_TOOL_ID, e);
+        return opError("The connector could not be removed. Nothing was changed; try again in a moment.");
+      }
+    },
+  });
+
+  return [proposeTool, appTool, toolsTool, reviewTool, testTool, removeTool];
+};

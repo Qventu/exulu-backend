@@ -281,6 +281,22 @@ export const markAsked = async (db: any, input: { skillId: string; user: User })
     await writeApprovals(trx, input.skillId, approvals);
   });
 
+/** Super admin only. Adds the hosts that are not approved yet, stamped with the person; returns the ones added. */
+export const addApprovedHosts = async (db: any, hosts: string[], user: User): Promise<string[]> => {
+  if (!approverRights(user).hosts) return [];
+  const wanted = [...new Set(hosts.map((h) => h.trim().toLowerCase()).filter(Boolean))];
+  if (wanted.length === 0) return [];
+  return db.transaction(async (trx: any) => {
+    const current = await lockHosts(trx);
+    const known = new Set(current.map((h) => h.host));
+    const added = wanted.filter((h) => !known.has(h));
+    if (added.length === 0) return [];
+    const now = new Date().toISOString();
+    await writeHosts(trx, [...current, ...added.map((host) => ({ host, by: String(user.id), at: now }))]);
+    return added;
+  });
+};
+
 /** Super admin only. True when the host was approved and is now removed. */
 export const removeHost = async (db: any, host: string, user: User): Promise<boolean> => {
   if (!approverRights(user).hosts) return false;

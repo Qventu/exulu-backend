@@ -167,6 +167,28 @@ export const storeSidekickSecret = async (
   }
 };
 
+/**
+ * Stores a value as an encrypted variable without a card (a client secret the server handed
+ * out during automatic registration). Creates the variable or replaces its value. Throws a
+ * generic error that carries neither the value nor the cause.
+ */
+export const storeVariableSecret = async (
+  db: any,
+  name: string,
+  value: string,
+  encryptValue: (value: string) => string = encrypt,
+): Promise<void> => {
+  if (!VARIABLE_NAME_PATTERN.test(name) || !value) throw new Error("The key could not be stored.");
+  try {
+    const encrypted = encryptValue(value);
+    const exists = await db.from("variables").where({ name }).first();
+    if (exists) await db.from("variables").where({ name }).update({ value: encrypted, encrypted: true, updatedAt: new Date() });
+    else await db.from("variables").insert({ name, value: encrypted, encrypted: true, allow_skill_access: false });
+  } catch {
+    throw new Error("The key could not be stored.");
+  }
+};
+
 /** The receipt a card left for this tool call, if any. */
 export const readSecretReceipt = async (
   db: any,

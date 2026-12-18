@@ -30,6 +30,7 @@ export type AgentChanges = {
   max_tool_steps?: number;
   tools?: { enable?: string[]; disable?: string[]; web_search?: { provider?: WebSearchProviderId; variable: string } };
   skills?: { attach?: string[]; detach?: string[] };
+  connectors?: { attach?: Array<{ id: string; tools?: string[] }>; detach?: string[] };
   knowledge?: { contexts?: string[]; glossary?: Array<{ term: string; meaning: string }>; settings?: Record<string, unknown> };
   knowledge_editor?: { contexts: Record<string, { create: boolean; update: boolean }>; skip_approval?: boolean };
   memory?: { context: string | null; config?: Record<string, unknown> };
@@ -98,6 +99,20 @@ export const agentChangesObject = z.object({
     .optional()
     .describe("Shipped tool ids and agent ids (sub-agents) to switch on or off."),
   skills: z.object({ attach: idList.optional(), detach: idList.optional() }).optional().describe("Skill ids."),
+  connectors: z
+    .object({
+      attach: z
+        .array(
+          z.object({
+            id: z.string().min(1).describe("The connector's name or id."),
+            tools: z.array(z.string().min(1)).optional().describe("Only these reviewed tools; leave out for every reviewed tool."),
+          }),
+        )
+        .optional(),
+      detach: idList.optional().describe("Connector names or ids."),
+    })
+    .optional()
+    .describe("Connectors (remote servers each person signs in to) to switch on or off for the agent. Only connectors that are ready can be attached."),
   knowledge: z
     .object({
       contexts: idList
@@ -178,6 +193,11 @@ export type AgentChangeRefs = {
   tools?: Record<string, AgentToolEntry>;
   /** Skill names by id, for skills the user can read. */
   skillNames?: Record<string, string>;
+  /**
+   * Connectors by the name or id the change used: the real id and name, what each still waits
+   * for (empty = ready) and its tools that are reviewed and switched on.
+   */
+  connectors?: Record<string, { id: string; name: string; waitsFor: string[]; tools: string[] }>;
   /** Every knowledge base id the user can see; the ones not chosen are switched off. */
   contextIds?: string[];
   /** Whether the variable named in tools.web_search exists for the user. */
@@ -495,6 +515,44 @@ export const applyAgentChanges = (
     tools = applyKnowledgeEditor(tools, c.knowledge_editor, refs);
     if (!same(tools, before)) changed.add("knowledge_editor");
   }
+  if (c.connectors) {
+    const original = tools;
+    const known = (ref: string) => refs.connectors?.[ref];
+    const detached = new Set<string>();
+    for (const ref of c.connectors.detach ?? []) detached.add(known(ref)?.id ?? ref);
+    let rows = original.filter((t) => !(t.type === "connector" && detached.has(t.id)));
+    for (const item of c.connectors.attach ?? []) {
+      const connector = known(item.id);
+      if (!connector) throw new AgentChangeError(`Unknown connector: ${item.id}.`);
+      if (detached.has(connector.id)) continue;
+      if (connector.waitsFor.length > 0) {
+        throw new AgentChangeError(
+          `The connector "${connector.name}" is not ready yet (it still waits for: ${connector.waitsFor.join(", ")}), so it cannot be switched on for an agent. Nothing was changed.`,
+        );
+      }
+      const chosen = [...new Set(item.tools ?? [])];
+      const unknownTools = chosen.filter((t) => !connector.tools.includes(t));
+      if (unknownTools.length) {
+        throw new AgentChangeError(
+          `"${connector.name}" has no reviewed tool named ${unknownTools.join(", ")}. Reviewed tools: ${connector.tools.join(", ") || "none"}. Nothing was changed.`,
+        );
+      }
+      const entry: AgentToolEntry = {
+        id: connector.id,
+        type: "connector",
+        name: connector.name,
+        config: chosen.length ? [{ name: "tools", variable: "", type: "string", value: chosen.join(",") }] : [],
+      };
+      const at = rows.findIndex((t) => t.type === "connector" && t.id === connector.id);
+      if (at >= 0) rows = rows.map((t, i) => (i === at ? entry : t));
+      else rows = [...rows, entry];
+    }
+    if (!same(rows, original)) {
+      tools = rows;
+      changed.add("connectors");
+    }
+  }
+
   if (!same(tools, originalTools)) patch.tools = tools;
 
   if (c.skills) {
