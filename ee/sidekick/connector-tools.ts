@@ -154,9 +154,30 @@ const WHO: Record<ConnectorWaitsFor, string> = {
   first_sign_in: "The first sign-in can be done by anyone who may use the Sidekick.",
   review: "Reviewing the tools needs a super admin.",
 };
-/** Who can take each waiting step, in plain words. */
-export const whoCanApprove = (waits: ConnectorWaitsFor[]): string =>
-  waits.length === 0 ? "Nothing is waiting." : waits.map((w) => WHO[w]).join(" ");
+/** The same steps when the person in this chat can take them: said as the next thing to do, not about someone else. */
+const WHO_YOU: Partial<Record<ConnectorWaitsFor, string>> = {
+  address: "The person in this chat is a super admin and can allow the address on the card.",
+  app_details: "The person in this chat may manage keys and can give the app details now.",
+  review:
+    "The person in this chat is a super admin and can review the tools right now: call sidekick_connector_review with the connector's name, they get the card in this chat.",
+};
+/** And when they cannot: say so, so nobody is left looking for a button. */
+const WHO_NOT_YOU: Partial<Record<ConnectorWaitsFor, string>> = {
+  address: "Allowing the address needs a super admin; the person in this chat is not one.",
+  app_details: "The app details need a person who may manage keys; the person in this chat may not.",
+  review: "Reviewing the tools needs a super admin; the person in this chat is not one. There is no screen for it: a super admin asks the Sidekick to review the connector and gets the card.",
+};
+/**
+ * Who can take each waiting step, in plain words. With `rights` (the person in this chat) it says
+ * whether that person can take the step themselves. Found on a live instance: a super admin was told
+ * "a super admin has to review the tools" and asked where to do that.
+ */
+export const whoCanApprove = (waits: ConnectorWaitsFor[], rights?: { hosts: boolean; keys: boolean }): string => {
+  if (waits.length === 0) return "Nothing is waiting.";
+  if (!rights) return waits.map((w) => WHO[w]).join(" ");
+  const can = (w: ConnectorWaitsFor): boolean => (w === "app_details" ? rights.keys : w === "first_sign_in" ? true : rights.hosts);
+  return waits.map((w) => (can(w) ? WHO_YOU[w] : WHO_NOT_YOU[w]) ?? WHO[w]).join(" ");
+};
 
 const WAITING_WORDS: Record<ConnectorWaitsFor, string> = {
   address: "the address to be allowed",
@@ -305,7 +326,7 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
             state: "saved_waiting",
             ...signInHostOf(connector),
             waitsFor: waits,
-            whoCanApprove: whoCanApprove(waits),
+            whoCanApprove: whoCanApprove(waits, rights),
             result: `"${connector.name}" was saved. ${waitingSentence(connector.name, waits)} Nothing was contacted. A super admin can allow its address.`,
           };
         }
@@ -347,7 +368,7 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
                 state: "needs_address",
                 host,
                 waitsFor: waits,
-                whoCanApprove: whoCanApprove(waits),
+                whoCanApprove: whoCanApprove(waits, rights),
                 result: `The sign-in of "${connector.name}" uses the address ${host}, which nobody has allowed yet, so it was not contacted. Call this tool again with hosts: ["${host}"] to show it on the card.`,
               };
             }
@@ -357,7 +378,7 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
               connector: ref(connector),
               state: "no_sign_in",
               waitsFor: waits,
-              whoCanApprove: whoCanApprove(waits),
+              whoCanApprove: whoCanApprove(waits, rights),
               result: `${found.message} Nothing more was changed.`,
             };
           }
@@ -403,7 +424,7 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
           ...(registration ? { registration } : {}),
           ...(redirect?.redirectAddress ? { redirectAddress: redirect.redirectAddress } : {}),
           waitsFor: waits,
-          whoCanApprove: whoCanApprove(waits),
+          whoCanApprove: whoCanApprove(waits, rights),
           result: [
             `The address of "${connector.name}" was allowed and its sign-in details were saved.`,
             signInShown.signInHost ? `People sign in on the page at ${signInShown.signInHost}.` : "",
@@ -464,7 +485,7 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
           connector: ref(updated),
           ...(redirect?.redirectAddress ? { redirectAddress: redirect.redirectAddress } : {}),
           waitsFor: waits,
-          whoCanApprove: whoCanApprove(waits),
+          whoCanApprove: whoCanApprove(waits, rights),
           result: [`The app details of "${updated.name}" were saved.`, redirect?.sentence, waitingSentence(updated.name, waits)].filter(Boolean).join(" "),
         };
       } catch (e) {
@@ -512,7 +533,7 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
       ...(source === "stored" && c.snapshot ? { storedAt: c.snapshot.at } : {}),
       ...(source === "stored" ? connectAddress(c) : {}),
       waitsFor: waits,
-      whoCanApprove: whoCanApprove(waits),
+      whoCanApprove: whoCanApprove(waits, rights),
       result: `${head}${cardSentence}${briefSentence}${cutSentence} ${waitingSentence(c.name, waits)}`,
     };
   };
@@ -652,7 +673,7 @@ export const createSidekickConnectorTools = (deps: SidekickConnectorDeps): Exulu
           connector: ref(saved),
           pinned,
           waitsFor: waits,
-          whoCanApprove: whoCanApprove(waits),
+          whoCanApprove: whoCanApprove(waits, rights),
           result: `Reviewed ${pinned.length === 1 ? "1 tool" : `${pinned.length} tools`} of "${saved.name}": ${count("reads")} only read, ${count("changes")} change data, ${count("off")} switched off. ${waitingSentence(saved.name, waits)}`,
         };
       } catch (e) {

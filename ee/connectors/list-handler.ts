@@ -33,21 +33,27 @@ export const handleConnectorList = async (req: Request, res: Response): Promise<
   const connectedProviders = new Set(stored.map((s) => s.provider));
   res.status(200).json({
     ok: true,
-    connectors: connectors.map((c) => ({
-      id: c.id,
-      name: c.name,
-      description: c.description,
-      ready: waitsFor(c, approvedNames).length === 0,
-      connected: connectedProviders.has(providerKeyOf(c.id)),
-      tools: Object.entries(c.tools)
-        .filter(([, t]) => t.enabled && !t.changed)
-        .map(([name, t]) => ({
-          toolName: connectorToolName(c.name, name),
-          name,
-          description: t.description.slice(0, DESCRIPTION_LIMIT),
-          changesData: t.changesData,
-        })),
-    })),
+    connectors: connectors.map((c) => {
+      const waits = waitsFor(c, approvedNames);
+      return {
+        id: c.id,
+        name: c.name,
+        description: c.description,
+        ready: waits.length === 0,
+        // The setup steps still open, by name only (address, app_details, first_sign_in, review): the Sidekick's
+        // start screen tells a super admin that a connector waits for them.
+        waitsFor: waits,
+        connected: connectedProviders.has(providerKeyOf(c.id)),
+        tools: Object.entries(c.tools)
+          .filter(([, t]) => t.enabled && !t.changed)
+          .map(([name, t]) => ({
+            toolName: connectorToolName(c.name, name),
+            name,
+            description: t.description.slice(0, DESCRIPTION_LIMIT),
+            changesData: t.changesData,
+          })),
+      };
+    }),
   });
 };
 

@@ -96,7 +96,7 @@ describe("handleConnectorList", () => {
     expect(res.statusCode).toBe(200);
     expect(res.body.ok).toBe(true);
     const [c] = res.body.connectors;
-    expect(Object.keys(c).sort()).toEqual(["connected", "description", "id", "name", "ready", "tools"]);
+    expect(Object.keys(c).sort()).toEqual(["connected", "description", "id", "name", "ready", "tools", "waitsFor"]);
     expect(c.name).toBe("tracker");
     expect(c.description).toBe("Issue tracker");
     expect(c.ready).toBe(false); // brand_new is not reviewed yet
@@ -113,6 +113,19 @@ describe("handleConnectorList", () => {
     const res = mockRes();
     await handleConnectorList(req(), res);
     expect(res.body.connectors[0].ready).toBe(true);
+  });
+
+  it("names the setup steps a connector still waits for, and none when it is ready", async () => {
+    mockList.mockResolvedValue([
+      connector({ tools: { list_issues: pinned() }, snapshot: { tools: [{ name: "list_issues", description: "d", inputSchema: {}, fingerprint: "fp" }, { name: "fresh", description: "d", inputSchema: {}, fingerprint: "f2" }], by: "7", at: "x" } }),
+      connector({ id: "22222222-2222-4222-8222-222222222222", name: "wiki", tools: { a: pinned() }, snapshot: { tools: [{ name: "a", description: "d", inputSchema: {}, fingerprint: "fp" }], by: "7", at: "x" } }),
+    ]);
+    const res = mockRes();
+    await handleConnectorList(req(), res);
+    expect(res.body.connectors.map((c: any) => [c.name, c.ready, c.waitsFor])).toEqual([
+      ["tracker", false, ["review"]],
+      ["wiki", true, []],
+    ]);
   });
 
   it("never returns the forbidden fields", async () => {

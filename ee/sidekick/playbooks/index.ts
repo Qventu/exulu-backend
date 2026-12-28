@@ -12,13 +12,13 @@ export const PLAYBOOKS: Record<PlaybookName, Playbook> = {
   method: {
     title: "The method",
     summary:
-      "How to plan an agent: the thirteen points (knowledge to evals), drafting a plan, building nothing before approval, and what to say about parts you cannot build yet.",
+      "How to plan an agent: the thirteen points (knowledge to evals), drafting a plan, building nothing before approval, what to say about parts you cannot build yet, and how to improve an existing agent from the feedback people gave it.",
     body: METHOD,
   },
   "reading-the-instance": {
     title: "Reading the instance",
     summary:
-      "Ready-made sidekick_read queries for agents, tools, skills, knowledge bases, memory bases, roles, users, models, variables, test sets, test runs and routines, and the rule to reuse before building.",
+      "Ready-made sidekick_read queries for agents, tools, skills, knowledge bases, memory bases, roles, users, models, variables, test sets, test runs, routines and the feedback an agent got (with the conversations behind it), and the rule to reuse before building.",
     body: READING_THE_INSTANCE,
   },
   "agent-settings": {

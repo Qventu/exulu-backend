@@ -432,6 +432,14 @@ describe("agentChangesSchema", () => {
   it("rejects guest_access.mode password", () => {
     expect(agentChangesSchema.safeParse({ guest_access: { enabled: true, mode: "password" } }).success).toBe(false);
   });
+  // Asked on a live instance: "can you enable the feedback function for the test agent?" The Sidekick had no key for it.
+  it("switches answer ratings on and off with feedback, and leaves the agent alone when it is already so", () => {
+    expect(agentChangesSchema.safeParse({ feedback: true }).success).toBe(true);
+    expect(agentChangesSchema.safeParse({ feedback: "yes" }).success).toBe(false);
+    expect(applyAgentChanges({ feedback: false }, { feedback: true })).toEqual({ patch: { feedback: true }, changed: ["feedback"] });
+    expect(applyAgentChanges({ feedback: true }, { feedback: false })).toEqual({ patch: { feedback: false }, changed: ["feedback"] });
+    expect(applyAgentChanges({ feedback: true }, { feedback: true })).toEqual({ patch: {}, changed: [] });
+  });
   it("rejects max_tool_steps 51", () => {
     expect(agentChangesSchema.safeParse({ max_tool_steps: 51 }).success).toBe(false);
   });
