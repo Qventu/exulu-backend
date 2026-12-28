@@ -1,5 +1,7 @@
 import {
   assertApiKeyRemovable,
+  assertNoSuperAdminKey,
+  assertPlatformKeyHasRole,
   canAssignRoles,
   canIssueApiKeys,
   prepareApiKeyCreate,
@@ -447,5 +449,70 @@ describe("the stored credential and its synthetic email", () => {
       makeDeps(),
     );
     expect(result.email).toBe("$2a$10$AbC./xyz@Exulu-Api-User.com");
+  });
+});
+
+describe("assertNoSuperAdminKey", () => {
+  const msg = "An API key cannot be a super admin.";
+  it("refuses creating a super-admin key", () => {
+    expect(() => assertNoSuperAdminKey(undefined, { type: "api", super_admin: true })).toThrow(msg);
+  });
+  it("refuses promoting a stored key", () => {
+    expect(() => assertNoSuperAdminKey({ type: "api", super_admin: false }, { super_admin: true })).toThrow(msg);
+  });
+  it("refuses turning a super-admin person into a key", () => {
+    expect(() => assertNoSuperAdminKey({ type: "user", super_admin: true }, { type: "api" })).toThrow(msg);
+  });
+  it("allows people to be super admins", () => {
+    expect(() => assertNoSuperAdminKey(undefined, { type: "user", super_admin: true })).not.toThrow();
+    expect(() => assertNoSuperAdminKey({ type: "user", super_admin: false }, { super_admin: true })).not.toThrow();
+  });
+  it("allows editing a key without touching super_admin", () => {
+    expect(() => assertNoSuperAdminKey({ type: "api", super_admin: false }, { firstname: "x" })).not.toThrow();
+    expect(() => assertNoSuperAdminKey({ type: "api", super_admin: false, role: null }, { team: "t1" })).not.toThrow();
+  });
+});
+
+describe("assertPlatformKeyHasRole", () => {
+  const msg = "An API key with role scope needs a role.";
+  const roleless = { type: "api", scope_mode: "admin", role: null };
+
+  it("refuses creating a Platform key without a role", () => {
+    expect(() => assertPlatformKeyHasRole(undefined, { type: "api", scope_mode: "admin" })).toThrow(msg);
+    expect(() => assertPlatformKeyHasRole(undefined, { type: "api", scope_mode: "admin", role: "" })).toThrow(msg);
+    // A key without scope_mode acts as role scope.
+    expect(() => assertPlatformKeyHasRole(undefined, { type: "api" })).toThrow(msg);
+  });
+
+  it("allows creating a Platform key with a role, an Agents key, and a person", () => {
+    expect(() => assertPlatformKeyHasRole(undefined, { type: "api", scope_mode: "admin", role: OWN })).not.toThrow();
+    expect(() => assertPlatformKeyHasRole(undefined, { type: "api", scope_mode: "agents" })).not.toThrow();
+    expect(() => assertPlatformKeyHasRole(undefined, { type: "user" })).not.toThrow();
+  });
+
+  it("refuses clearing a stored Platform key's role", () => {
+    const stored = { type: "api", scope_mode: "admin", role: OWN };
+    expect(() => assertPlatformKeyHasRole(stored, { role: null })).toThrow(msg);
+    expect(() => assertPlatformKeyHasRole(stored, { role: "" })).toThrow(msg);
+    expect(() => assertPlatformKeyHasRole(roleless, { role: null })).toThrow(msg);
+  });
+
+  it("keeps a stored role-less key editable when the edit leaves role alone", () => {
+    expect(() => assertPlatformKeyHasRole(roleless, { firstname: "renamed" })).not.toThrow();
+    expect(() => assertPlatformKeyHasRole(roleless, { team: "t1", project: "p1" })).not.toThrow();
+    expect(() => assertPlatformKeyHasRole(roleless, { role: OWN })).not.toThrow();
+  });
+
+  it("refuses turning a row into a Platform key without a role", () => {
+    expect(() => assertPlatformKeyHasRole({ type: "api", scope_mode: "agents" }, { scope_mode: "admin" })).toThrow(msg);
+    expect(() => assertPlatformKeyHasRole({ type: "user", role: null }, { type: "api" })).toThrow(msg);
+    expect(() =>
+      assertPlatformKeyHasRole({ type: "api", scope_mode: "agents" }, { scope_mode: "admin", role: OWN }),
+    ).not.toThrow();
+  });
+
+  it("ignores role on Agents keys and on people", () => {
+    expect(() => assertPlatformKeyHasRole({ type: "api", scope_mode: "agents", role: OWN }, { role: null })).not.toThrow();
+    expect(() => assertPlatformKeyHasRole({ type: "user", role: OWN }, { role: null })).not.toThrow();
   });
 });

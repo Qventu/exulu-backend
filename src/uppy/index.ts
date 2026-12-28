@@ -443,7 +443,7 @@ function ownUploadDirectory(user: { id?: number | string; type?: string }): stri
  * The generic /s3/* routes only check the `user_<id>` segment, so a key without
  * one (project files) would be served to any authenticated user. Project files
  * go through the project routes, which check project membership; only super
- * admins — people or super-admin API keys — may touch them here. Being an API
+ * admins (people; a key is never a super admin) may touch them here. Being an API
  * key is not a privilege: an agents-scoped key is a public credential.
  * `key` is the object key WITHOUT bucket.
  */
@@ -477,7 +477,7 @@ function genericKeyDirectories(key: string, s3prefix?: string | null): string[] 
 
 /**
  * Ownership rule of the generic read routes (`GET /s3/download`, `POST /s3/object`):
- * super admins (people or super-admin API keys) read anything; everyone else a
+ * super admins (people; a key is never one) read anything; everyone else a
  * key in which every DIRECTORY segment starting with `user_` is their own
  * upload directory — `user_<id>` for a person, the shared `user_api` for an API
  * key (keys without one, e.g. `global/`, `items/`, are readable). The file name is exempt, so

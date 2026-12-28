@@ -52,6 +52,12 @@ Each role has a permission matrix with seven areas. For each area you choose one
 Each area row includes an info tooltip (the ⓘ icon) that shows a short description. These match the labels above exactly as verified in the frontend source.
 </Note>
 
+### The Inference right
+
+Inference is a separate on/off switch in the matrix, not a None / Read / Write level. It controls whether the holder can call models directly through the [model gateway](/api-reference/rest/gateways-litellm), which IDE integrations, scripts and remote workers use. Only an explicit on allows. Every role that existed before the upgrade has it off, and new roles start with it off. On a fresh install only the seeded `admin` role has it on. Super-admin people always have access.
+
+Agents-scoped API keys can never use the gateway, whatever their role. See [the upgrade runbook](/self-hosting/upgrade-api-key-rights) for switching it on after the upgrade.
+
 ### Blast radius
 
 Saving a role applies the new permissions immediately to every user who holds it. IMP notes this on the detail panel: "Members of this role see navigation changes immediately." There is no staged rollout.

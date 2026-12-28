@@ -1,5 +1,6 @@
 import { createProjectForUser, attachSessionToProject, createProjectAndAttach, canWriteSession, planMove } from "./project-create";
 import { RBACResolver } from "@EE/rbac-resolver.ts";
+import { asKeyIdentity } from "@SRC/auth/key-identity";
 
 jest.mock("@EE/rbac-resolver.ts", () => ({ RBACResolver: jest.fn() }));
 const rbac = RBACResolver as jest.Mock;
@@ -103,12 +104,16 @@ describe("attachSessionToProject", () => {
     const { db } = fakeDb({ agent_sessions: { ...session, user: 99, created_by: 99, rights_mode: "public" }, projects: project });
     await expect(attachSessionToProject(db, { sessionId: "s1", projectId: "p1", user: { id: 7 } })).rejects.toThrow(/write access to this session/);
   });
-  it("canWriteSession: role and team grants, admin-mode API keys", () => {
+  it("canWriteSession: role and team grants, API keys and super admins act with their grants", () => {
     const s = { user: 99 };
     expect(canWriteSession(s, { type: "roles", roles: [{ id: "r1", rights: "write" }] }, { id: 7, role: { id: "r1" } })).toBe(true);
     expect(canWriteSession(s, { type: "teams", teams: [{ id: "t1", rights: "read" }] }, { id: 7, team: "t1" })).toBe(false);
-    expect(canWriteSession(s, { type: "private" }, { id: 7, type: "api", super_admin: true })).toBe(true);
-    // Only a super-admin key keeps the bypass; other admin-scope keys act with their grants.
+    // No bypass for anyone but the owner: not for a super-admin person, and not
+    // for a key stored as super admin (authentication presents it via asKeyIdentity).
+    expect(canWriteSession(s, { type: "private" }, { id: 7, super_admin: true })).toBe(false);
+    expect(canWriteSession(s, { type: "private" }, asKeyIdentity({ id: 7, type: "api", super_admin: true }))).toBe(false);
+    expect(canWriteSession(s, { type: "private" }, { id: 7, type: "api", super_admin: true, scope_mode: "admin" })).toBe(false);
+    expect(canWriteSession(s, { type: "users", users: [{ id: 7, rights: "write" }] }, asKeyIdentity({ id: 7, type: "api", super_admin: true }))).toBe(true);
     expect(canWriteSession(s, { type: "private" }, { id: 7, type: "api" })).toBe(false);
     expect(canWriteSession(s, { type: "private" }, { id: 7, type: "api", scope_mode: "admin" })).toBe(false);
     expect(canWriteSession(s, { type: "private" }, { id: 7, type: "api", scope_mode: "agents" })).toBe(false);

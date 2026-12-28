@@ -1,0 +1,95 @@
+---
+title: "Upgrade: API key rights and the Inference right"
+description: "Runbook for the release that stops API keys from acting as super admins and adds the Inference role right. Run it on every instance right after deploying."
+icon: "list-checks"
+---
+
+This release changes what API keys can do and who can call the model gateway. Walk through the four steps below on each instance right after you deploy the backend and the frontend. Until you do, remote workers and IDE integrations get `403` on every call that touches a model.
+
+## What changes
+
+- No API key is ever a super admin. Authentication forces it off, every write refuses it with "An API key cannot be a super admin.", and `initdb` demotes stored keys on every run.
+- A Platform key always needs a role, whoever writes it. Creating one without a role, or clearing a key's role, is refused with "An API key with role scope needs a role." Keys already stored without a role stay editable, so you can assign one.
+- Roles have a new right, `inference`. Only `true` allows. After the upgrade every existing role has it off, and new roles start with it off. On a fresh install only the seeded `admin` role has it on.
+- The model gateway (`/litellm/:project`, and the deprecated `/gateway/anthropic/:agent/:project`, which re-enters it) answers `403` unless the caller is a super-admin person, or the caller's role has Inference on. People who are not super admins, and all keys, need a role with Inference; callers without a role are refused.
+- Remote workers reach every model through that gateway with `EXULU_API_KEY`. After the upgrade the worker key needs a role with Inference.
+
+## Before you start
+
+1. Upgrade the backend and the frontend together, then run `initdb`. An older frontend's Keys dialog sends `super_admin: true` for an Admin key, which the new backend refuses, and switching Inference off for a role needs the new role editor. The script stops with "The roles table has no inference column. Upgrade the backend and run initdb first." if you skip this.
+2. Open a shell in the backend repository, with `.env` pointing at the instance you are upgrading.
+
+<Warning>
+The script reads the database connection from `.env`. On a developer machine that file can point at a customer's production database. Read the `Target:` line the script prints before anything else, and stop if it is not the instance you mean to change.
+</Warning>
+
+## The steps
+
+<Steps>
+  <Step title="Run the script">
+    Start with a dry run. It is the default and writes nothing:
+
+    ```bash
+    npm run runbook:inference
+    ```
+
+    The first two lines name the database and the mode:
+
+    ```text
+    Target: <host>:<port>/<database>
+    Mode: DRY RUN, nothing is written
+    ```
+
+    Then it lists the roles it would grant Inference to, the roles that already have it, the roles it skips, and the Platform API keys that have no role. When the target is correct and the lists look right, apply:
+
+    ```bash
+    npm run runbook:inference -- --apply
+    ```
+
+    This switches Inference on for every role that lacks it, except `external`. The `external` role is skipped, because it is defined as holding no platform rights. Add `-- --include-external` only if you want it to receive Inference as well:
+
+    ```bash
+    npm run runbook:inference -- --apply --include-external
+    ```
+
+    The script is safe to run twice. It only writes to the roles table, never assigns a role to a key, and never deletes a key.
+  </Step>
+  <Step title="Assign a role to each listed key">
+    The last list shows every Platform key without a role: name, id, team, project and last used. A Platform key without a role has no rights. For each key that is still in use, open **API keys**, select the key and choose a role. Start with the worker key (the one set as `EXULU_API_KEY`). Delete keys that nobody uses.
+  </Step>
+  <Step title="Switch Inference off where it does not belong">
+    Step 1 granted Inference to every role except `external`. Open **Users & access**, then **Roles**, and switch Inference off again on roles whose members should not call models directly. Keep it on for the role of the worker key and for people who use IDE or script integrations.
+  </Step>
+  <Step title="Check one job and one call">
+    Run one worker job that calls a model, such as an embedding or a routine run. Then make one gateway call with a personal token, as described in [Model gateway](/api-reference/rest/gateways-litellm). Both should succeed.
+  </Step>
+</Steps>
+
+## What the script reports
+
+| Section | Meaning |
+| --- | --- |
+| **Roles to grant Inference** | Roles without the right. These are written when you pass `--apply`. After an apply the heading reads "Roles granted Inference". |
+| **Roles already granted** | Roles that already have Inference on. Left untouched. |
+| **Roles skipped (external)** | The `external` role, unless you passed `--include-external`. |
+| **Platform API keys without a role** | Platform keys that have no role, or a role that no longer exists. You assign roles by hand. |
+
+## Troubleshooting
+
+| Symptom | Cause |
+| --- | --- |
+| "The roles table has no inference column. Upgrade the backend and run initdb first." | The backend was not upgraded, or `initdb` has not run on this database. |
+| `403` "Your role does not have the Inference right, which is required for the model gateway." | The caller's role has Inference off. Switch it on for the role. |
+| `403` "Agents-scoped API keys cannot use the model gateway." | The key is an Agents key. Create a Platform key with a role that has Inference. |
+| A worker job fails with `403` on a model call | The key in `EXULU_API_KEY` has no role, or its role lacks Inference. Repeat step 2 for that key. |
+
+## Next steps
+
+<Columns cols={2}>
+  <Card title="API keys" icon="key" href="/administration/api-keys">
+    Key kinds, roles and the key for model access only.
+  </Card>
+  <Card title="Roles" icon="shield" href="/administration/users-access/roles">
+    The Inference right in the permission matrix.
+  </Card>
+</Columns>

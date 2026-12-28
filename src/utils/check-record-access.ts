@@ -44,10 +44,10 @@ export const checkRecordAccess = async (
   const isCreator = user ? createdBy === user.id.toString() : false;
   const isAdmin = user ? user.super_admin : false;
   const isApi = user ? user.type === "api" : false;
-  // An API key gets no bypass for being a key. A super-admin key passes as
-  // `isAdmin` above, like a super-admin person; any other admin-scope key
-  // acts with its role, team and grants below — a key issued by a
-  // non-super-admin must not see more than its issuer (2026-12-07).
+  // An API key gets no bypass for being a key, and is never a super admin at
+  // request time (asKeyIdentity), so `isAdmin` above is for people only. An
+  // admin-scope key acts with its role, team and grants below — a key must
+  // not see more than its issuer (2026-12-07).
   // Agents-scoped API keys may read agents whose id is in their allowlist.
   const isAgentsScopedApi =
     isApi &&

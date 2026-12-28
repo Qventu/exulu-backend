@@ -1,4 +1,5 @@
 import { assertItemFileKeysReadable, unreadableFileKeyColumns } from "./item-file-keys";
+import { asKeyIdentity } from "@SRC/auth/key-identity";
 
 const user = { id: 8 };
 
@@ -27,12 +28,12 @@ describe("unreadableFileKeyColumns", () => {
     ).toEqual(["a_s3key", "b_s3key", "c_s3key", "d_s3key", "e_s3key"]);
   });
 
-  it("lets super admins, people and keys, attach any upload", () => {
+  it("lets super-admin people attach any upload; keys attach their own", () => {
     const input = { a_s3key: "files/user_3/a.pdf" };
     expect(unreadableFileKeyColumns(input, { id: 1, super_admin: true })).toEqual([]);
-    expect(unreadableFileKeyColumns(input, { id: 2, type: "api", super_admin: true })).toEqual([]);
-    // A key that is not a super admin attaches its own uploads (user_api/),
-    // not a person's.
+    // A key stored as super admin authenticates as an ordinary key (asKeyIdentity).
+    expect(unreadableFileKeyColumns(input, asKeyIdentity({ id: 2, type: "api", super_admin: true }))).toEqual(["a_s3key"]);
+    // A key attaches its own uploads (user_api/), not a person's.
     expect(unreadableFileKeyColumns(input, { id: 2, type: "api" })).toEqual(["a_s3key"]);
     expect(unreadableFileKeyColumns({ a_s3key: "files/user_api/a.pdf" }, { id: 2, type: "api" })).toEqual([]);
   });

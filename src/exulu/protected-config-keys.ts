@@ -17,4 +17,7 @@ export const isProtectedConfigKey = (key: unknown): boolean =>
 /** Columns a client may read but never write through the generated input types, per table. */
 export const SERVER_OWNED_FIELDS: Record<string, readonly string[]> = {
   skills: ["request_approvals"],
+  // The cutoff for personal tokens: set by the two invalidation routes (exulu/token-invalidation.ts),
+  // never by a client, or a revocation could be undone or a user locked out.
+  users: ["tokens_valid_after"],
 };

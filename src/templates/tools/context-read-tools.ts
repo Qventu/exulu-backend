@@ -435,7 +435,7 @@ const whereSchema = (filterable: ReadableField[]): ZodSchema => {
  *
  * checkRecordAccess is the decision function (Global Constraints) and answers
  * everything that can be answered from the row alone: public, the creator,
- * super admins, admin-mode API keys. It cannot answer the shared modes —
+ * super admins (people; API keys get no bypass). It cannot answer the shared modes —
  * item rows carry no in-memory `record.RBAC`, the grants live in the `rbac`
  * table (the same reason check-item-write-access.ts exists) — so a
  * users/roles/teams item falls through to that table here. Any grant counts

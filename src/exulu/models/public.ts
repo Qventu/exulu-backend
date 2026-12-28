@@ -1,6 +1,7 @@
 import type { LanguageModel } from "ai";
 import { resolveModel } from "@SRC/exulu/resolve-model";
 import { postgresClient } from "@SRC/postgres/client";
+import { asStoredIdentity } from "@SRC/auth/key-identity";
 import { microCallProviderOptions } from "@EE/agentic-retrieval/pipeline/micro-call";
 
 /**
@@ -32,7 +33,8 @@ export const ExuluModels = {
       const { db } = await postgresClient();
       // Raw row on purpose: resolveModel reads role/team/project off it
       // directly, matching the idiom in src/exulu/recall/service.ts:553.
-      user = await db("users").where({ id: userId }).first();
+      // A key row is never a super admin (src/auth/key-identity.ts).
+      user = asStoredIdentity(await db("users").where({ id: userId }).first());
     }
     const { languageModel } = await resolveModel({ modelId, user: user || undefined });
     return languageModel;

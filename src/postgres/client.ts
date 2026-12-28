@@ -9,18 +9,29 @@ let databaseExistsChecked = false;
 // bundle chunk) before dotenv has populated process.env.
 const getDbName = () => process.env.POSTGRES_DB_NAME || "exulu";
 
+/**
+ * The plain connection settings every backend connection shares. Pure: reads
+ * the given env and connects to nothing, so tooling can show or reuse them.
+ */
+export function getPostgresConnectionConfig(env: NodeJS.ProcessEnv = process.env) {
+  return {
+    host: env.POSTGRES_DB_HOST,
+    port: parseInt(env.POSTGRES_DB_PORT || "5432"),
+    user: env.POSTGRES_DB_USER,
+    database: env.POSTGRES_DB_NAME || "exulu",
+    password: env.POSTGRES_DB_PASSWORD,
+    ssl: env.POSTGRES_DB_SSL === "true" ? { rejectUnauthorized: false } : false,
+  };
+}
+
 async function ensureDatabaseExists(): Promise<void> {
   const dbName = getDbName();
   // Connect to default postgres database to check/create exulu database
   const defaultKnex = Knex({
     client: "pg",
     connection: {
-      host: process.env.POSTGRES_DB_HOST,
-      port: parseInt(process.env.POSTGRES_DB_PORT || "5432"),
-      user: process.env.POSTGRES_DB_USER,
+      ...getPostgresConnectionConfig(),
       database: "postgres", // Connect to default database
-      password: process.env.POSTGRES_DB_PASSWORD,
-      ssl: process.env.POSTGRES_DB_SSL === "true" ? { rejectUnauthorized: false } : false,
       connectionTimeoutMillis: 10000,
     },
     pool: {
@@ -71,12 +82,7 @@ export async function postgresClient(): Promise<{
       const knex = Knex({
         client: "pg",
         connection: {
-          host: process.env.POSTGRES_DB_HOST,
-          port: parseInt(process.env.POSTGRES_DB_PORT || "5432"),
-          user: process.env.POSTGRES_DB_USER,
-          database: getDbName(),
-          password: process.env.POSTGRES_DB_PASSWORD,
-          ssl: process.env.POSTGRES_DB_SSL === "true" ? { rejectUnauthorized: false } : false,
+          ...getPostgresConnectionConfig(),
           // TCP keepalive prevents idle sockets from being silently dropped by
           // intermediate network devices (NAT, firewalls) between us and Hetzner.
           keepAlive: true,
