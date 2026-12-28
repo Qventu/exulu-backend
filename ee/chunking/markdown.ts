@@ -114,6 +114,10 @@ export class MarkdownChunker {
      * Handles malformed tables gracefully by validating structure and skipping invalid tables.
      */
     public convertTablesToText(text: string): string {
+        // The cells of a row by position: the outer pipes go, empty cells stay.
+        const splitCells = (row: string): string[] =>
+            row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c: string) => c.trim());
+
         /**
          * Helper to count pipe-separated cells in a row
          */
@@ -130,10 +134,12 @@ export class MarkdownChunker {
 
             const rows = dataRows.trim().split(/\n/).filter(r => r.trim().length > 0 && r.includes('|'));
 
-            // Allow some flexibility - rows can have fewer cells but not more
+            // Allow some flexibility - rows can have fewer cells but not more. Columns are
+            // counted by position: a header may have an empty cell.
+            const headerColumns = splitCells(headerRow).length;
             for (const row of rows) {
                 const cellCount = countCells(row);
-                if (cellCount === 0 || cellCount > headerCellCount + 1) {
+                if (cellCount === 0 || splitCells(row).length > headerColumns + 1) {
                     return false;
                 }
             }
@@ -174,17 +180,44 @@ export class MarkdownChunker {
             dataRows: string;
         }> = [];
 
+        const isSeparatorRow = (row: string): boolean => {
+            const cells = splitCells(row);
+            return row.includes('|') && cells.length > 1 && cells.every((c: string) => /^:?-+:?$/.test(c));
+        };
+
         // Find all tables with separators
         let match;
         while ((match = tableWithSeparatorRegex.exec(text)) !== null) {
-            tableMatches.push({
-                start: match.index,
-                end: match.index + match[0].length,
-                match: match[0],
-                hasHeaderRow: true,
-                headerRow: match[1],
-                separatorRow: match[2],
-                dataRows: match[3]
+            // Two tables that follow each other without a blank line arrive as one block. Each
+            // header row followed by a separator row starts a table of its own: the second
+            // table may have other columns, and its header is not a data row of the first.
+            const lines: Array<{ text: string; start: number; end: number }> = [];
+            let cursor = match.index;
+            for (const line of match[0].split('\n')) {
+                lines.push({ text: line, start: cursor, end: cursor + line.length });
+                cursor += line.length + 1;
+            }
+            const blockEnd = match.index + match[0].length;
+            const headerIndexes = [0];
+            for (let i = 2; i + 2 < lines.length; i++) {
+                if (isSeparatorRow(lines[i + 1]!.text) && !isSeparatorRow(lines[i]!.text) && lines[i]!.text.includes('|')) {
+                    headerIndexes.push(i);
+                }
+            }
+            headerIndexes.forEach((headerIndex, n) => {
+                const next = headerIndexes[n + 1];
+                const start = lines[headerIndex]!.start;
+                const end = next === undefined ? blockEnd : lines[next]!.start;
+                const dataStart = lines[headerIndex + 2]?.start ?? end;
+                tableMatches.push({
+                    start,
+                    end,
+                    match: text.substring(start, end),
+                    hasHeaderRow: true,
+                    headerRow: lines[headerIndex]!.text,
+                    separatorRow: lines[headerIndex + 1]!.text,
+                    dataRows: text.substring(dataStart, end)
+                });
             });
         }
 
@@ -241,13 +274,14 @@ export class MarkdownChunker {
                         .filter((row: string) => row.length > 0 && row.includes('|'));
                 } else {
                     // New table with real headers
-                    headers = possibleHeaderRow
-                        .split('|')
-                        .map((h: string) => h.trim().replace(/^:+|:+$/g, ''))
-                        .filter((h: string) => h.length > 0);
+                    // Positional: an empty header cell keeps its column.
+                    headers = splitCells(possibleHeaderRow).map((h: string) => h.replace(/^:+|:+$/g, ''));
 
+                    // The same header again is the same table continuing (next page): the
+                    // numbering goes on.
+                    const repeated = lastHeaders !== null && lastHeaders.length === headers.length && lastHeaders.every((h: string, i: number) => h === headers[i]);
                     lastHeaders = headers;
-                    rowCounter = 0;
+                    if (!repeated) rowCounter = 0;
 
                     rows = tableMatch.dataRows
                         .trim()
@@ -270,28 +304,50 @@ export class MarkdownChunker {
                     .filter((row: string) => row.length > 0 && row.includes('|'));
             }
 
-            if (headers.length === 0 || rows.length === 0) {
+            if (!headers.some((h: string) => h.length > 0) || rows.length === 0) {
                 return;
             }
 
             const convertedRows: string[] = [];
+            // The last value of each column, for cells that span several rows (see below).
+            const carried: string[] = [];
 
             rows.forEach((row: string) => {
-                const cells = row
-                    .split('|')
-                    .map((c: string) => c.trim())
-                    .filter((c: string) => c.length > 0);
+                const cells = splitCells(row);
+                const first = cells.findIndex((c: string) => c.length > 0);
 
-                if (cells.length === 0) {
+                if (first === -1) {
+                    return;
+                }
+                // A header or separator row repeated inside the table (a table that continues
+                // on the next page) is not data.
+                const filled = cells.filter((c: string) => c.length > 0);
+                if (filled.every((c: string) => /^:?-+:?$/.test(c))) {
+                    return;
+                }
+                if (cells.length === headers.length && cells.every((c: string, i: number) => c === headers[i])) {
                     return;
                 }
 
+                // A cell that spans several rows is written once, in its first row; in the rows
+                // below it is empty. Those leading empty cells take the value from above, so
+                // every row names what it belongs to. Every cell keeps its column: dropping the
+                // empty ones would move the values under the wrong headers.
+                for (let i = 0; i < first; i++) {
+                    cells[i] = carried[i] ?? '';
+                }
+                for (let i = first; i < cells.length; i++) {
+                    carried[i] = cells[i]!;
+                }
+                carried.length = cells.length;
+
                 rowCounter++;
 
-                // Create "Header: Value" pairs
+                // Create "Header: Value" pairs; an empty cell is left out.
                 const pairs: string[] = [];
                 for (let i = 0; i < Math.min(headers.length, cells.length); i++) {
-                    pairs.push(`${headers[i]}: ${cells[i]}`);
+                    if (!cells[i]) continue;
+                    pairs.push(headers[i] ? `${headers[i]}: ${cells[i]}` : cells[i]!);
                 }
 
                 // Add as numbered list item with continuous numbering
