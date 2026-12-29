@@ -44,6 +44,16 @@ describe("buildSidekickAgent", () => {
     expect(buildSidekickAgent(withUploads).feedback).toBe(true);
   });
 
+  it("only gives the built-in Sidekick a screenshot tool when it has a sandbox", () => {
+    const agent = buildSidekickAgent(withUploads);
+    const deps = { sessionDir: "/session" };
+    const preview = (tool: { id: string }) => tool.id === "sidekick_artifact_screenshot";
+    expect(collectSidekickTools(agent, deps).find(preview)).toMatchObject({ needsApproval: false });
+    expect(collectSidekickTools(agent, {}).some(preview)).toBe(false);
+    expect(collectSidekickTools({ ...agent, id: "another" }, deps).some(preview)).toBe(false);
+    expect(agent.instructions).toContain("built-in UX skill");
+  });
+
   it("carries the shipped question and todo tools as editor-shaped entries", () => {
     const tools = buildSidekickAgent(withoutUploads).tools ?? [];
     expect(tools.map((t) => t.id)).toEqual(["question_ask", "question_read", "todo_write", "todo_read", "read_web_page"]);

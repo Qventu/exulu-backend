@@ -130,7 +130,7 @@ const put = (v: number, files: Record<string, string>) => {
   const expectSkillIntact = async () => {
     expect(await readFile(skillFile("helper.py"), "utf8")).toBe(V1["helper.py"]);
     expect((await readdir(join(h!.sessionDir, "skills", "demo"))).sort()).toEqual(["SKILL.md", "helper.py", "run.py"]);
-    expect(await readdir(join(h!.sessionDir, "skills"))).toEqual(["demo"]);
+    expect((await readdir(join(h!.sessionDir, "skills"))).sort()).toEqual([".imp-artifact-apps", "demo"]);
   };
 
   beforeEach(async () => {
@@ -152,6 +152,16 @@ const put = (v: number, files: Record<string, string>) => {
   afterEach(async () => {
     await h?.cleanup();
     jest.restoreAllMocks();
+  });
+
+  it("builds an HTML artifact with the built-in kit under the real sandbox policy", async () => {
+    if (!inEffect()) return;
+    const r = await bash(`node skills/.imp-artifact-apps/scripts/build-ui.cjs > review.html <<'HTML'
+<!doctype html><html><head><!-- imp-ui --></head><body><main>Review</main></body></html>
+HTML`);
+    expect({ exit: r.exitCode, stderr: r.stderr }).toEqual({ exit: 0, stderr: "" });
+    expect((await readFile(join(h!.sessionDir, "review.html"), "utf8"))).toContain("window.ImpUI");
+    await expectSkillIntact();
   });
 
   it("bash: writing, deleting and renaming under skills/ fail; the session dir stays writable", async () => {

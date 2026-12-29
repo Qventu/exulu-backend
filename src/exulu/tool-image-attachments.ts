@@ -1,22 +1,26 @@
 import type { PrepareStepFn } from "./context-guard";
+import { SCREENSHOT_TOOL_NAME } from "@SRC/skills/artifact-ui";
 
 export const INJECTED_IMAGE_PREFIX = "[Image attached from tool call ";
 
-type StashedImage = { data: string; mediaType: string; label: string; stashedAt: number };
+type ToolImage = { data: string; mediaType: string; label: string } & (
+  | { toolName?: "view_document_page"; sessionId?: never }
+  | { toolName: typeof SCREENSHOT_TOOL_NAME; sessionId: string }
+);
 
 /**
- * In-process channel that carries rendered images from view_document_page's
+ * In-process channel that carries rendered images from the preview tools'
  * execute (which can only return JSON — the openai-compatible transport
  * stringifies rich tool-result content) into the model's context: the guard
  * below injects each stashed image as a user-message image part right after
  * its tool-result message. Bounded because entries outlive the request that
- * created them; images are intentionally never persisted to chat history.
+ * created them. These full images are never persisted to chat history.
+ * Artifact tool results can include a separate downsampled thumbnail.
  */
-const stash = new Map<string, StashedImage>();
+const stash = new Map<string, ToolImage & { stashedAt: number }>();
 const MAX_ENTRIES = 100;
 const TTL_MS = 30 * 60 * 1000;
 const MAX_TOTAL_BYTES = 100_000_000;
-const STASH_TOOL_NAME = "view_document_page";
 
 function sweep(): void {
   const cutoff = Date.now() - TTL_MS;
@@ -40,7 +44,7 @@ function sweep(): void {
 
 export function stashToolImage(
   toolCallId: string,
-  image: { data: string; mediaType: string; label: string },
+  image: ToolImage,
 ): void {
   stash.set(toolCallId, { ...image, stashedAt: Date.now() });
   sweep();
@@ -53,16 +57,15 @@ export function clearImageStash(): void {
 type MessageLike = { role?: string; content?: unknown };
 type ToolResultPartLike = { type?: string; toolCallId?: string; toolName?: string };
 
-function stashedIdsInMessage(message: MessageLike): string[] {
+function stashedIdsInMessage(message: MessageLike, sessionId?: string): string[] {
   if (message?.role !== "tool" || !Array.isArray(message.content)) return [];
   return (message.content as ToolResultPartLike[])
-    .filter(
-      (p) =>
-        p?.type === "tool-result" &&
-        typeof p.toolCallId === "string" &&
-        p.toolName === STASH_TOOL_NAME &&
-        stash.has(p.toolCallId),
-    )
+    .filter((p) => {
+      if (p?.type !== "tool-result" || typeof p.toolCallId !== "string") return false;
+      const image = stash.get(p.toolCallId);
+      if (!image || p.toolName !== (image.toolName ?? "view_document_page")) return false;
+      return image.toolName !== SCREENSHOT_TOOL_NAME || image.sessionId === sessionId;
+    })
     .map((p) => p.toolCallId as string);
 }
 
@@ -82,7 +85,7 @@ function firstTextPart(message: MessageLike | undefined): string | undefined {
  * prepareStep rebuilds messages from response history each step, so the guard
  * re-runs every step and skips positions already followed by an injection.
  */
-export function imageAttachmentGuard(): PrepareStepFn {
+export function imageAttachmentGuard(sessionId?: string): PrepareStepFn {
   return ({ messages }) => {
     sweep(); // purge expired / oversized entries on every read, not just on writes
     if (!Array.isArray(messages) || messages.length === 0 || stash.size === 0) return undefined;
@@ -91,7 +94,7 @@ export function imageAttachmentGuard(): PrepareStepFn {
     for (let i = 0; i < messages.length; i++) {
       const message = messages[i] as MessageLike;
       next.push(message);
-      const ids = stashedIdsInMessage(message);
+      const ids = stashedIdsInMessage(message, sessionId);
       if (ids.length === 0) continue;
       // Collect the injected block already following this tool message so
       // idempotency is judged per toolCallId, not per position — a tool

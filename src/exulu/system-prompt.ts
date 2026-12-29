@@ -16,6 +16,7 @@ export type SystemPromptParts = {
     instructions?: string;
     personalPrompt?: string;
     skillsBlock?: string;
+    artifactUi?: string;
     /** The static "Session files" paragraph, without the per-turn listing. */
     sessionFilesIntro?: string;
     createProjectPrompt?: string;
@@ -217,6 +218,7 @@ export function buildSystemPrompt(parts: SystemPromptParts): string {
 
     const rest = [
         parts.skillsBlock,
+        parts.artifactUi,
         parts.sessionFilesIntro,
         parts.createProjectPrompt,
         parts.approvalGuardrail,

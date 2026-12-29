@@ -2,6 +2,14 @@ import { buildSkillEnv } from "./skill-env";
 
 const base = { PATH: "/usr/bin", HOME: "/root", LANG: "de_DE.UTF-8" };
 
+test("the browser service endpoint is never inherited by a skill", () => {
+  const { env } = buildSkillEnv({
+    processEnv: { ...base, EXULU_ARTIFACT_BROWSER_WS_ENDPOINT: "wss://service.invalid/secret" },
+    grantedVariables: {},
+  });
+  expect(env.EXULU_ARTIFACT_BROWSER_WS_ENDPOINT).toBeUndefined();
+});
+
 test("strips inventoried platform secrets", () => {
   const { env, strippedSecretNames } = buildSkillEnv({
     processEnv: { ...base, NEXTAUTH_SECRET: "s3cret", LITELLM_MASTER_KEY: "sk-0" },

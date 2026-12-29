@@ -55,6 +55,7 @@ import { onChatStreamError } from "./stream-error";
 import { sanitizeToolName } from "@SRC/utils/sanitize-tool-name";
 import { refuseNewAddressesWithoutAsking } from "@SRC/templates/tools/read-web-page-unattended";
 import { imageAttachmentGuard } from "./tool-image-attachments";
+import { artifactUiPrompt } from "@SRC/skills/artifact-ui";
 import type { ExuluStatisticParams } from "@EXULU_TYPES/statistics.ts";
 import { updateStatistic } from "./statistics.ts";
 import { STATISTICS_TYPE_ENUM, type STATISTICS_TYPE } from "@EXULU_TYPES/enums/statistics.ts";
@@ -498,6 +499,9 @@ export const generateSync = async ({
         sidekickContext,
     ));
 
+    const artifactPrompt = artifactUiPrompt(tools);
+    if (artifactPrompt) system += "\n\n" + artifactPrompt;
+
     // The retrieval budget matches tool calls by their REGISTERED key
     // (sanitized name of the post-conversion entry) — resolve after convert.
     const agenticEntry = currentTools?.find((t) => t.id === "agentic_context_search");
@@ -629,7 +633,7 @@ export const generateSync = async ({
             // Stop after the image_generation tool fires — the widget IS the
             // assistant's response, no follow-up text turn is wanted (same
             // reasoning as question_ask: the UI artifact is the message).
-            prepareStep: composePrepareSteps(contextGuard(contextWindow), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
+            prepareStep: composePrepareSteps(contextGuard(contextWindow), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard(session)) as never,
             stopWhen: [stepCountIs(turnBudget), hasToolCall("image_generation")]
         });
         console.log("[EXULU] Output: " + JSON.stringify(output, null, 2));
@@ -716,7 +720,7 @@ export const generateSync = async ({
             }),
             maxRetries: 2,
             tools: tools,
-            prepareStep: composePrepareSteps(contextGuard(contextWindow), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard()) as never,
+            prepareStep: composePrepareSteps(contextGuard(contextWindow), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard(session)) as never,
             stopWhen: [stepCountIs(turnBudget), hasToolCall("image_generation")],
         });
 
@@ -1126,6 +1130,7 @@ export const generateStream = async ({
     const system = buildSystemPrompt({
         instructions,
         personalPrompt: user?.personal_system_prompt,
+        artifactUi: artifactUiPrompt(tools),
         skillsBlock,
         sessionFilesIntro,
         createProjectPrompt,
@@ -1202,7 +1207,7 @@ export const generateStream = async ({
         // With the dedupe measure the step runs after contextGuard, so a result the guard collapsed is not a
         // target of a reference; ledgerStep only counts steps and does not depend on its place.
         // cacheMarkerStep last: it marks the step's final last message, after every other step ran.
-        prepareStep: composePrepareSteps(...(optimization.enabled && optimization.measures.dedupe_search_hits ? [contextGuard(contextWindow), dedupeSearchHitsStep(ledger), ledgerStep(ledger)] : [ledgerStep(ledger), contextGuard(contextWindow)]), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard(), cacheMarkerStep(cacheTarget)) as never,
+        prepareStep: composePrepareSteps(...(optimization.enabled && optimization.measures.dedupe_search_hits ? [contextGuard(contextWindow), dedupeSearchHitsStep(ledger), ledgerStep(ledger)] : [ledgerStep(ledger), contextGuard(contextWindow)]), memoryRecallStep(memoryRecall), retrievalGuard, finalAnswerGuard(turnBudget), imageAttachmentGuard(session), cacheMarkerStep(cacheTarget)) as never,
         stopWhen: [stepCountIs(turnBudget), hasToolCall("image_generation")],
     });
 
