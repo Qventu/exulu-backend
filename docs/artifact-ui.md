@@ -43,77 +43,55 @@ registry skill with the same name is left alone. Local builds require Node.js.
 
 ## Sidekick visual review
 
-Visual review requires a vision model and a browser engine somewhere in the
-deployment. The IMP application server can run without browser binaries when
-it connects to a dedicated Playwright service. There is no public fallback
-service and no screen sharing from the person's device. If no engine is
-available, the tool reports that it could not render the artifact. The UX
-guide and HTML builder still work.
+Deploy the matching frontend and backend together. A signed-in Sidekick tab
+advertises canvas capture for streamed turns. The backend needs no browser
+binary, remote browser, or new service. Legacy browser settings are ignored.
+The tool is omitted on older clients and unattended runs. The UX guide and
+builder work independently. Reviewing the image requires a vision model.
 
-### Choose where the browser runs
+### How it works
 
-| Setup | Backend settings |
-| --- | --- |
-| Local, automatic (default) | Leave both settings unset. Try sandboxed Chromium, then Playwright Firefox on launch failure. |
-| Local, one engine | Set `EXULU_ARTIFACT_BROWSER=firefox` or `EXULU_ARTIFACT_BROWSER=chromium`. No fallback. |
-| Dedicated browser service | Set `EXULU_ARTIFACT_BROWSER_WS_ENDPOINT` to its private Playwright WebSocket endpoint. Set `EXULU_ARTIFACT_BROWSER` to match the service. Remote defaults to Chromium. No local fallback. |
+1. Sidekick reads one session-root HTML file up to 8 MiB. A transient event in
+   the existing chat stream carries the HTML, sample responses, viewport, steps
+   and a one-time request ID. This event is excluded from saved messages.
+2. The tab lazily loads the renderer. It creates fresh opaque-origin frames
+   with a restrictive content security policy. The artifact receives no IMP
+   token, session ID, callback URL or request ID. Only the artifact is captured.
+3. The frame replays up to 16 steps, serializes the DOM into an SVG and draws it
+   to canvas. The tab sends a JPEG and thumbnail over an authenticated POST.
+   The server checks the request ID, user, session and image dimensions. The
+   request expires after 15 seconds or when the stream disconnects.
+4. The next model step receives the larger JPEG temporarily. Chat displays
+   progress and keeps a clickable preview up to 512 px and 32 KiB including the
+   data URL. Anyone with access to the conversation can see that preview.
+   Use synthetic examples in steps and fixtures. Keep sensitive data out of
+   screenshots.
 
-For local use, install the matching [Playwright browser build](https://playwright.dev/docs/browsers)
-and system libraries in the runtime image or cache visible to the backend
-service user. Install either one, or both for automatic fallback.
+Pending requests live in the process handling the chat. On multi-worker
+deployments, route the chat and its callback to the same worker using the
+Session header. Allow streaming without buffering and allow the authenticated
+POST to `/sidekick/artifacts/capture/:id`. Failed captures leave the review
+incomplete and do not block delivery.
 
-```sh
-npx playwright-core install firefox
-npx playwright-core install --only-shell chromium
-```
+### What the preview can verify
 
-Use Playwright's own Firefox build. A managed Chromium executable can be
-selected with `EXULU_ARTIFACT_CHROMIUM`. Local Chromium always requests
-sandboxing. Run as a non-root user with sandbox support.
-
-For a separate service, use the [Playwright protocol](https://playwright.dev/docs/api/class-browsertype#browser-type-connect)
-with matching major and minor versions of Playwright on both ends. The
-service receives artifact HTML and synthetic inputs. Use only a trusted
-service within the deployment's data boundary. Supply its endpoint via the
-backend secret manager. The address grants browser control and is excluded
-from the skill environment. Use authenticated `wss://` for remote connections.
-Plain `ws://` is accepted only on loopback. A CDP endpoint is incompatible.
-The service owns the browser launch settings, including sandboxing, a clean
-environment and disabling WebRTC. Do not expose a regular user's browser.
-
-For both configurations, isolate untrusted workloads and restrict egress
-at the OS or container level. See [Playwright's container guidance](https://playwright.dev/docs/docker).
-
-### What users and the model see
-
-`sidekick_artifact_screenshot` reads one session-root HTML file up to 8 MiB.
-It uses a fresh offline context and an opaque-origin frame for each capture.
-It accepts 320–1600 by 320–1200 CSS pixels and up to 16 replay steps.
-Sidekick shows “Taking screenshot…” and then a clickable preview with
-filename, viewport dimensions and browser. Each capture stays separate.
-Deploy the matching frontend to display the preview. Errors and interrupted
-captures have their own status.
-
-The model sees the full JPEG temporarily through the tool image channel.
-The tool result saves a smaller JPEG (up to 512 px on its longest edge and
-32 KiB including the data URL) with the conversation. Anyone with access to
-that history may see it, including after reload. Enlarging the thumbnail uses
-the saved preview. The model receives only the short report as tool text.
-Use synthetic examples in steps and fixtures, and keep sensitive data out
-of screenshots.
-
-Omit `sampleResponses` for standalone artifacts. An empty array simulates
+Use 320–1600 by 320–1200 CSS pixels. Check spacing, clipping, legibility, empty
+states, validation and confirmation dialogs. Steps support click, fill,
+select, scroll, waitFor and synthetic Enter, Space or Escape. Each call starts
+fresh. Omit `sampleResponses` for standalone artifacts. An empty array simulates
 denied identity. A non-empty array provides a synthetic viewer and up to eight
 mock GraphQL response bodies in request order for the kit's `fetch` calls.
-No real IMP session is handed
-to the frame. Use a separate live test to verify real identity, permissions,
-persistence, and network integrations.
+
+Canvas approximates the layout. External resources are blocked, and native
+controls, focus, scrolling, animation and some CSS may look different.
+Verify keyboard navigation, hover, real permissions, persistence and live
+integrations separately in a real session.
 
 ## Development
 
-- Run `npm run preview:artifacts` to build the three examples in a new
-  temporary directory, exercise the screenshot renderer and save the captures
-  and thumbnails. Set `EXULU_ARTIFACT_BROWSER=firefox` to check Firefox alone.
+- Run `npm run preview:artifacts` to build the sample HTML files and
+  `scenarios.json` in a temporary directory. Each scenario is an input to
+  `captureArtifact` in the frontend's `lib/sidekick/artifact-capture.ts`.
 - Edit the skill source under `src/skills/bundled/imp-artifact-apps`. Run
   `npm run generate:bundled-skills` after any change. The bundle sync test
   checks the committed output.

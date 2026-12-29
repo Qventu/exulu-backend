@@ -44,12 +44,13 @@ describe("buildSidekickAgent", () => {
     expect(buildSidekickAgent(withUploads).feedback).toBe(true);
   });
 
-  it("only gives the built-in Sidekick a screenshot tool when it has a sandbox", () => {
+  it("only gives the built-in Sidekick a screenshot tool when it has a sandbox and a connected renderer", () => {
     const agent = buildSidekickAgent(withUploads);
-    const deps = { sessionDir: "/session" };
+    const deps = { sessionDir: "/session", renderArtifact: jest.fn() };
     const preview = (tool: { id: string }) => tool.id === "sidekick_artifact_screenshot";
     expect(collectSidekickTools(agent, deps).find(preview)).toMatchObject({ needsApproval: false });
-    expect(collectSidekickTools(agent, {}).some(preview)).toBe(false);
+    expect(collectSidekickTools(agent, { sessionDir: deps.sessionDir }).some(preview)).toBe(false);
+    expect(collectSidekickTools(agent, { renderArtifact: deps.renderArtifact }).some(preview)).toBe(false);
     expect(collectSidekickTools({ ...agent, id: "another" }, deps).some(preview)).toBe(false);
     expect(agent.instructions).toContain("built-in UX skill");
   });

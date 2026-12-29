@@ -154,7 +154,6 @@
     "papaparse": "^5.5.2",
     "pg": "^8.16.3",
     "pgvector": "^0.2.0",
-    "playwright-core": "1.65.2",
     "redis": "^4.7.0",
     "reflect-metadata": "^0.2.2",
     "safe-regex": "^2.1.1",

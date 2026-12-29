@@ -5,9 +5,9 @@ import { findLiteLLMModel } from "@SRC/exulu/litellm/catalog";
 import { ExuluTool } from "@SRC/exulu/tool";
 import { stashToolImage } from "@SRC/exulu/tool-image-attachments";
 import { SCREENSHOT_TOOL_NAME } from "@SRC/skills/artifact-ui";
-import { renderArtifact, screenshotInput } from "./render-artifact";
+import { type RenderArtifact, screenshotInput } from "./render-artifact";
 
-export const createArtifactScreenshotTool = (sessionDir: string) =>
+export const createArtifactScreenshotTool = (sessionDir: string, renderArtifact: RenderArtifact) =>
   new ExuluTool({
     id: SCREENSHOT_TOOL_NAME,
     name: SCREENSHOT_TOOL_NAME,
@@ -16,7 +16,7 @@ export const createArtifactScreenshotTool = (sessionDir: string) =>
     needsApproval: false,
     config: [],
     description:
-      "Visually review one HTML artifact from this session. Each call opens a fresh offline frame with no login. " +
+      "Visually review one HTML artifact from this session. Each call renders an approximate canvas image in a fresh sandbox in the open IMP tab. No login. " +
       "Set width and height in pixels, optionally replay CSS-targeted steps in order, then inspect the attached image. " +
       "A thumbnail stays in the chat. Use sample input only. Never include secrets. Use a fixture for states requiring live data.",
     inputSchema: screenshotInput,
@@ -55,9 +55,9 @@ export const createArtifactScreenshotTool = (sessionDir: string) =>
       return {
         attached: true,
         thumbnail: shot.thumbnail,
-        width: shot.width,
-        height: shot.height,
-        browser: shot.browser,
+        width: parsed.data.width ?? 1200,
+        height: parsed.data.height ?? 800,
+        renderer: "canvas",
         result:
           shot.result + " Inspect the image that follows. If missing, visual review is incomplete.",
       };

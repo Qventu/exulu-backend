@@ -6,18 +6,14 @@ import { clearImageStash, imageAttachmentGuard } from "@SRC/exulu/tool-image-att
 import { findLiteLLMModel } from "@SRC/exulu/litellm/catalog";
 import { SCREENSHOT_TOOL_NAME, artifactUiPrompt } from "@SRC/skills/artifact-ui";
 import { createArtifactScreenshotTool } from "./artifact-screenshot-tool";
-import { renderArtifact, screenshotInput } from "./render-artifact";
+import { screenshotInput } from "./render-artifact";
 
 jest.mock("@SRC/exulu/litellm/catalog", () => ({ findLiteLLMModel: jest.fn() }));
-jest.mock("./render-artifact", () => ({
-  ...jest.requireActual("./render-artifact"),
-  renderArtifact: jest.fn(),
-}));
 
 let dir: string;
-const shot = renderArtifact as jest.Mock;
+const shot = jest.fn();
 const execute = (args = {}) =>
-  (createArtifactScreenshotTool(dir).tool.execute as any)(
+  (createArtifactScreenshotTool(dir, shot).tool.execute as any)(
     { sessionID: "s1", model: "vision", filename: "report.html", ...args },
     { toolCallId: "c1" },
   );
@@ -48,7 +44,7 @@ it("returns a chat thumbnail and attaches the full image only to the same sessio
     thumbnail: "data:image/jpeg;base64,/9j/AAAA",
     width: 390,
     height: 800,
-    browser: "firefox",
+    renderer: "canvas",
   };
   shot.mockResolvedValueOnce({ image, result: "Preview.", ...preview });
   const steps = [{ action: "click", selector: "#open" }];

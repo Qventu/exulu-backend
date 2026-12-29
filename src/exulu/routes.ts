@@ -63,7 +63,7 @@ import { getEnabledTools } from "@SRC/utils/enabled-tools.ts";
 export const REQUEST_SIZE_LIMIT = "50mb";
 import JSZip from "jszip";
 import { seedBundledSkills } from "../skills/bundled.ts";
-import { createIdGenerator,
+import { createIdGenerator, pipeUIMessageStreamToResponse,
   type UIMessage } from "ai";
 import type { Project } from "@EXULU_TYPES/models/project";
 import cookieParser from "cookie-parser";
@@ -232,6 +232,7 @@ import { refreshSessionSkills } from "@EE/invoke-skills/create-sandbox";
 import type { ExuluSkill } from "@EXULU_TYPES/skill.ts";
 import { handleOauthCallback } from "./auth/callback-handler.ts";
 import { handleCredentialSubmit } from "./auth/submit-handler.ts";
+import { openArtifactReviews, submitArtifactReview } from "@EE/sidekick/render-artifact";
 import { handleSidekickSecret } from "@EE/sidekick/secret-store";
 import { handleSecretBodyParseError } from "./secret-body-errors";
 import { handleConnectorList, handleConnectorReviewList } from "@EE/connectors/list-handler";
@@ -543,6 +544,17 @@ export const createExpressRoutes = async (
   // Stores an API key typed into the Sidekick's secure card (sidekick_request_secret).
   // The key never passes through the model; the handler logs nothing from the body.
   app.post("/sidekick/secret", handleSidekickSecret);
+
+  // Only the tab holding the turn’s one-time request can answer a pending capture.
+  app.post("/sidekick/artifacts/capture/:id", async (req: Request, res: Response) => {
+    const { user } = await requestValidators.authenticate(req);
+    if (!user?.id || isPublicSurface(req)) {
+      res.sendStatus(401);
+      return;
+    }
+    const accepted = submitArtifactReview(user.id, req.get("session") ?? "", String(req.params.id), req.body);
+    res.sendStatus(accepted ? 204 : 404);
+  });
 
   // Lists the caller's stored tool credentials — metadata only, values are
   // never returned. Backs the /settings Connections section.
@@ -1073,6 +1085,14 @@ export const createExpressRoutes = async (
         const turnStartedAt = Date.now();
         // Once per turn. A failure here must never fail the turn: fall back to off.
         const optimization: ResolvedOptimization = await resolveOptimizationForAgent(agent);
+        // Only a signed-in, authorized Sidekick tab can receive a capture.
+        let reviews: ReturnType<typeof openArtifactReviews> | undefined;
+        if (isSidekickAgentId(agent.id) && user?.id && typeof headers.session === "string" &&
+            headers.session && req.body.artifactCapture === "canvas-v1" && !res.destroyed) {
+          const disconnect = new AbortController();
+          res.once("close", () => disconnect.abort());
+          reviews = openArtifactReviews(req, user.id, headers.session, disconnect.signal);
+        }
         let result: Awaited<ReturnType<typeof generateStream>>;
         try {
           const catalogEntry = await findLiteLLMModel(resolvedModelId);
@@ -1163,7 +1183,7 @@ export const createExpressRoutes = async (
           },
         });
 
-        result.stream.pipeUIMessageStreamToResponse<ChatUIMessage>(res, {
+        const streamOptions: Parameters<typeof result.stream.pipeUIMessageStreamToResponse<ChatUIMessage>>[1] = {
           // The turn must still be saved when the viewer leaves mid-answer —
           // onFinish below is driven by the response writer, which a departed
           // client stalls forever. This drains a server-side tee instead, so
@@ -1347,9 +1367,16 @@ export const createExpressRoutes = async (
               });
             }
           },
-        });
-        // Returns a response that can be used by the "useChat" hook
-        // on the client side from the vercel "ai" SDK.
+        };
+        if (reviews) {
+          void pipeUIMessageStreamToResponse({
+            response: res,
+            stream: result.stream.toUIMessageStream<ChatUIMessage>(streamOptions).pipeThrough(reviews),
+            consumeSseStream: streamOptions.consumeSseStream,
+          });
+        } else {
+          result.stream.pipeUIMessageStreamToResponse<ChatUIMessage>(res, streamOptions);
+        }
 
         return;
       } else {
