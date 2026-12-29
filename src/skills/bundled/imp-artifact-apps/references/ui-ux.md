@@ -117,8 +117,14 @@ For example, replay the following on a built copy of the invoice example.
 {"filename":"invoices.html","width":390,"height":844,"steps":[{"action":"fill","selector":"#search","value":"Harbour"},{"action":"click","selector":"#list button"},{"action":"click","selector":"#approve"}]}
 ```
 
-Each capture starts fresh, without network or viewer credentials. Replay the
-whole sequence. For connected apps pass `sampleResponses` with synthetic
+Each capture starts fresh in the open IMP tab. Replay the whole sequence.
+The sandbox blocks external resources and receives no viewer credentials.
+Use canvas previews to check layout and visible state. Native controls,
+scrolling and some CSS can differ. The steps simulate clicks, form changes
+and Enter, Space or Escape. Check focus, hover and keyboard navigation
+separately. Never claim a visual check when no image arrived.
+
+For connected apps pass `sampleResponses` with synthetic
 GraphQL response bodies as JSON strings in request order. For example
 `["{\"data\":{\"orders_itemsPagination\":{\"items\":[],\"pageInfo\":{\"itemCount\":0}}}}"]`
 simulates an empty orders list. Use `[]` for signed out. Omit the field for

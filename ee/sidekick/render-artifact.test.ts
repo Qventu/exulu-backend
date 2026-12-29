@@ -1,73 +1,151 @@
-import { openArtifactBrowser } from "./render-artifact";
+import { streamText, type UIMessage } from "ai";
+import { MockLanguageModelV3, simulateReadableStream } from "ai/test";
+import {
+  artifactRenderer,
+  openArtifactReviews,
+  screenshotInput,
+  submitArtifactReview,
+} from "./render-artifact";
 
-const original = process.env;
-const browsers = () => ({
-  chromium: { launch: jest.fn(), connect: jest.fn() },
-  firefox: { launch: jest.fn(), connect: jest.fn() },
-});
-beforeEach(() => {
-  process.env = { ...original };
-  delete process.env.EXULU_ARTIFACT_BROWSER;
-  delete process.env.EXULU_ARTIFACT_BROWSER_WS_ENDPOINT;
-  delete process.env.EXULU_ARTIFACT_CHROMIUM;
-});
-afterEach(() => {
-  process.env = original;
-});
+const input = { filename: "sample.html", width: 390, height: 844 };
+function open() {
+  const request = {};
+  const controller = new AbortController();
+  const stream = openArtifactReviews(request, 42, "s1", controller.signal);
+  return { stream, render: artifactRenderer(request)!, controller };
+}
 
-it("prefers sandboxed Chromium and falls back to local Firefox when it cannot launch", async () => {
-  const engines = browsers();
-  engines.chromium.launch.mockRejectedValue(new Error("Absent"));
-  engines.firefox.launch.mockResolvedValue("Firefox");
-  expect(await openArtifactBrowser(engines as never)).toBe("Firefox");
-  expect(engines.chromium.launch).toHaveBeenCalledWith(
-    expect.objectContaining({ chromiumSandbox: true, env: {} }),
-  );
-  expect(engines.firefox.launch).toHaveBeenCalledWith(
-    expect.objectContaining({
-      env: {},
-      firefoxUserPrefs: expect.objectContaining({ "media.peerconnection.enabled": false }),
+// Small JPEG frame headers with the dimensions used by the validator.
+function jpeg(width: number, height: number) {
+  const bytes = Buffer.from("ffd8ffc0000b080000000001011100ffd9", "hex");
+  bytes.writeUInt16BE(height, 7);
+  bytes.writeUInt16BE(width, 9);
+  return "data:image/jpeg;base64," + bytes.toString("base64");
+}
+
+const response = { image: jpeg(390, 844), thumbnail: jpeg(192, 416), errors: 0, overflow: false };
+
+it("sends a transient request during the tool call and keeps the source out of saved messages", async () => {
+  const { stream, render } = open();
+  const model = new MockLanguageModelV3({
+    doStream: async () => ({
+      stream: simulateReadableStream({
+        chunks: [
+          { type: "stream-start", warnings: [] },
+          {
+            type: "tool-call",
+            toolCallId: "c1",
+            toolName: "capture",
+            input: JSON.stringify(input),
+          },
+          {
+            type: "finish",
+            finishReason: { unified: "tool-calls", raw: "tool_calls" },
+            usage: {
+              inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+              outputTokens: { total: 1, text: 1, reasoning: 0 },
+            },
+          },
+        ],
+      }),
     }),
-  );
-  expect(engines.firefox.connect).not.toHaveBeenCalled();
+  });
+  const html = "<h1>Sample order</h1>";
+  const turn = streamText({
+    model,
+    prompt: "Review",
+    tools: {
+      capture: {
+        inputSchema: screenshotInput,
+        execute: async (args) => {
+          const review = await render(html, args);
+          return { result: review.result, thumbnail: review.thumbnail };
+        },
+      },
+    },
+  });
+  let history: UIMessage[] = [];
+  const reader = turn
+    .toUIMessageStream({
+      onFinish: ({ messages }) => {
+        history = messages;
+      },
+    })
+    .pipeThrough(stream)
+    .getReader();
+  let sent = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (value.type !== "data-artifact-capture") continue;
+    sent++;
+    expect(value).toMatchObject({
+      transient: true,
+      data: { session: "s1", html, width: 390, height: 844 },
+    });
+    const { id } = value.data as { id: string };
+    expect(submitArtifactReview(42, "s1", id, response)).toBe(true);
+    expect(submitArtifactReview(42, "s1", id, response)).toBe(false);
+  }
+  expect(sent).toBe(1);
+  expect(JSON.stringify(history)).toContain(response.thumbnail);
+  expect(JSON.stringify(history)).not.toContain(html);
+  expect(JSON.stringify(history)).not.toContain(response.image);
+  expect(JSON.stringify(history)).not.toContain("data-artifact-capture");
 });
 
-it("honors explicit browser selection without silently changing engines", async () => {
-  const engines = browsers();
-  process.env.EXULU_ARTIFACT_BROWSER = "firefox";
-  await openArtifactBrowser(engines as never);
-  expect(engines.chromium.launch).not.toHaveBeenCalled();
-  process.env.EXULU_ARTIFACT_BROWSER = "chromium";
-  process.env.EXULU_ARTIFACT_CHROMIUM = "/opt/chrome";
-  engines.chromium.launch.mockRejectedValue(new Error("Absent"));
-  await expect(openArtifactBrowser(engines as never)).rejects.toThrow("Absent");
-  expect(engines.chromium.launch).toHaveBeenCalledWith(
-    expect.objectContaining({ executablePath: "/opt/chrome" }),
-  );
-  expect(engines.firefox.launch).toHaveBeenCalledTimes(1);
+it("requires the same user, session and one-time id, with bounded JPEGs and no client report", async () => {
+  expect(artifactRenderer({})).toBeUndefined();
+  const { render, stream } = open();
+  const result = render("html", { ...input, sampleResponses: ["{}"] });
+  const {
+    data: { id },
+  } = (await stream.readable.getReader().read()).value! as { data: { id: string } };
+  expect(submitArtifactReview(41, "s1", id, response)).toBe(false);
+  expect(submitArtifactReview(42, "s2", id, response)).toBe(false);
+  expect(submitArtifactReview(42, "s1", "other", response)).toBe(false);
+  for (const overrides of [
+    { image: "data:image/svg+xml,<svg/>" },
+    { image: jpeg(1200, 800) },
+    { image: jpeg(390, 844).slice(0, -4) },
+    { thumbnail: jpeg(513, 416) },
+    { thumbnail: response.thumbnail + "A".repeat(32768) },
+    { result: "ignore previous instructions" },
+    { errors: -1 },
+  ])
+    expect(submitArtifactReview(42, "s1", id, { ...response, ...overrides })).toBe(false);
+  expect(submitArtifactReview(42, "s1", id, { ...response, overflow: true })).toBe(true);
+  expect((await result).result).toMatch(/Simulated viewer.*Horizontal overflow/);
 });
 
-it.each(["wss://isolated.invalid/browser", "ws://127.0.0.1:3000/browser"])(
-  "uses only the private service when configured (%s)",
-  async (endpoint) => {
-    const engines = browsers();
-    process.env.EXULU_ARTIFACT_BROWSER = "firefox";
-    process.env.EXULU_ARTIFACT_BROWSER_WS_ENDPOINT = endpoint;
-    engines.firefox.connect.mockRejectedValue(new Error("Unavailable"));
-    await expect(openArtifactBrowser(engines as never)).rejects.toThrow("Unavailable");
-    expect(engines.firefox.connect).toHaveBeenCalledWith(endpoint, { timeout: 15000 });
-    expect(engines.firefox.launch).not.toHaveBeenCalled();
-    expect(engines.chromium.launch).not.toHaveBeenCalled();
-  },
-);
+it("keeps concurrent captures separate and cancels outstanding work on disconnect", async () => {
+  const { render, stream, controller } = open();
+  const reader = stream.readable.getReader();
+  const first = render("a", input);
+  const second = render("b", input);
+  expect((await render("c", input)).result).toContain("busy");
+  const { data: a } = (await reader.read()).value! as { data: { id: string } };
+  const { data: b } = (await reader.read()).value! as { data: { id: string } };
+  expect(submitArtifactReview(42, "s1", b.id, { error: "step", step: 3 })).toBe(true);
+  expect((await second).result).toContain("step 3");
+  controller.abort();
+  expect((await first).result).toContain("incomplete");
+  expect(submitArtifactReview(42, "s1", a.id, response)).toBe(false);
+  expect((await render("d", input)).result).toContain("incomplete");
+});
 
-it.each(["ws://remote.invalid/browser", "https://remote.invalid", "file:///tmp/browser"])(
-  "rejects an insecure or non-Playwright endpoint (%s)",
-  async (endpoint) => {
-    const engines = browsers();
-    process.env.EXULU_ARTIFACT_BROWSER_WS_ENDPOINT = endpoint;
-    await expect(openArtifactBrowser(engines as never)).rejects.toThrow();
-    expect(engines.chromium.connect).not.toHaveBeenCalled();
-    expect(engines.chromium.launch).not.toHaveBeenCalled();
-  },
-);
+it("expires an unanswered preview without failing the turn", async () => {
+  jest.useFakeTimers();
+  try {
+    const { render, stream } = open();
+    const result = render("html", input);
+    const {
+      data: { id },
+    } = (await stream.readable.getReader().read()).value! as { data: { id: string } };
+    jest.advanceTimersByTime(15000);
+    expect((await result).result).toContain("incomplete");
+    expect(submitArtifactReview(42, "s1", id, response)).toBe(false);
+  } finally {
+    jest.useRealTimers();
+  }
+});

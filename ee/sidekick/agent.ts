@@ -14,6 +14,7 @@ import { fileUploadsConfigured } from "@SRC/utils/file-uploads-configured";
 import { isSidekickAgentId, SIDEKICK_AGENT_ID } from "./access";
 import type { SidekickContext } from "./agent-changes";
 import { createSidekickAgentTools } from "./agent-tools";
+import type { RenderArtifact } from "./render-artifact";
 import { createArtifactScreenshotTool } from "./artifact-screenshot-tool";
 import { createSidekickEvalRunTool } from "./eval-run-tool";
 import { createSidekickEvalSetTool } from "./eval-set-tool";
@@ -140,13 +141,22 @@ export const buildSidekickAgent = (config: ExuluConfig, settings?: ResolvedSidek
 /** The Sidekick's own tools for this turn; [] for every other agent. */
 export const collectSidekickTools = (
   agent: ExuluAgent | undefined,
-  deps: { approvedTools?: string[]; context?: SidekickContext; user?: User; config?: ExuluConfig; sessionDir?: string },
+  deps: {
+    approvedTools?: string[];
+    context?: SidekickContext;
+    user?: User;
+    config?: ExuluConfig;
+    sessionDir?: string;
+    renderArtifact?: RenderArtifact;
+  },
 ): ExuluTool[] => {
   if (!isSidekickAgentId(agent?.id)) return [];
   return [
     createSidekickReadTool(),
     createSidekickPlaybookTool(),
-    ...(deps.sessionDir ? [createArtifactScreenshotTool(deps.sessionDir)] : []),
+    ...(deps.sessionDir && deps.renderArtifact
+      ? [createArtifactScreenshotTool(deps.sessionDir, deps.renderArtifact)]
+      : []),
     ...createSidekickAgentTools({ approvedTools: deps.approvedTools, context: deps.context }),
     createSidekickEvalSetTool(),
     createSidekickEvalRunTool(),

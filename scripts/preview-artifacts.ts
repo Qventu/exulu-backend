@@ -1,10 +1,10 @@
-// Exercise the exact builder and capture path used in IMP without an instance or live data.
+// Build sample artifacts and validated browser capture scenarios without live data.
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { renderArtifact, screenshotInput } from "../ee/sidekick/render-artifact";
+import { screenshotInput } from "../ee/sidekick/render-artifact";
 
 const kit = resolve("src/skills/bundled/imp-artifact-apps");
 const out = mkdtempSync(join(tmpdir(), "imp-artifact-examples-"));
@@ -21,24 +21,12 @@ function build(name: string, input: string) {
   return html;
 }
 
-async function check(name: string, html: string, options: Record<string, unknown> = {}) {
-  const shot = await renderArtifact(
-    html,
-    screenshotInput.parse({ filename: name + ".html", ...options }),
-  );
-  assert(shot.image, name + " " + shot.result);
-  assert(
-    shot.thumbnail?.startsWith("data:image/jpeg;base64,/9j/") && shot.thumbnail.length <= 32768,
-  );
-  if (process.env.EXULU_ARTIFACT_BROWSER && process.env.EXULU_ARTIFACT_BROWSER !== "auto")
-    assert.equal(shot.browser, process.env.EXULU_ARTIFACT_BROWSER);
-  assert.match(shot.result, /, 0 script errors/);
-  writeFileSync(join(out, name + ".jpg"), shot.image);
-  writeFileSync(
-    join(out, name + "-thumbnail.jpg"),
-    Buffer.from(shot.thumbnail.split(",")[1]!, "base64"),
-  );
-  console.log(name, shot.browser, shot.result);
+// Save the same inputs the live tab receives. They can be replayed with
+// captureArtifact from the frontend without a session or live credentials.
+const scenarios: Record<string, unknown> = {};
+function check(name: string, html: string, options: Record<string, unknown> = {}) {
+  const request = screenshotInput.parse({ filename: name + ".html", ...options });
+  scenarios[name] = { width: 1200, height: 800, settleMs: 100, steps: [], ...request, html };
 }
 
 const mobile = { width: 390, height: 844 };
@@ -48,33 +36,33 @@ const fill = (selector: string, value: string) => ({ action: "fill", selector, v
 
 for (const name of ["invoices", "walk", "print"]) {
   const html = build(name, readFileSync(join(kit, "examples", name + ".html"), "utf8"));
-  await check(name, html, { width: 1120, height: 800 });
+  check(name, html, { width: 1120, height: 800 });
   if (name === "invoices") {
     const open = [
       fill("#search", "Harbour"),
       click("#list button"),
       click("#approve"),
-      visible("dialog [value=cancel]:focus"),
+      visible("dialog [value=cancel]"),
     ];
-    await check("confirm", html, { ...mobile, steps: open });
-    await check("cancel", html, {
+    check("confirm", html, { ...mobile, steps: open });
+    check("cancel", html, {
       steps: [
         ...open,
         { action: "press", selector: "[value=cancel]", value: "Escape" },
-        visible("#approve:focus"),
+        visible("body:not(:has(dialog[open])) #approve"),
       ],
     });
-    await check("approved", html, {
+    check("approved", html, {
       ...mobile,
       steps: [...open, click("[value=proceed]"), visible("#status:not(:empty)")],
     });
-    await check("no-results", html, {
+    check("no-results", html, {
       ...mobile,
       width: 320,
       steps: [fill("#search", "xyz"), visible("#clear")],
     });
   } else if (name === "walk") {
-    await check("quarry", html, {
+    check("quarry", html, {
       ...mobile,
       steps: [
         click("nav button:nth-child(2)"),
@@ -82,11 +70,11 @@ for (const name of ["invoices", "walk", "print"]) {
       ],
     });
   } else {
-    await check("invalid", html, {
+    check("invalid", html, {
       ...mobile,
       steps: [fill("#quantity", "1"), visible("[aria-invalid=true]")],
     });
-    await check("quote", html, {
+    check("quote", html, {
       ...mobile,
       width: 320,
       steps: [
@@ -110,13 +98,16 @@ const record = { id: "1", name: "Sample order", createdAt: "2026-12-01" };
 const success = JSON.stringify({
   data: { orders_itemsPagination: { pageInfo: { itemCount: 1 }, items: [record] } },
 });
-await check("retry", connected, {
+check("retry", connected, {
   ...mobile,
   sampleResponses: ['{"errors":[{"message":"Try again"}]}', success],
   steps: [click("#main button"), visible("tbody td:first-child")],
 });
-await check("signed-out", connected, {
+check("signed-out", connected, {
   ...mobile,
   sampleResponses: [],
   steps: [visible("#main [role=alert]")],
 });
+
+writeFileSync(join(out, "scenarios.json"), JSON.stringify(scenarios));
+console.log("Prepared", Object.keys(scenarios).length, "canvas review scenarios.");

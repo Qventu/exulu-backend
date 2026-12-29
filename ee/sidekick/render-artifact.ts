@@ -1,4 +1,5 @@
-import type { Browser, Page } from "playwright-core";
+import { randomUUID } from "node:crypto";
+import type { UIMessageChunk } from "ai";
 import { z } from "zod";
 
 export const screenshotInput = z.object({
@@ -13,7 +14,7 @@ export const screenshotInput = z.object({
   steps: z
     .array(
       z.object({
-        action: z.enum(["click", "fill", "select", "press", "hover", "scroll", "waitFor"]),
+        action: z.enum(["click", "fill", "select", "press", "scroll", "waitFor"]),
         selector: z
           .string()
           .trim()
@@ -25,7 +26,9 @@ export const screenshotInput = z.object({
           .string()
           .max(400)
           .optional()
-          .describe("Text to fill, option value to select or a key to press."),
+          .describe(
+            "Text to fill, option value to select or Enter, Space or Escape for a synthetic key press.",
+          ),
       }),
     )
     .max(16)
@@ -47,235 +50,171 @@ export const screenshotInput = z.object({
 });
 
 type ScreenshotRequest = z.infer<typeof screenshotInput>;
-let active = 0;
+type Review = {
+  result: string;
+  image?: Buffer;
+  thumbnail?: string;
+};
+export type RenderArtifact = (html: string, input: ScreenshotRequest) => Promise<Review>;
 
-// Configuration is operator-only. Never accept a browser address or binary
-// from the tool call. A configured remote service is the only allowed target.
-export async function openArtifactBrowser(
-  engines: Pick<typeof import("playwright-core"), "chromium" | "firefox">,
-) {
-  const choice = process.env.EXULU_ARTIFACT_BROWSER || "auto";
-  if (!["auto", "chromium", "firefox"].includes(choice)) throw new Error("Invalid browser");
-  const endpoint = process.env.EXULU_ARTIFACT_BROWSER_WS_ENDPOINT;
-  const timeout = 15000;
-  if (endpoint) {
-    const url = new URL(endpoint);
-    const local = ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
-    if (url.protocol !== "wss:" && !(local && url.protocol === "ws:")) {
-      throw new Error("Insecure browser service");
+// Only a streaming Sidekick turn can supply a renderer. Never take a URL,
+// filename, tool id or model-facing text from the callback.
+const renderers = new WeakMap<object, RenderArtifact>();
+export const artifactRenderer = (request?: object) => request && renderers.get(request);
+
+const jpeg = (limit: number) =>
+  z
+    .string()
+    .max(limit)
+    .regex(/^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]+={0,2}$/);
+const reply = z.union([
+  z
+    .object({
+      image: jpeg(5_000_023),
+      thumbnail: jpeg(32768),
+      overflow: z.boolean(),
+      errors: z.number().int().min(0).max(999),
+    })
+    .strict(),
+  z
+    .object({
+      error: z.enum(["unsupported", "timeout", "step", "large"]),
+      step: z.number().int().min(1).max(16).optional(),
+    })
+    .strict(),
+]);
+
+// Canvas encodes a baseline or progressive JPEG. Bound the encoded dimensions
+// as well as payload size before forwarding bytes supplied by a client.
+function jpegSize(url: string) {
+  const bytes = Buffer.from(url.slice("data:image/jpeg;base64,".length), "base64");
+  if (bytes.at(-2) !== 0xff || bytes.at(-1) !== 0xd9) return;
+  for (let i = 2; i + 9 < bytes.length && bytes[i] === 0xff; ) {
+    const marker = bytes[i + 1];
+    const length = bytes.readUInt16BE(i + 2);
+    if (length < 2 || i + 2 + length > bytes.length || marker === 0xda) return;
+    if (marker === 0xc0 || marker === 0xc2) {
+      if (length < 11 || bytes[i + 4] !== 8) return;
+      return { bytes, height: bytes.readUInt16BE(i + 5), width: bytes.readUInt16BE(i + 7) };
     }
-    return engines[choice === "firefox" ? "firefox" : "chromium"].connect(endpoint, { timeout });
+    i += 2 + length;
   }
-  if (choice !== "firefox") {
-    try {
-      return await engines.chromium.launch({
-        headless: true,
-        chromiumSandbox: true,
-        executablePath: process.env.EXULU_ARTIFACT_CHROMIUM || undefined,
-        timeout,
-        env: {},
-        args: [
-          "--host-resolver-rules=MAP * ~NOTFOUND",
-          "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-        ],
-      });
-    } catch (error) {
-      if (choice !== "auto") throw error;
-    }
-  }
-  return engines.firefox.launch({
-    headless: true,
-    timeout,
-    env: {},
-    firefoxUserPrefs: {
-      "media.peerconnection.enabled": false,
-      "network.dns.disablePrefetch": true,
-      "network.prefetch-next": false,
-      "network.http.speculative-parallel-limit": 0,
-    },
-  });
+  return undefined;
 }
 
-// Downsample the exact captured pixels in the trusted parent, outside the
-// artifact's opaque origin. Cap the entire data URL saved to chat at 32 KiB.
-async function thumbnailForChat(page: Page, jpeg: Buffer) {
-  return page.evaluate(
-    async (data) => {
-      // The backend TS project has no DOM lib. This runs inside the browser.
-      const { Image, document } = globalThis as any;
-      const image = new Image();
-      image.src = data;
-      await image.decode();
-      const canvas = document.createElement("canvas");
-      for (const edge of [512, 360, 240, 160]) {
-        const ratio = Math.min(1, edge / Math.max(image.width, image.height));
-        canvas.width = Math.round(image.width * ratio);
-        canvas.height = Math.round(image.height * ratio);
-        canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
-        const url: string = canvas.toDataURL("image/jpeg", 0.8);
-        if (url.startsWith("data:image/jpeg;base64,") && url.length <= 32768) return url;
-      }
-      return undefined;
-    },
-    "data:image/jpeg;base64," + jpeg.toString("base64"),
-  );
+const pending = new Map<
+  string,
+  {
+    userId: number;
+    session: string;
+    accept: (response: z.infer<typeof reply>) => boolean;
+  }
+>();
+
+export function submitArtifactReview(userId: number, session: string, id: string, body: unknown) {
+  const task = pending.get(id);
+  if (!task || task.userId !== userId || task.session !== session) return false;
+  const parsed = reply.safeParse(body);
+  return parsed.success && task.accept(parsed.data);
 }
 
-// The browser receives strings only. No file:// access, grant, persistent
-// profile, external URL, network downloads or caller-supplied browser code.
-async function capture(browser: Browser, html: string, input: ScreenshotRequest) {
-  const { width = 1200, height = 800, steps = [], settleMs = 100 } = input;
-  const context = await browser.newContext({
-    viewport: { width, height },
-    offline: true,
-    serviceWorkers: "block",
-    acceptDownloads: false,
-    reducedMotion: "reduce",
-  });
-  context.setDefaultTimeout(2500);
-  const responses = input.sampleResponses?.slice();
-  const simulate = !!responses?.length;
-  await context.route("**/*", (route) => route.abort());
-  const page = await context.newPage();
-  // Firefox rejects offline requests before Playwright can fulfill a route.
-  // Answer the kit's fetch in the child before it reaches the network stack.
-  // Playwright passes the fixture as data, outside the artifact HTML.
-  if (responses?.length) {
-    await page.addInitScript((fixtures) => {
-      const child = globalThis as unknown as {
-        location: { href: string };
-        fetch: (...args: ConstructorParameters<typeof Request>) => Promise<Response>;
-      };
-      if (child.location.href !== "about:srcdoc") return;
-      const original = child.fetch;
-      child.fetch = async (input, init) => {
-        const request = new Request(input, init);
-        if (request.method !== "POST" || request.url !== "https://preview.invalid/graphql")
-          return original(request);
-        return new Response(
-          fixtures.shift() ?? '{"errors":[{"message":"No sample response remaining"}]}',
-          {
-            headers: { "content-type": "application/json" },
-          },
-        );
-      };
-    }, responses);
+const unavailable = {
+  result: "No preview received from the IMP tab. Visual review is incomplete.",
+};
+
+function decodeReview(data: z.infer<typeof reply>, input: ScreenshotRequest): Review | undefined {
+  if ("error" in data) {
+    const results = {
+      step: `Preview stopped at step ${data.step ?? "?"}. Check the selector, visibility and value.`,
+      large: "Try a smaller viewport for this preview.",
+      timeout: unavailable.result,
+      unsupported: "The IMP tab could not render this artifact. Visual review is incomplete.",
+    };
+    return { result: results[data.error] };
   }
-  let errors = 0;
-  page.on("pageerror", () => {
-    errors++;
-  });
-  // srcdoc inherits this restrictive policy. Never interpolate artifact text
-  // into the parent, including via an HTML attribute or script string.
-  await page.setContent(`<!doctype html>
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'none'">
-    <style>body{margin:0}iframe{display:block;width:100vw;height:100vh;border:0}</style>
-    <iframe sandbox="allow-scripts allow-forms"></iframe>
-    ${
-      responses
-        ? `<script>
-      function answer(event) {
-        const child = document.querySelector("iframe").contentWindow;
-        if (event.source !== child || event.data?.type !== "exulu:identity:request") return;
-        removeEventListener("message", answer);
-        const channel = new MessageChannel();
-        child.postMessage({type:"exulu:identity:channel",v:1}, "*", [channel.port2]);
-        const reply = () => channel.port1.postMessage(${simulate}
-          ? {type:"exulu:identity:grant",v:1,token:"sample",backendOrigin:"https://preview.invalid",user:{name:"Sample viewer",email:null}}
-          : {type:"exulu:identity:denied",v:1,reason:"Signed out"});
-        channel.port1.onmessage = e => { if(e.data?.type === "exulu:identity:refresh") reply(); };
-        reply();
-      }
-      addEventListener("message", answer);
-    </script>`
-        : ""
-    }`);
-  // The backend TS project intentionally doesn't include the DOM lib.
-  await page.locator("iframe").evaluate(
-    (frame: { srcdoc: string; onload: () => void }, source: string) =>
-      new Promise<void>((resolve) => {
-        frame.onload = () => resolve();
-        frame.srcdoc = source;
-      }),
-    html,
-  );
-  const frame = page.frameLocator("iframe");
-  for (const [index, step] of steps.entries()) {
-    const target = frame.locator("css=" + step.selector);
-    try {
-      switch (step.action) {
-        case "click":
-          await target.click();
-          break;
-        case "fill":
-          await target.fill(step.value ?? "");
-          break;
-        case "select":
-          await target.selectOption(step.value ?? "");
-          break;
-        case "hover":
-          await target.hover();
-          break;
-        case "scroll":
-          await target.scrollIntoViewIfNeeded();
-          break;
-        case "waitFor":
-          await target.waitFor({ state: "visible" });
-          break;
-        case "press":
-          if (
-            !/^(Enter|Escape|Space|Tab|Shift\+Tab|Arrow(Up|Down|Left|Right)|Home|End|Backspace|PageUp|PageDown)$/.test(
-              step.value ?? "",
-            )
-          ) {
-            throw new Error("Unsupported key");
-          }
-          await target.press(step.value!);
-          break;
-      }
-    } catch {
-      return {
-        result: `Preview stopped at step ${index + 1} (${step.action}). Check the selector, visibility and value. Use navigation keys, Enter, Escape or Space for press.`,
-      };
-    }
-  }
-  await page.waitForTimeout(settleMs);
-  const image = await page.screenshot({ type: "jpeg", quality: 87, animations: "disabled" });
-  const thumbnail = await thumbnailForChat(page, image).catch(() => undefined);
-  const state = simulate ? "Simulated viewer and sample responses." : "No viewer identity.";
+  const { width = 1200, height = 800, steps = [], sampleResponses } = input;
+  const image = jpegSize(data.image);
+  const thumb = jpegSize(data.thumbnail);
+  if (
+    !image ||
+    image.width !== width ||
+    image.height !== height ||
+    !thumb ||
+    !thumb.width ||
+    !thumb.height ||
+    Math.max(thumb.width, thumb.height) > 512
+  )
+    return undefined;
+  const state = sampleResponses?.length
+    ? "Simulated viewer with sample data."
+    : "No viewer identity.";
   return {
-    image,
-    thumbnail,
-    width,
-    height,
-    browser: browser.browserType().name(),
-    result: `Offline preview, ${width} × ${height}, ${steps.length} steps, ${errors} script errors. ${state}`,
+    image: image.bytes,
+    thumbnail: data.thumbnail,
+    result:
+      `Approximate canvas preview, ${width} × ${height}. Steps completed: ${steps.length}. Script errors: ${data.errors}. ${state}` +
+      (data.overflow ? " Horizontal overflow detected." : ""),
   };
 }
 
-export async function renderArtifact(html: string, input: ScreenshotRequest) {
-  if (active >= 2) return { result: "Preview is busy. Retry one capture at a time." };
-  active++;
-  let browser: Browser | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    browser = await openArtifactBrowser(await import("playwright-core"));
-    return await Promise.race([
-      capture(browser, html, input),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Preview time limit")), 12000);
-      }),
-    ]);
-  } catch {
-    // Playwright errors can include internal paths, browser logs and page text.
-    return {
-      result: browser
-        ? "Preview timed out or the page failed to render. Check the HTML and simplify the steps."
-        : "Visual review unavailable. Check Playwright Firefox, sandboxed Chromium or the configured browser service.",
-    };
-  } finally {
-    clearTimeout(timer);
-    await browser?.close().catch(() => {});
-    active--;
-  }
+// Insert the request downstream of the SDK's persistence handler. Only the
+// live tab sees it. The tool result itself still follows the normal path.
+export function openArtifactReviews(
+  request: object,
+  userId: number,
+  session: string,
+  signal: AbortSignal,
+) {
+  let active = 0;
+  return new TransformStream<UIMessageChunk, UIMessageChunk>({
+    start(controller) {
+      renderers.set(
+        request,
+        (html, input) =>
+          new Promise<Review>((resolve) => {
+            if (signal.aborted) return resolve(unavailable);
+            if (active >= 2 || pending.size >= 64)
+              return resolve({ result: "Preview is busy. Retry one capture at a time." });
+            const {
+              width = 1200,
+              height = 800,
+              steps = [],
+              settleMs = 100,
+              sampleResponses,
+            } = input;
+            const id = randomUUID();
+            const finish = (review: Review) => {
+              pending.delete(id);
+              active--;
+              clearTimeout(timer);
+              signal.removeEventListener("abort", cancel);
+              resolve(review);
+            };
+            const cancel = () => finish(unavailable);
+            const timer = setTimeout(cancel, 15000);
+            signal.addEventListener("abort", cancel, { once: true });
+            active++;
+            pending.set(id, {
+              userId,
+              session,
+              accept(data) {
+                const review = decodeReview(data, input);
+                if (!review) return false;
+                finish(review);
+                return true;
+              },
+            });
+            try {
+              controller.enqueue({
+                type: "data-artifact-capture",
+                transient: true,
+                data: { id, session, html, width, height, steps, settleMs, sampleResponses },
+              });
+            } catch {
+              cancel();
+            }
+          }),
+      );
+    },
+  });
 }

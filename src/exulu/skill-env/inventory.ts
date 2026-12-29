@@ -47,7 +47,7 @@ export const ENV_CLASSIFICATION: Record<string, "secret" | "runtime"> = {
   NPM_TOKEN: "secret",
   // Found via `rg process\.env\.[A-Z0-9_]+ src ee` (Step 3 of the task brief):
   EXULU_API_KEY: "secret", // auth header for remote LiteLLM client mode (resolve-model.ts)
-  EXULU_ARTIFACT_BROWSER_WS_ENDPOINT: "secret", // grants access to the isolated browser service
+  EXULU_ARTIFACT_BROWSER_WS_ENDPOINT: "secret", // keep legacy service URLs out of sandboxes
   INTERNAL_SECRET: "secret", // compared against an internal-request header (src/auth/auth.ts)
   RECALL_WORKSPACE_VERIFICATION_SECRET: "secret", // verifies inbound Recall webhook signatures
   SMTP_PASSWORD: "secret",
@@ -103,8 +103,6 @@ export const ENV_CLASSIFICATION: Record<string, "secret" | "runtime"> = {
   PORT: "runtime",
   DEBUG: "runtime",
   BACKEND: "runtime",
-  EXULU_ARTIFACT_BROWSER: "runtime",
-  EXULU_ARTIFACT_CHROMIUM: "runtime",
   EXULU_ATTACHMENT_MAX_PAGES: "runtime",
   EXULU_DOCUMENT_CACHE_DAYS: "runtime",
   EXULU_DOCUMENT_MAX_PAGES: "runtime",

@@ -31,6 +31,7 @@ import { createTurnProject } from "@SRC/exulu/turn-project";
 import { createCreateProjectTool } from "./create-project-tool";
 import { createSaveToProjectTool } from "./save-to-project-tool";
 import { collectSkillAuthorTools } from "./skill-author-tools";
+import { artifactRenderer } from "@EE/sidekick/render-artifact";
 import { collectSidekickTools } from "@EE/sidekick/agent";
 import { SCREENSHOT_TOOL_NAME } from "@SRC/skills/artifact-ui";
 import type { SidekickContext } from "@EE/sidekick/agent-changes";
@@ -443,6 +444,7 @@ export const convertExuluToolsToAiSdkTools = async (
   // The Sidekick's own tools (read, playbook, agent create/update); none for any other agent.
   for (const sidekickTool of collectSidekickTools(agent, {
     approvedTools, context: sidekickContext, user, config: exuluConfig, sessionDir: sharedSessionSandbox?.sessionDir,
+    renderArtifact: artifactRenderer(req),
   })) {
     if (!disabled.has(sidekickTool.id)) {
       currentTools.push(sidekickTool);
