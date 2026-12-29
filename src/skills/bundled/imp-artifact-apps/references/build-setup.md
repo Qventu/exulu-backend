@@ -69,5 +69,9 @@ grep -c '<script src=' dist/index.html      # must be 0
 grep -c 'type="module"' dist/index.html     # must be 0
 ```
 
-Tailwind, shadcn and Radix work; keep the bundle in the low megabytes — the
-viewer fetches the whole file on every open.
+For the default controls, keep `<!-- imp-ui -->` in the head before app styles.
+Run `node "$kit/scripts/build-ui.cjs" dist/index.html > app.html` after Vite
+and publish the resulting app.html. If Vite strips comments, insert the marker
+in the final HTML before this step. For an existing library such as shadcn/ui
+or a user-requested alternative, keep its styles instead. Apply the same UX
+checks in `ui-ux.md`. Keep the bundle small since the viewer fetches it on every open.

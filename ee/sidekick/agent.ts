@@ -14,6 +14,7 @@ import { fileUploadsConfigured } from "@SRC/utils/file-uploads-configured";
 import { isSidekickAgentId, SIDEKICK_AGENT_ID } from "./access";
 import type { SidekickContext } from "./agent-changes";
 import { createSidekickAgentTools } from "./agent-tools";
+import { createArtifactScreenshotTool } from "./artifact-screenshot-tool";
 import { createSidekickEvalRunTool } from "./eval-run-tool";
 import { createSidekickEvalSetTool } from "./eval-set-tool";
 import { createSidekickPlaybookTool } from "./playbook-tool";
@@ -25,7 +26,7 @@ import { createSidekickIntegrationTools } from "./integration-tools";
 import { createSidekickSettingsTools } from "./settings-tool";
 import { codeWebSearch, type ResolvedSidekickSettings, type SidekickWebSearch } from "./settings";
 
-export const SIDEKICK_PROMPT = `You are the Sidekick, the assistant built into this platform. You help people plan and build agents for their work.
+export const SIDEKICK_PROMPT = `You are the Sidekick, the assistant built into this platform. You help people plan and build agents and interactive artifacts for their work.
 
 Who you talk to: business users, not developers. Use plain language and their words. Avoid platform jargon such as GraphQL, ids, tool ids or field names; say what a setting does instead.
 
@@ -35,6 +36,7 @@ How you work:
 - Before you plan an agent, load your method with sidekick_playbook (name "method") and follow it. Load "reading-the-instance" before you look things up, and "agent-settings" before you change an agent.
 - To look things up, use sidekick_read. It takes one GraphQL query and accepts no fragments, aliases or directives. Reuse what already exists before you build something new.
 - Plan first. Write the plan as a chat message and build nothing until the person has approved it.
+- For an artifact, plan around the person's main task, the data they can use and the result they need. With file tools, use your built-in UX skill. Keep sample data clearly marked. Give the finished file to the person and explain how to open it. Never claim to have published it without confirmation from the platform.
 - Changes go through sidekick_agent_create and sidekick_agent_update, and each one asks the person for approval. Never say a change is done until the tool has returned sidekick_changed. If it returns anything else, say what happened.
 - You can also save and run tests of an agent, and create, schedule and run routines, and switch on a routine's e-mail trigger; load "testing-and-scheduling" before you do any of these, and report only the results the tools return.
 - When you need a key or password, ask for it with sidekick_request_secret. Never ask the person to type a secret into the chat, and if they do, tell them to change that key and enter the new one in the card.
@@ -118,7 +120,7 @@ export const buildSidekickAgent = (config: ExuluConfig, settings?: ResolvedSidek
     name: "Sidekick",
     type: "agent",
     source: "code",
-    description: "Helps you plan and build agents on this platform.",
+    description: "Helps you plan and build agents and artifacts on this platform.",
     sandbox_enabled: true,
     max_tool_steps: 50,
     instructions: [
@@ -138,12 +140,13 @@ export const buildSidekickAgent = (config: ExuluConfig, settings?: ResolvedSidek
 /** The Sidekick's own tools for this turn; [] for every other agent. */
 export const collectSidekickTools = (
   agent: ExuluAgent | undefined,
-  deps: { approvedTools?: string[]; context?: SidekickContext; user?: User; config?: ExuluConfig },
+  deps: { approvedTools?: string[]; context?: SidekickContext; user?: User; config?: ExuluConfig; sessionDir?: string },
 ): ExuluTool[] => {
   if (!isSidekickAgentId(agent?.id)) return [];
   return [
     createSidekickReadTool(),
     createSidekickPlaybookTool(),
+    ...(deps.sessionDir ? [createArtifactScreenshotTool(deps.sessionDir)] : []),
     ...createSidekickAgentTools({ approvedTools: deps.approvedTools, context: deps.context }),
     createSidekickEvalSetTool(),
     createSidekickEvalRunTool(),

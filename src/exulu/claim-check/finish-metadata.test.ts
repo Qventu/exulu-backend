@@ -13,6 +13,7 @@ import { SESSION_ITEMS_RETRIEVAL_TOOL_NAME } from "@SRC/templates/tools/session-
 import { SESSION_FILE_READ_TOOL_NAME } from "@SRC/templates/tools/session-file-read-tool";
 import { PARSE_DOCUMENT_TOOL_NAME } from "@SRC/templates/tools/parse-document-tool";
 import { VIEW_DOCUMENT_PAGE_TOOL_NAME } from "@SRC/templates/tools/view-document-page-tool";
+import { SCREENSHOT_TOOL_NAME } from "@SRC/skills/artifact-ui";
 import { INTERNET_SEARCH_TOOL_NAME } from "@SRC/templates/tools/perplexity";
 import { sanitizeToolName } from "@SRC/utils/sanitize-tool-name";
 
@@ -454,8 +455,8 @@ describe("claimCheckMetadata", () => {
       ).toEqual({});
     });
 
-    it("derives that one remaining part type from the tool's own exported name literal", () => {
-      expect([...INVISIBLE_EVIDENCE_PART_TYPES]).toEqual([partTypeOf(VIEW_DOCUMENT_PAGE_TOOL_NAME)]);
+    it("treats document pages and artifact screenshots as image-only evidence", () => {
+      expect([...INVISIBLE_EVIDENCE_PART_TYPES]).toEqual([partTypeOf(VIEW_DOCUMENT_PAGE_TOOL_NAME), partTypeOf(SCREENSHOT_TOOL_NAME)]);
     });
 
     // The suppression must not swallow the feature: the turn the check was
@@ -1066,6 +1067,7 @@ describe("recordToolResult", () => {
       sanitizeToolName(SESSION_FILE_READ_TOOL_NAME),
       sanitizeToolName(PARSE_DOCUMENT_TOOL_NAME),
       sanitizeToolName(VIEW_DOCUMENT_PAGE_TOOL_NAME),
+      sanitizeToolName(SCREENSHOT_TOOL_NAME),
       sanitizeToolName(INTERNET_SEARCH_TOOL_NAME),
     ];
     for (const toolName of recorded) {

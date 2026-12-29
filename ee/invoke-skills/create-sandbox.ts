@@ -10,6 +10,8 @@ import { listS3ObjectsByPrefix, getS3ObjectBytes, uploadFile, getPresignedUrl, t
 import { isIgnoredArtifactPath, isActionInputsPath, capArtifacts, needsDownload, appendArtifactsBlock } from './artifact-filter'
 import { getNpmGlobalRoot } from '@SRC/exulu/system-dependencies.ts'
 import { buildSkillEnv } from './skill-env'
+import { ARTIFACT_UI_DIR } from '@SRC/skills/artifact-ui'
+import { BUNDLED_SKILLS } from '@SRC/skills/bundled.generated'
 import { declarationFromBytes, type PinnedSkillActions } from './skill-actions/load'
 import { ACTIONS_FILE } from './skill-actions/schema'
 import { isBinaryDocumentPath, looksBinary, binaryReadHint } from './binary-file-guard'
@@ -266,6 +268,15 @@ interface CachedSandbox {
 }
 
 const sandboxCache = new Map<string, CachedSandbox>()
+
+// Do not allow registry folders to replace the platform instructions on a
+// cold install, version change, or skill reload (including on case-folding disks).
+function registrySkillAllowed({ name }: SkillRef): boolean {
+    const root = name.split('/').find(segment => segment && segment !== '.')
+    if (root && `skills/${root.toLowerCase()}` !== ARTIFACT_UI_DIR) return true
+    console.warn(`[SKILLS] Cannot install "${name}" in a reserved directory.`)
+    return false
+}
 
 /**
  * Downloads a skill version's files into skills/<name>/ and returns the bytes of its
@@ -632,7 +643,7 @@ export async function refreshSessionSkills(
     if (!cached) return { refreshed: 0, sandbox: false }
     const skillsDirectory = join(cached.handle.sessionDir, 'skills')
     let refreshed = 0
-    for (const skill of skills) {
+    for (const skill of skills.filter(registrySkillAllowed)) {
         await removeInstalledSkill(skillsDirectory, skill.name)
         await installSkill(skill, skillsDirectory, config, cached.skillActions)
         cached.installedSkills.set(skill.id, skill.current_version)
@@ -658,7 +669,7 @@ export async function disposeSessionSandbox(sessionId: string): Promise<void> {
 
 export async function createSessionSandbox(
     sessionId: string,
-    skills: SkillRef[],
+    requestedSkills: SkillRef[],
     config: ExuluConfig,
     userId?: number | string,
     /**
@@ -677,6 +688,7 @@ export async function createSessionSandbox(
     } = {},
 ): Promise<SessionSandboxHandle> {
     const cached = sandboxCache.get(sessionId)
+    const skills = requestedSkills.filter(registrySkillAllowed)
     const projectId = opts.projectId ?? null
 
     // After the session restore, so project/ wins over anything else of that name.
@@ -740,6 +752,18 @@ export async function createSessionSandbox(
     // /private/tmp/... and the deny would silently not apply; on Linux a missing path
     // gets a placeholder mount file created in the session dir on the host.
     await ensureRealDirectory(sessionDir, 'skills')
+
+    // The built-in UX skill ships with the backend, including for Sidekick
+    // sessions with no registry skills or S3. Never register its actions.
+    const kit = BUNDLED_SKILLS.find(skill => skill.name === 'imp-artifact-apps')
+    if (kit) {
+        await ensureRealDirectory(sessionDir, ARTIFACT_UI_DIR)
+        for (const [file, data] of Object.entries(kit.files)) {
+            if (file === 'SKILL.md' || file === 'scripts/build-ui.cjs' || /^(assets|references|templates|examples)\//.test(file)) {
+                await writeFileInside(sessionDir, `${ARTIFACT_UI_DIR}/${file}`, Buffer.from(data, 'base64'))
+            }
+        }
+    }
 
     const installedSkills = new Map<string, number>()
     const skillActions = new Map<string, PinnedSkillActions>()

@@ -25,6 +25,7 @@ import { realpathSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { uploadFile } from "@SRC/uppy/index.ts";
 import { createSessionSandbox, type SessionSandboxHandle } from "./create-sandbox";
+import { ARTIFACT_UI_DIR } from "@SRC/skills/artifact-ui";
 
 const upload = uploadFile as jest.Mock;
 const config = { fileUploads: { s3Bucket: "bucket" } } as any;
@@ -96,6 +97,21 @@ test("the bash tool still returns stdout, exit code and the artifacts block", as
 test("pwd prints the session dir", async () => {
   const r = await handle.runCommand("pwd");
   expect(realpathSync(r.stdout.trim())).toBe(realpathSync(handle.sessionDir));
+});
+
+test("the built-in UX skill builds offline with no attached skills, mirroring only the finished artifact", async () => {
+  expect(handle.skillActions.size).toBe(0);
+  const command = `node ${ARTIFACT_UI_DIR}/scripts/build-ui.cjs ${ARTIFACT_UI_DIR}/examples/invoices.html > invoices.html`;
+  const result = await handle.runCommand(command);
+  expect(result.exitCode).toBe(0);
+  expect(result.artifacts.map(a => a.relativePath)).toEqual(["invoices.html"]);
+  const html = upload.mock.calls[0]![0].toString();
+  expect(html).toContain("daisyUI 5.8.3");
+  expect(html).toContain("window.ImpUI");
+  expect(html).toContain("Invoice review");
+  expect(html).not.toContain("<!-- imp-ui -->");
+  expect(existsSync(join(handle.sessionDir, ARTIFACT_UI_DIR, "references/ui-ux.md"))).toBe(true);
+  expect(existsSync(join(handle.sessionDir, ARTIFACT_UI_DIR, "scripts/publish-artifact"))).toBe(false);
 });
 
 test("the command gets the constructed env, not the backend's process.env (declared secret is stripped)", async () => {
