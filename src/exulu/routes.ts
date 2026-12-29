@@ -220,6 +220,7 @@ import { enqueueChannelMessage } from "./channels/act.ts";
 import { registerChannelQueue } from "./channels/queue.ts";
 import { decrypt } from "@SRC/exulu/auth/credential-store.ts";
 import { clearSessionCurrentTask } from "./task-description.ts";
+import { agentsKeyOperationGuard } from "@SRC/graphql/agents-key-guard.ts";
 import { checkApiKeyScope } from "@SRC/utils/check-api-key-scope.ts";
 import { exuluApp } from "./app/singleton.ts";
 import { checkLicense } from "@EE/entitlements.ts";
@@ -404,6 +405,8 @@ const buildGraphql = async (
       companionOperationGuard(
         companionAllowedOperations((contexts ?? []).map(convertContextToTableDefinition)),
       ),
+      // A public key embedded in a web page: only what an embedded chat needs.
+      agentsKeyOperationGuard(),
     ],
   });
 
