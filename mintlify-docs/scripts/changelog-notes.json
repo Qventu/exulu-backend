@@ -1,5 +1,14 @@
 [
   {
+    "date": "2026-12-29",
+    "title": "Agents API keys are limited to what an embedded chat needs",
+    "changes": [
+      "**Breaking: an Agents key can no longer read through GraphQL.** An Agents key is a public credential: a chat widget ships it in the page source. Until now it could read the instructions, tools and model of its agents, and every record with public rights. GraphQL now answers such a key only for three things: opening a conversation (`agent_sessionsCreateOne`, answer `item { id }`), rating an answer (`feedbackCreateOne`, answer `item { id }`) and reading `id`, `name`, `welcomemessage` and `welcomemessage_translations` of an agent on its allowlist (`agentById`). Every other operation, introspection included, is refused with 403 \"This operation is not available to an Agents API key.\"",
+      "**Not affected.** Running an agent with an Agents key works as before. Platform keys and people are not affected.",
+      "**Upgrading.** An integration that used an Agents key for other GraphQL reads or writes needs a Platform key with a role instead. A Platform key must never be placed in a web page."
+    ]
+  },
+  {
     "date": "2026-12-18",
     "title": "API keys no longer act as super admins",
     "changes": [
