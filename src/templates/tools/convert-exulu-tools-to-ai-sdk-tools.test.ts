@@ -1,4 +1,7 @@
 import { createTurnLedger } from "@SRC/exulu/optimization-ledger";
+import { convertToModelMessages, streamText, type UIMessage } from "ai";
+import { MockLanguageModelV3, simulateReadableStream } from "ai/test";
+import { screenshotInput } from "@EE/sidekick/render-artifact";
 import {
   buildToolModelOutput,
   convertExuluToolsToAiSdkTools,
@@ -178,6 +181,51 @@ describe("tool-output offload exemption (agentic retrieval)", () => {
 
   beforeEach(() => {
     guardMock.mockClear();
+  });
+
+  it("streams a bounded screenshot thumbnail to chat while the model gets only the report", async () => {
+    const id = "sidekick_artifact_screenshot";
+    const output = { result: "Captured", attached: true, thumbnail: "data:image/jpeg;base64,/9j/AAAA" };
+    const tools = await call([{
+      id, name: id, description: "Screenshot", type: "function", category: "sidekick",
+      config: [], tool: { inputSchema: screenshotInput, execute: async () => output },
+    }]) as any;
+    const model = new MockLanguageModelV3({
+      doStream: async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            { type: "stream-start", warnings: [] },
+            { type: "tool-call", toolCallId: "c1", toolName: id, input: '{"filename":"report.html"}' },
+            {
+              type: "finish", finishReason: { unified: "tool-calls", raw: "tool_calls" },
+              usage: {
+                inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+                outputTokens: { total: 1, text: 1, reasoning: 0 },
+              },
+            },
+          ],
+        }),
+      }),
+    });
+    const turn = streamText({ model, tools, prompt: "Check report.html" });
+    let history: UIMessage[] = [];
+    const chunks = [];
+    const reader = turn.toUIMessageStream({
+      onFinish: ({ messages }) => { history = messages; },
+    }).getReader();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+    }
+    expect(chunks).toContainEqual(expect.objectContaining({ type: "tool-input-available", toolName: id }));
+    expect(chunks).toContainEqual(expect.objectContaining({ type: "tool-output-available", output }));
+    expect(history[0]?.parts).toContainEqual(expect.objectContaining({ type: "tool-" + id, output }));
+    expect(guardMock).not.toHaveBeenCalled();
+    for (const messages of [(await turn.response).messages, await convertToModelMessages(history, { tools })]) {
+      expect(JSON.stringify(messages)).toContain("Captured");
+      expect(JSON.stringify(messages)).not.toContain(output.thumbnail);
+    }
   });
 
   it("agentic_context_search output is NOT routed through guardToolOutput", async () => {

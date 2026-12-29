@@ -28,6 +28,7 @@ import { SESSION_ITEMS_RETRIEVAL_TOOL_NAME } from "@SRC/templates/tools/session-
 import { SESSION_FILE_READ_TOOL_NAME } from "@SRC/templates/tools/session-file-read-tool";
 import { PARSE_DOCUMENT_TOOL_NAME } from "@SRC/templates/tools/parse-document-tool";
 import { VIEW_DOCUMENT_PAGE_TOOL_NAME } from "@SRC/templates/tools/view-document-page-tool";
+import { SCREENSHOT_TOOL_NAME } from "@SRC/skills/artifact-ui";
 import { INTERNET_SEARCH_TOOL_NAME } from "@SRC/templates/tools/perplexity";
 import { sanitizeToolName } from "@SRC/utils/sanitize-tool-name";
 
@@ -97,16 +98,17 @@ const WEB_PART_TYPE = partTypeOf(INTERNET_SEARCH_TOOL_NAME);
 const SESSION_ITEMS_PART_TYPE = partTypeOf(SESSION_ITEMS_RETRIEVAL_TOOL_NAME);
 
 /**
- * What remains genuinely unreachable after Stage 4 (spec §5): `view_document_page`'s
- * output is `{ attached: true, filename, page, note }` — the evidence is a
- * RENDERED IMAGE, not text the client could ever hand the (text-only) claim-check
- * engine. This is not a deferred case like the four Stage 4 covers; it is permanent.
+ * The evidence in a document preview or an artifact screenshot is an image
+ * that the text-only claim checker cannot inspect.
  *
  * Each part type is derived from the tool's own exported display-name literal
  * (never a second hardcoded spelling), so a rename fails this module's test
  * suite instead of silently turning the suppression off.
  */
-export const INVISIBLE_EVIDENCE_PART_TYPES = new Set([partTypeOf(VIEW_DOCUMENT_PAGE_TOOL_NAME)]);
+export const INVISIBLE_EVIDENCE_PART_TYPES = new Set([
+  partTypeOf(VIEW_DOCUMENT_PAGE_TOOL_NAME),
+  partTypeOf(SCREENSHOT_TOOL_NAME),
+]);
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null;

@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Invoice review</title>
+<!-- imp-ui -->
+<style>
+:root { --color-primary:#00685b; --color-base-content:#172d32; --muted:#54696b; --line:#dae3e1; --gutter:clamp(18px,4vw,48px); }
+body { background:#f3f6f5; font-variant-numeric:tabular-nums; min-height:100vh; }
+main { display:grid; grid-template-columns:minmax(320px,34%) 1fr; min-height:100vh; }
+aside { background:white; border-right:1px solid var(--line); }
+.tools { padding:28px 22px 18px; }
+h1 { font-size:1.55rem; }
+.tools .row, li button, .between { justify-content:space-between; }
+.tools .row { margin-bottom:18px; }
+#count { color:var(--muted); font-size:.85rem; }
+.input { width:100%; }
+#list { border-top:1px solid var(--line); }
+li button { display:flex; text-align:left; width:100%; gap:10px; padding:19px 22px; border-bottom:1px solid var(--line); }
+li button:hover { background:#f4f9f8; }
+li button[aria-current=true] { background:#e4f3ef; box-shadow:inset 4px 0 var(--color-primary); }
+li button:focus-visible { outline-offset:-4px; }
+small { display:block; font-size:.82rem; margin-top:3px; color:var(--muted); }
+aside footer, #empty { padding:18px 22px; font-size:.85rem; }
+article { min-width:0; padding:26px var(--gutter); }
+article > header { margin-bottom:24px; }
+#number { font-weight:650; }
+#paper { background:white; border:1px solid var(--line); border-radius:12px; box-shadow:0 3px 4px #1f353007; padding:clamp(18px,3vw,38px); }
+#mark { display:grid; place-items:center; width:46px; height:46px; font-size:1.5rem; border-radius:12px; color:white; background:#154852; font-family:Georgia,serif; }
+h2 { font-size:clamp(1.3rem,2.4vw,1.85rem); }
+dl { display:flex; gap:16px 10%; flex-wrap:wrap; margin:30px 0; }
+dt { color:var(--muted); font-size:.82rem; margin-bottom:3px; }
+dd { font-weight:550; }
+.table :is(th,td) { padding:13px 0; border-bottom:1px solid var(--line); }
+.table :is(th,td):last-child { text-align:right; }
+#sum { font-size:1.6rem; letter-spacing:-.035em; }
+.total { padding-top:18px; }
+#decision { margin-top:22px; }
+#approve { margin-inline-start:auto; }
+#status { color:var(--color-primary); font-weight:550; }
+#back { display:none; }
+@media(max-width:760px) {
+  main { display:block; }
+  article { padding-top:16px; }
+  main:not(.detail) article, main.detail aside { display:none; }
+  #back { display:inline-flex; margin-bottom:12px; }
+  #approve { width:100%; }
+  .tools { padding-top:20px; }
+}
+</style></head>
+<body><main>
+<aside>
+  <div class="tools">
+    <div class="row"><h1 tabindex="-1">Invoice review</h1><span id="count" role="status"></span></div>
+    <label class="field">Search invoices
+      <input class="input" type="search" id="search" placeholder="Supplier or invoice number">
+    </label>
+  </div>
+  <ul id="list"></ul>
+  <div id="empty" class="stack" hidden><p id="reason"></p><button class="btn btn-outline" id="clear">Clear search</button></div>
+  <footer class="muted">Sample invoices. Changes reset on reload.</footer>
+</aside>
+<article>
+  <button class="btn btn-ghost" id="back">‹ All invoices</button>
+  <header class="row between"><span id="number"></span><span class="badge" id="state"></span></header>
+  <section id="paper">
+    <div class="row"><span id="mark" aria-hidden="true"></span><div><h2 id="name" tabindex="-1"></h2><small id="city"></small></div></div>
+    <dl><div><dt>Due date</dt><dd id="due"></dd></div><div><dt>Cost centre</dt><dd id="team"></dd></div><div><dt>Purchase order</dt><dd id="order"></dd></div></dl>
+    <table class="table"><thead><tr><th>Service</th><th>Amount</th></tr></thead><tbody id="lines"></tbody></table>
+    <div class="row between total"><strong>Total due</strong><strong id="sum"></strong></div>
+  </section>
+  <div class="row between" id="decision"><p role="status" id="status"></p><button class="btn btn-primary" id="approve">Approve invoice</button></div>
+</article>
+</main>
+<script>
+const invoices = [
+  ["Harbour Press","Rotterdam",3094,8,"Publishing","Proofs and colour checks",320,"Winter edition, 800 copies",1540],
+  ["Atlas Freight","Utrecht",3098,10,"Operations","Freight to depot",690,"Pallet return",90],
+  ["Studio Veld","Amsterdam",3102,11,"Design","Illustrations",2100,"Print licence",580],
+  ["Northline Paper","Zwolle",3105,13,"Publishing","Uncoated stock",465,"Delivery",45],
+  ["Loft Audio","Leiden",3110,19,"Production","Studio hire",800,"Audio mix",475],
+  ["Kade & Co","Delft",3113,22,"Operations","Packing materials",154,"Local delivery",34]
+].map(([name,city,id,day,team,a,x,b,y]) => ({
+  name, city, id, due:day+" Jan 2027", team, lines:[[a,x],[b,y]], total:x+y, approved:false
+}));
+const el = id => document.getElementById(id);
+const main = document.querySelector("main");
+const money = n => new Intl.NumberFormat("en-IE",{style:"currency",currency:"EUR"}).format(n);
+let current = invoices[0];
+function render() {
+  const match = el("search").value.trim().toLowerCase();
+  const results = invoices.filter(i => (i.name+" inv-"+i.id).toLowerCase().includes(match));
+  if (!results.includes(current)) current = results[0];
+  el("list").replaceChildren();
+  el("count").textContent = results.length+" shown";
+  el("empty").hidden = results.length !== 0;
+  el("reason").textContent = "No matching invoices. Try another supplier or number.";
+  document.querySelector("article").hidden = !current;
+  for (const invoice of results) {
+    const li = document.createElement("li"), button = document.createElement("button");
+    button.setAttribute("aria-current",String(invoice === current));
+    const text = document.createElement("span");
+    const note = document.createElement("small");
+    note.textContent = "INV-"+invoice.id+"  /  "+(invoice.approved ? "Approved" : "Due "+invoice.due.slice(0,-5));
+    text.append(invoice.name,note);
+    const amount = document.createElement("strong");
+    amount.textContent = money(invoice.total);
+    button.append(text,amount);
+    button.onclick = () => {
+      current = invoice; render(); main.classList.add("detail"); el("name").focus();
+    };
+    li.append(button); el("list").append(li);
+  }
+  if (!current) return;
+  for (const key of ["name","city","due","team"]) el(key).textContent = current[key];
+  el("number").textContent = "Invoice INV-"+current.id;
+  el("mark").textContent = current.name[0];
+  el("order").textContent = "PO-"+(current.id+932);
+  el("state").textContent = current.approved ? "Approved" : "Awaiting review";
+  el("sum").textContent = money(current.total);
+  el("lines").replaceChildren();
+  for (const [label,amount] of current.lines) {
+    const row = el("lines").insertRow();
+    row.insertCell().textContent = label;
+    row.insertCell().textContent = money(amount);
+  }
+  el("approve").hidden = current.approved;
+  ImpUI.status(el("status"), current.approved ? "Approved in this preview. No payment sent." : "");
+}
+el("approve").onclick = async () => {
+  if (!await ImpUI.confirm({title:"Approve "+money(current.total)+" for "+current.name+"?",
+      detail:"INV-"+current.id+" will be marked approved in this preview. No payment will be sent.",action:"Approve invoice"})) return;
+  current.approved = true;
+  render(); el("name").focus();
+};
+el("search").oninput = render;
+el("clear").onclick = () => { el("search").value=""; render(); el("search").focus(); };
+el("back").onclick = () => { main.classList.remove("detail"); document.querySelector('[aria-current=true]').focus(); };
+render();
+</script></body></html>

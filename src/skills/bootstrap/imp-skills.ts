@@ -20,7 +20,7 @@ export const BOOTSTRAP_IMP_SH = Buffer.from(IMP_SH_B64, "base64")
 
 export const BOOTSTRAP_SKILL_MD = `---
 name: imp-skills
-description: Install, update, and publish skills from this instance's central skill library. Use when the user asks to install a skill, get the latest version of a skill, list IMP skills, or publish a skill to IMP.
+description: Install, update, and publish skills from this instance's central skill library. Also use to get the artifact authoring skill when asked to build an IMP HTML app, dashboard or interactive artifact.
 ---
 
 # IMP Skills
@@ -53,6 +53,10 @@ from \`~/.config/imp/skills.json\` (written by the installer). Never print the
 
 ## Requests → commands
 
+- For an IMP HTML artifact, use the installed \`imp-artifact-apps\` skill and its
+  UX guide by default. If missing, use \`imp install imp-artifact-apps\` with
+  the configured clients, then read the installed SKILL.md. Respect explicit
+  design choices. Building an artifact does not imply publishing it.
 - "list / search skills" → \`imp list\`, then filter the JSON for the user.
 - "install skill X" / "add the X skill" → \`imp install X\`.
 - "update / get the latest version [of X]" → \`imp update [X]\`.

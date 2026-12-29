@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Poster print estimate</title>
+<!-- imp-ui -->
+<style>
+:root { --color-primary:#482899; --color-base-content:#272138; --muted:#635c73; --color-base-300:#dcd8e4; --radius-field:6px; }
+main { display:grid; min-height:100vh; grid-template-columns: 1fr 1fr; }
+figure { margin:0; background:#e9e3f7; display:grid; align-content:center; justify-items:center; gap:30px; padding:40px 10%; }
+#poster { width:min(calc(var(--scale,80)*1%), calc(var(--scale,80)*4.4px), calc(var(--scale,80)*.57vh)); transition:width .25s ease; transform:rotate(-4deg); box-shadow:1px 2px #c5bad3,3px 4px white,5px 6px #b3a5cc,7px 8px white,9px 10px #beb1d5,11px 12px white,10px 24px 32px #432b692b; }
+figcaption { color:#4c4266; font-size:.875rem; }
+section { padding:clamp(28px,6vw,90px); display:grid; align-content:center; }
+h1 { font-size:clamp(1.9rem,3.8vw,3rem); letter-spacing:-.05em; }
+p { color:var(--muted); margin:8px 0 24px; }
+form { display:grid; gap:20px; }
+fieldset { min-width:0; }
+legend { font-size:.875rem; font-weight:550; margin-bottom:8px; }
+.sizes { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+.sizes label { display:grid; place-items:center; font-weight:600; padding:13px 0; border-radius:6px; border:1px solid #c8c2d4; color:#4c435e; position:relative; cursor:pointer; }
+.sizes input { position:absolute; opacity:0; width:100%; height:100%; cursor:pointer; }
+.sizes label:has(:checked) { color:var(--color-primary); box-shadow:inset 0 0 0 1px var(--color-primary); border-color:var(--color-primary); background:#f6f3ff; }
+.sizes label:has(:focus-visible) { outline:3px solid var(--color-primary); outline-offset:3px; }
+#hint { font-weight:400; color:var(--muted); }
+#quantity[aria-invalid=true] + #hint { color:var(--color-error); font-weight:600; }
+output { border-top:1px solid var(--color-base-300); padding-top:20px; margin-top:6px; font-variant-numeric:tabular-nums; }
+output .row { justify-content:space-between; }
+output strong { font-size:clamp(1.8rem,3.2vw,2.4rem); letter-spacing:-.045em; }
+#detail { color:var(--muted); font-size:.86rem; }
+@media(max-width:740px) {
+ main { display:block; }
+ figure { padding:18px 24px; grid-template-columns:1fr 1fr; align-items:center; gap:18px; }
+ #poster { width:calc(var(--scale,80)*1px); }
+ section { padding:24px; }
+ form { gap:16px; }
+ p { margin-bottom:18px; }
+}
+</style></head>
+<body><main>
+<figure>
+  <svg id="poster" viewBox="0 0 320 452" role="img" aria-label="Sample festival print with concentric purple and orange waves">
+    <defs>
+      <pattern id="stripes" width="7" height="7" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="1.25" fill="#ffdc72"/></pattern>
+      <g id="disc">
+        <circle r="123" fill="currentColor"/><circle r="110" fill="#ffdf79"/><circle r="97" fill="currentColor"/>
+        <circle r="84" fill="#ffdf79"/><circle r="71" fill="currentColor"/><circle r="58" fill="#ffdf79"/>
+        <circle r="45" fill="currentColor"/><circle r="32" fill="#ffdf79"/><circle r="19" fill="currentColor"/>
+      </g>
+    </defs>
+    <rect width="320" height="452" fill="#ffdf79"/>
+    <use href="#disc" x="85" y="214" color="#ff5439"/>
+    <use href="#disc" x="234" y="291" color="#402191" style="mix-blend-mode:multiply"/>
+    <circle cx="232" cy="150" r="52" fill="#ff5439"/><circle cx="232" cy="150" r="52" fill="url(#stripes)"/>
+    <g font-family="Helvetica,Arial,sans-serif" fill="#301454" font-weight="bold">
+      <text x="12" y="68" font-size="75" letter-spacing="-6">Overtone</text>
+      <text x="16" y="88" font-size="13">Festival of sound</text>
+      <text x="16" y="434" font-size="16">18—20 July</text><text x="304" y="434" text-anchor="end" font-size="16">Utrecht</text>
+    </g>
+  </svg>
+  <figcaption id="size">A3, 297 × 420 mm</figcaption>
+</figure>
+<section>
+  <h1>Poster printing</h1>
+  <p>Estimate the cost of a full-colour print run using sample rates.</p>
+  <form>
+    <fieldset><legend>Paper size</legend><div class="sizes">
+      <label><input type="radio" name="format" value="A4">A4</label>
+      <label><input type="radio" name="format" value="A3" checked>A3</label>
+      <label><input type="radio" name="format" value="A2">A2</label>
+    </div></fieldset>
+    <label class="field">Paper stock
+      <select class="select" id="stock"><option value="0">170 gsm silk</option><option value="14">200 gsm recycled</option><option value="35">250 gsm matte</option></select>
+    </label>
+    <div class="field">
+      <label for="quantity">Number of posters</label>
+      <input id="quantity" class="input" type="number" inputmode="numeric" min="10" max="2000" step="1" value="150" aria-describedby="hint" required>
+      <span id="hint">10 to 2,000 copies</span>
+    </div>
+    <output aria-live="polite">
+      <span class="row"><span>Estimated total</span><strong id="total"></strong></span>
+      <span id="detail"></span>
+    </output>
+  </form>
+</section>
+</main>
+<script>
+const form = document.querySelector("form");
+const field = document.querySelector("#quantity");
+const formats = {
+  A4:["210 × 297",32,62], A3:["297 × 420",58,80], A2:["420 × 594",105,96]
+};
+const eur = cents => (cents/100).toLocaleString("en-IE",{style:"currency",currency:"EUR"});
+function quote() {
+  const size = form.elements.format.value;
+  const [dimensions,base,scale] = formats[size];
+  const unit = base + Number(document.querySelector("#stock").value);
+  const valid = field.validity.valid;
+  document.querySelector("#size").textContent = size+", "+dimensions+" mm";
+  document.querySelector("#poster").style.setProperty("--scale",scale);
+  field.setAttribute("aria-invalid",String(!valid));
+  document.querySelector("#hint").textContent = valid ? "10 to 2,000 copies" : "Enter a whole number from 10 to 2,000.";
+  document.querySelector("#total").textContent = valid ? eur(1800 + unit*field.valueAsNumber) : "—";
+  document.querySelector("#detail").textContent = valid ? eur(unit)+" per poster plus an €18 setup fee. Excludes delivery." : "Check the quantity to see a price.";
+}
+form.oninput = quote;
+form.onsubmit = event => event.preventDefault();
+quote();
+</script></body></html>

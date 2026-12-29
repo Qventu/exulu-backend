@@ -1,9 +1,15 @@
 ---
 name: imp-artifact-apps
-description: Build and publish single-file web apps that run inside the IMP as artifacts, like the Tender/Ausschreibungs-Agent cockpit. Use when a user wants an app, dashboard, cockpit or tool on top of IMP data (contexts, routines, agents) that opens from the IMP's Artifacts page. Covers the viewer sandbox, the identity handshake, the GraphQL conventions, routines, building to one HTML file, and publishing or updating the share.
+description: Use by default when creating, redesigning or reviewing an IMP HTML artifact, app, dashboard, interactive report or tool. Includes offline daisyUI components, UX guidance, examples and a single-file builder. Also covers IMP data, identity, routines and publishing.
 ---
 
 # IMP artifact apps
+
+**Read [the UX skill](references/ui-ux.md) first.** Default to its bundled
+daisyUI kit unless the user or project specifies a different approach.
+For standalone HTML, follow that guide and the viewer constraints below.
+Skip identity, backend setup and publishing unless the task needs them.
+In an IMP session, the built-in copy lives at `skills/.imp-artifact-apps/`.
 
 An **artifact app** is one HTML file that the IMP serves as a shared artifact.
 It opens inside the IMP (Artifacts → open) or through its share link, runs in a
@@ -113,8 +119,8 @@ implements both channels behind `connectImp` with one shared dispatcher — see
    tool through a code-registered agent with a fixed UUID. Build and deploy
    those first — the artifact can only compose what the instance exposes.
    Say plainly when a request needs instance work and a deploy, not just a file.
-3. **Scaffold.** Copy `templates/app.html` for a small app. For anything with
-   screens, components or a UI library, set up the Vite single-file build
+3. **Scaffold.** Copy `templates/app.html` for a connected app and keep
+   the `<!-- imp-ui -->` marker. For a local React project, use the Vite single-file build
    (`references/build-setup.md`) and copy `templates/imp-channel.ts` into
    `src/lib/` as-is — don't hand-roll the handshake. If the app will offer an
    "open the agent" button, read `references/identity-handshake.md`'s agent
@@ -133,7 +139,8 @@ implements both channels behind `connectImp` with one shared dispatcher — see
    re-reads the rows the tool changed. The Routine rows are data: create them
    once per environment (an ops script or SQL), note their ids in the app's
    README, and never hard-code assumptions about their shape beyond the ids.
-7. **Build and check.** The output must be one `.html` file with no external
+7. **Build and check.** Follow the UX guide to inline the kit with
+   `scripts/build-ui.cjs` and visually check the result. The output must be one `.html` file with no external
    `src`, no `type="module"` on the inlined script, and a mount that waits
    for `DOMContentLoaded` (see build-setup).
 8. **Publish.** Artifacts → "New artifact" → upload the file, name the link,
@@ -148,17 +155,12 @@ implements both channels behind `connectImp` with one shared dispatcher — see
 ## Inside the IMP sandbox (an IMP agent with the file sandbox)
 
 You are inside it when the working directory is under `/tmp/exulu-sessions/`
-and this skill sits at `skills/imp-artifact-apps/`. That sandbox has **no
+and this skill sits under `skills/`. That sandbox has **no
 network**: no `npm install`, no fetching a library to inline, no publish
 script. What works and what to do instead:
 
-- **Build a no-build app.** Start from `templates/app.html`, write plain
-  HTML/CSS/JS, keep everything in one file. Libraries only through a
-  `<script src="https://cdn.jsdelivr.net/npm/<pkg>@<version>/...">` tag — the
-  one CDN the IMP's CSP allows. React or Preact work that way without JSX
-  (`React.createElement`, or `htm`); say so in the file's header comment.
-  A compiled Vite/React project is not possible here; tell the user that it
-  needs a local agent (Claude Code with `imp install imp-artifact-apps`).
+- **Build offline.** Use plain HTML/CSS/JS and the bundled builder from
+  `references/ui-ux.md`. A Vite project needs a local build.
 - **Check what you can.** `node --check` on the script body (write it to a
   `.js` file first), and read your HTML once more for an unclosed tag.
 - **Write the file to the session root** (not under `skills/`), e.g.

@@ -23,6 +23,18 @@ const messages = (parts: any[]): UIMessage[] =>
   [{ id: "m1", role: "assistant", parts }] as unknown as UIMessage[];
 
 describe("sanitizeAuthPayloadsInUiMessages", () => {
+  it.each([
+    { type: "tool-sidekick_artifact_screenshot" },
+    { type: "dynamic-tool", toolName: "sidekick_artifact_screenshot" },
+  ])("keeps thumbnails in the UI only, even without the tool ($type)", (part) => {
+    const input = messages([{ ...part, output: { result: "Captured", thumbnail: "jpeg" } }]);
+    const out = sanitizeAuthPayloadsInUiMessages(input);
+    expect((out[0] as any).parts[0].output).toEqual({ result: "Captured" });
+    expect((input[0] as any).parts[0].output.thumbnail).toBe("jpeg");
+    const encoded = messages([{ ...part, output: JSON.stringify({ result: "Captured", thumbnail: "jpeg" }) }]);
+    expect(sanitizeAuthPayloadsInUiMessages(encoded)).toEqual(out);
+  });
+
   it("replaces credentialRequest outputs with scrub text, without mutating the input", () => {
     const input = messages([credentialPart]);
     const out = sanitizeAuthPayloadsInUiMessages(input);

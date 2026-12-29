@@ -88,6 +88,17 @@ afterEach(async () => {
 });
 
 describe("the per-session sandbox policy", () => {
+  it("keeps the built-in UX guide separate from matching registry names and reloads", async () => {
+    const { mod } = await loadOn("darwin");
+    const id = sid();
+    const collision = { ...skill(1), name: ".imp-artifact-apps" };
+    put(1, { "references/ui-ux.md": "registry content" });
+    const h = await mod.createSessionSandbox(id, [collision], config, 7);
+    handles.push(h);
+    await mod.refreshSessionSkills(id, [collision], config);
+    expect(await readFile(join(h.sessionDir, "skills/.imp-artifact-apps/references/ui-ux.md"), "utf8")).toContain("daisyUI");
+    expect(h.skillActions.has(collision.id)).toBe(false);
+  });
   it("denies writes under <sessionDir>/skills and still allows the session dir", async () => {
     const { mod, wrap } = await loadOn("darwin");
     put(1, { "SKILL.md": "# demo" });
@@ -233,7 +244,7 @@ describe("session files from storage never land in skills/", () => {
   const expectSkillIntact = async (h: Handle) => {
     expect(await readFile(join(h.sessionDir, "skills", "demo", "run.py"), "utf8")).toBe(SCRIPT);
     expect((await readdir(join(h.sessionDir, "skills", "demo"))).sort()).toEqual(["SKILL.md", "run.py"]);
-    expect(await readdir(join(h.sessionDir, "skills"))).toEqual(["demo"]);
+    expect((await readdir(join(h.sessionDir, "skills"))).sort()).toEqual([".imp-artifact-apps", "demo"]);
   };
 
   it("cold start: planted keys are skipped (and logged), a normal session file is restored", async () => {

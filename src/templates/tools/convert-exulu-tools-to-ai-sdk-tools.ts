@@ -32,6 +32,7 @@ import { createCreateProjectTool } from "./create-project-tool";
 import { createSaveToProjectTool } from "./save-to-project-tool";
 import { collectSkillAuthorTools } from "./skill-author-tools";
 import { collectSidekickTools } from "@EE/sidekick/agent";
+import { SCREENSHOT_TOOL_NAME } from "@SRC/skills/artifact-ui";
 import type { SidekickContext } from "@EE/sidekick/agent-changes";
 import { parseKbEditorConfig } from "./kb-editor-config";
 import {
@@ -123,6 +124,11 @@ export const buildToolModelOutput = (tool: ExuluTool, hooks?: RetrievalHooks) =>
   const auth = canReturnSignInOutput(tool) ? buildAuthToolModelOutput(tool) : undefined;
   return (arg: { toolCallId: string; input: unknown; output: any }) => {
     currentCallId = arg.toolCallId;
+    // Chat gets a small thumbnail. The full image travels through
+    // imageAttachmentGuard, never as base64 text in the tool transcript.
+    if (tool.id === SCREENSHOT_TOOL_NAME) {
+      return { type: "text" as const, value: arg.output?.result ?? "No preview available." };
+    }
     if (auth) {
       const out = auth(arg);
       if (out.type === "text" || !retrieval) return out;
@@ -149,7 +155,10 @@ export const buildToolModelOutput = (tool: ExuluTool, hooks?: RetrievalHooks) =>
  * for: every gate green, no log line. The coupling is asserted in
  * convert-exulu-tools-to-ai-sdk-tools.test.ts so it fails loudly instead.
  */
-export const OUTPUT_OFFLOAD_EXEMPT_TOOL_IDS = new Set(["agentic_context_search"]);
+export const OUTPUT_OFFLOAD_EXEMPT_TOOL_IDS = new Set([
+  "agentic_context_search",
+  SCREENSHOT_TOOL_NAME, // bounded UI thumbnail; never create a session file for it
+]);
 
 
 
@@ -432,7 +441,9 @@ export const convertExuluToolsToAiSdkTools = async (
     }
   }
   // The Sidekick's own tools (read, playbook, agent create/update); none for any other agent.
-  for (const sidekickTool of collectSidekickTools(agent, { approvedTools, context: sidekickContext, user, config: exuluConfig })) {
+  for (const sidekickTool of collectSidekickTools(agent, {
+    approvedTools, context: sidekickContext, user, config: exuluConfig, sessionDir: sharedSessionSandbox?.sessionDir,
+  })) {
     if (!disabled.has(sidekickTool.id)) {
       currentTools.push(sidekickTool);
     }
@@ -819,7 +830,7 @@ export const convertExuluToolsToAiSdkTools = async (
           // Auth-wrapped tools: the model sees scrub text instead of the
           // credentialRequest/oauth payload; the UI stream keeps the raw
           // output (spec 2026-07-22 §1.2).
-          ...(canReturnSignInOutput(cur) || cur.id === "agentic_context_search"
+          ...(canReturnSignInOutput(cur) || cur.id === "agentic_context_search" || cur.id === SCREENSHOT_TOOL_NAME
             ? { toModelOutput: buildToolModelOutput(cur, hooks) }
             : {}),
           async *execute(inputs: any, options: any) {
