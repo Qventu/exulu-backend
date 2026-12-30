@@ -277,17 +277,39 @@ export class MarkdownChunker {
                     // Positional: an empty header cell keeps its column.
                     headers = splitCells(possibleHeaderRow).map((h: string) => h.replace(/^:+|:+$/g, ''));
 
-                    // The same header again is the same table continuing (next page): the
-                    // numbering goes on.
-                    const repeated = lastHeaders !== null && lastHeaders.length === headers.length && lastHeaders.every((h: string, i: number) => h === headers[i]);
-                    lastHeaders = headers;
-                    if (!repeated) rowCounter = 0;
-
                     rows = tableMatch.dataRows
                         .trim()
                         .split(/\n/)
                         .map((row: string) => row.trim())
                         .filter((row: string) => row.length > 0 && row.includes('|'));
+
+                    // A title that spans several columns arrives as one filled header cell with
+                    // empty cells after it; the names of those columns are the row below. That
+                    // row is a second header row when it fills exactly the spanned columns: the
+                    // names join the title, and the row is not data.
+                    const spanned = headers.map(() => false);
+                    const titles = headers.slice();
+                    for (let i = 1; i < headers.length; i++) {
+                        if (headers[i] || !titles[i - 1] || (!spanned[i - 1] && !headers[i - 1])) continue;
+                        spanned[i - 1] = true;
+                        spanned[i] = true;
+                        titles[i] = titles[i - 1]!;
+                    }
+                    const below = rows.length > 1 ? splitCells(rows[0]!) : [];
+                    const isHeaderRow =
+                        spanned.some(Boolean) &&
+                        below.length === headers.length &&
+                        below.every((cell: string, i: number) => (cell.length > 0) === spanned[i]);
+                    if (isHeaderRow) {
+                        headers = headers.map((h: string, i: number) => (spanned[i] ? `${titles[i]} ${below[i]}` : h));
+                        rows = rows.slice(1);
+                    }
+
+                    // The same header again is the same table continuing (next page): the
+                    // numbering goes on.
+                    const repeated = lastHeaders !== null && lastHeaders.length === headers.length && lastHeaders.every((h: string, i: number) => h === headers[i]);
+                    lastHeaders = headers;
+                    if (!repeated) rowCounter = 0;
                 }
             } else {
                 // Continuation table - use last headers
