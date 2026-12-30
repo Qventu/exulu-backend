@@ -77,4 +77,51 @@ describe("convertTablesToText", () => {
     expect(out).not.toContain("|");
     expect(out).toContain("after");
   });
+
+  // A title that spans the value columns arrives as a header row with one filled cell, and the
+  // real column names as the first row below it. Without them the values lost their column
+  // and the empty cells were dropped: "0 A, 20 A, 40 A" with no way to tell which size each
+  // belongs to.
+  it("takes a second header row under a spanning title", () => {
+    const out = convert(
+      [
+        "|  |  | Disc size |  |  |  |",
+        "| :--: | :--: | :--: | :--: | :--: | :--: |",
+        "|  |  | 140 mm | 160 mm | 180 mm | 200 mm |",
+        "| Mount | 140 A | 0 A | 20 A | 40 A |  |",
+        "|  | 160 B |  | Direct |  | 40 B |",
+        "|  | 180 B |  |  | Direct | 20 B |",
+        "",
+      ].join("\n"),
+    );
+    expect(out).toContain("1. Mount, 140 A, Disc size 140 mm: 0 A, Disc size 160 mm: 20 A, Disc size 180 mm: 40 A");
+    expect(out).toContain("2. Mount, 160 B, Disc size 160 mm: Direct, Disc size 200 mm: 40 B");
+    expect(out).toContain("3. Mount, 180 B, Disc size 180 mm: Direct, Disc size 200 mm: 20 B");
+    expect(out).not.toContain("140 mm, 160 mm");
+  });
+
+  it("takes a second header row when the first row names some columns itself", () => {
+    const out = convert(
+      [
+        "| Model | Pressure |  |  |",
+        "| --- | --- | --- | --- |",
+        "|  | 60 kg | 75 kg | 90 kg |",
+        "| Alpha | 55 | 65 | 75 |",
+        "| Beta | 60 | 70 |  |",
+        "",
+      ].join("\n"),
+    );
+    expect(out).toContain("1. Model: Alpha, Pressure 60 kg: 55, Pressure 75 kg: 65, Pressure 90 kg: 75");
+    expect(out).toContain("2. Model: Beta, Pressure 60 kg: 60, Pressure 75 kg: 70");
+  });
+
+  // Not a second header row: the first row carries a label of its own, or the header has no
+  // spanning title.
+  it("keeps a first data row that only happens to start with empty cells", () => {
+    const labelled = convert(["| Model | Pressure |  |", "| --- | --- | --- |", "| Alpha | 55 | 65 |", "| Beta | 60 | 70 |", ""].join("\n"));
+    expect(labelled).toContain("1. Model: Alpha, Pressure: 55, 65");
+    const full = convert(["| Group | Model | Travel |", "| --- | --- | --- |", "|  | Alpha | 100 |", "| B | Beta | 120 |", ""].join("\n"));
+    expect(full).toContain("1. Model: Alpha, Travel: 100");
+    expect(full).toContain("2. Group: B, Model: Beta, Travel: 120");
+  });
 });
