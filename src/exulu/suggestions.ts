@@ -14,6 +14,7 @@ const SUGGESTIONS_SYSTEM_PROMPT =
   "Suggest up to 3 short follow-up questions or messages the user might want to " +
   "send next. Each suggestion must be written from the user's perspective (first " +
   "person) and be 12 words or fewer. " +
+  "Write them in the language of the user's most recent message. " +
   "You MUST submit your answer by calling the `submit_suggestions` tool exactly once. " +
   "Do not emit any plain text — only the tool call.";
 

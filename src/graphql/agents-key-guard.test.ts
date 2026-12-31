@@ -30,6 +30,11 @@ describe("agentsKeyMayRun: what an embedded chat needs", () => {
     expect(mayRun(`{ agentById(id:"${AGENT}") ${fields} }`)).toBe(true);
     expect(mayRun(`query($id: ID!){ a: agentById(id:$id) { w: welcomemessage } }`, { id: AGENT })).toBe(true);
   });
+
+  test("the starter questions of an agent on the allowlist, and whether it suggests follow-ups", () => {
+    expect(mayRun(`query($id: ID!){ agentById(id:$id) { examples suggestions_enabled } }`, { id: AGENT })).toBe(true);
+    expect(mayRun(`query($id: ID!){ agentById(id:$id) { examples } }`, { id: OTHER })).toBe(false);
+  });
 });
 
 describe("agentsKeyMayRun: everything else is refused", () => {

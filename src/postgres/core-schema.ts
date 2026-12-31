@@ -299,6 +299,15 @@ const agentsSchema: ExuluTableDefinition = {
       type: "json",
     },
     {
+      // Starter questions a chat surface offers before a conversation begins:
+      // { "default": ["…"], "<locale>": ["…"] }, e.g. { "de": ["…", "…"] }.
+      // `default` covers every language without a list of its own. Written in
+      // the agent editor, read by embedded chats through an Agents API key
+      // (agents-key-guard.ts). Auto-ALTERed on boot.
+      name: "examples",
+      type: "json",
+    },
+    {
       name: "instructions",
       type: "text",
     },
