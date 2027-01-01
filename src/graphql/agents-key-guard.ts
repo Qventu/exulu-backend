@@ -19,7 +19,8 @@ import type { User } from "@EXULU_TYPES/models/user";
  * This guard reduces GraphQL for such a key to what an embedded chat needs:
  *  - open a conversation        agent_sessionsCreateOne, answer `item { id }`
  *  - rate an answer             feedbackCreateOne,       answer `item { id }`
- *  - show the agent's greeting  agentById for an agent on the key's allowlist,
+ *  - show the agent's greeting, its starter questions and whether it offers
+ *    follow-up suggestions      agentById for an agent on the key's allowlist,
  *                               fields AGENTS_KEY_AGENT_FIELDS only
  * Everything else, introspection included, is refused. Running an agent does
  * not go through GraphQL and is not affected.
@@ -29,6 +30,8 @@ export const AGENTS_KEY_AGENT_FIELDS: ReadonlySet<string> = new Set([
   "name",
   "welcomemessage",
   "welcomemessage_translations",
+  "examples",
+  "suggestions_enabled",
 ]);
 
 const CREATE_OPERATIONS: ReadonlySet<string> = new Set(["agent_sessionsCreateOne", "feedbackCreateOne"]);
